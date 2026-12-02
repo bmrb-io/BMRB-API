@@ -1,15 +1,27 @@
 """ The MCP (Model Context Protocol) server, and the page that describes it. """
 
+import simplejson
 from flask import Blueprint, Response, jsonify, redirect, render_template, request
 
+# Importing the tools registers them
+import bmrbapi.mcp.tools  # noqa: F401
 from bmrbapi.mcp.progress import get_progress
+from bmrbapi.mcp.server import PARSE_ERROR, SUPPORTED_PROTOCOL_VERSIONS, error_response, handle_message
 
 mcp_endpoints = Blueprint('mcp', __name__)
 
 
+def _json(body, status: int) -> Response:
+    # default=str: tool results can carry dates from the database
+    return Response(simplejson.dumps(body, default=str), status=status, mimetype='application/json')
+
+
 @mcp_endpoints.route('/mcp', methods=['GET', 'POST'])
 def mcp_endpoint():
-    """ The MCP endpoint itself (Streamable HTTP transport, stateless). """
+    """ The MCP endpoint itself (Streamable HTTP transport, stateless).
+
+    There is no Origin check: the spec asks for one to stop DNS rebinding attacks on servers that
+    trust their network, and this one is public, unauthenticated and read-only. """
 
     if request.method == 'GET':
         # MCP clients open a GET only to ask for a server-sent event stream, which this server doesn't
@@ -19,16 +31,21 @@ def mcp_endpoint():
         # Relative, so that it works behind the /v2/ and /current/ prefixes
         return redirect('mcp/status')
 
-    # The JSON-RPC handler isn't written yet. Answer in JSON-RPC rather than with the API's usual error,
-    #  so that a client trying to connect shows a sensible message.
-    request_id = None
-    body = request.get_json(silent=True)
-    if isinstance(body, dict):
-        request_id = body.get('id')
-    return jsonify({'jsonrpc': '2.0', 'id': request_id,
-                    'error': {'code': -32601,
-                              'message': 'The BMRB MCP server is not live yet. Progress: '
-                                         'https://api.bmrb.io/v2/mcp/status'}}), 501
+    # Clients send the negotiated version on every request after initialize
+    version = request.headers.get('MCP-Protocol-Version')
+    if version and version not in SUPPORTED_PROTOCOL_VERSIONS:
+        return _json(error_response(None, -32600, 'Unsupported MCP-Protocol-Version: %s. Supported: %s.' %
+                                    (version, ', '.join(SUPPORTED_PROTOCOL_VERSIONS))), 400)
+
+    try:
+        message = simplejson.loads(request.get_data())
+    except ValueError:
+        return _json(error_response(None, PARSE_ERROR, 'The request body is not valid JSON.'), 400)
+
+    body, status = handle_message(message)
+    if body is None:
+        return Response(status=status)
+    return _json(body, status)
 
 
 @mcp_endpoints.route('/mcp/status')
