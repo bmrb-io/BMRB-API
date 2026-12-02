@@ -4,9 +4,10 @@ Everything here is a plain SQL expression, because the API's database role can't
 The rules were checked against every distinct value in the archive (2026-11 release):
 
 Temperature (Sample_condition_variable, Type 'temperature')
-  Almost always in K. Values given in °C are converted. A unit suffix in the value ("298K") is
-  allowed. Anything else (ranges such as "298-303", blanks) is NULL. Values recorded as K but below
-  150 are almost certainly °C entered under the wrong unit; they are kept as recorded and flagged,
+  Almost always in K. Values given in °C are converted. A unit in the value ("298K", "37 C") takes
+  precedence over Val_units. Values with any other unit, ranges such as "298-303", and blanks are
+  NULL. Values recorded as K but below 150 are almost certainly °C entered under the wrong unit;
+  they are kept as recorded and flagged,
   not corrected: genuine low temperatures do occur (solid-state work goes down to ~100 K).
 
 Field strength (NMR_spectrometer.Field_strength)
@@ -24,14 +25,21 @@ IMPLAUSIBLE_TEMPERATURE_K = 150
 
 
 def temperature_k(value: str, units: str) -> str:
-    """ SQL for a Sample_condition_variable temperature in K, or NULL. """
+    """ SQL for a Sample_condition_variable temperature in K, or NULL.
 
-    # A decimal comma is accepted ("293,15"), as is a unit in the value itself ("298K", "298k")
+    The same rule as web.temperature_k in dbloader's webapi.sql, which builds web.chem_shifts with
+    it; keep the two in step. It's repeated here because the API's role can't create functions, and
+    so that it doesn't depend on which dbloader built the database. ASCII only (° is the degree
+    sign), so that it doesn't depend on the client encoding. """
+
+    # A decimal comma is accepted ("293,15"), as is a unit in the value itself ("298K", "37 C")
     value = "replace({v}, ',', '.')".format(v=value)
-    number = "web.convert_to_numeric(regexp_replace({v}, '^\\s*([0-9]+(\\.[0-9]+)?)\\s*(K|°?C)?\\s*$', '\\1', 'i'))"
-    number = number.format(v=value)
-    return ("CASE WHEN {u} IN ('C', '°C', 'celsius', 'Celsius') OR {v} ~* '^\\s*[0-9.]+\\s*°?C\\s*$' "
-            "THEN {n} + 273.15 ELSE {n} END").format(u=units, v=value, n=number)
+    number = ("web.convert_to_numeric(regexp_replace({v}, '^\\s*([0-9]+(\\.[0-9]+)?)\\s*(\\u00b0?\\s*[CK])?\\s*$', "
+              "'\\1', 'i'))").format(v=value)
+    return """CASE
+    WHEN {v} ~* '^\\s*[0-9.]+\\s*\\u00b0?\\s*C\\s*$' OR {u} ~* '^\\s*\\u00b0?\\s*C(elsius)?\\s*$' THEN {n} + 273.15
+    WHEN {v} ~* '^\\s*[0-9.]+\\s*K\\s*$' OR {u} ~* '^\\s*K(elvin)?\\s*$' THEN {n}
+END""".format(u=units, v=value, n=number)
 
 
 def field_strength_mhz(value: str) -> str:

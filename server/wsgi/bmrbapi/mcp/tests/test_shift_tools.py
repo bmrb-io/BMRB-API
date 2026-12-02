@@ -192,8 +192,8 @@ class ShiftToolTests(unittest.TestCase):
         record = result['records'][0]
         self.assertEqual((record['comp_index_id'], record['atom_id'], record['value'], record['ambiguity_code']),
                          (20, 'HD1', 6.9, 1))
-        # Entry 101's temperature was deposited in °C, which web.chem_shifts leaves out
-        self.assertEqual((record['ph'], record['temperature_k'], record['field_strengths_mhz']), (7.0, None, [600, 800]))
+        # Entry 101's temperature was deposited in °C
+        self.assertEqual((record['ph'], record['temperature_k'], record['field_strengths_mhz']), (7.0, 298.15, [600, 800]))
 
     def test_records_condition_filters(self):
         result = self.call('get_shift_records', {'atom_names': ['CA'], 'ph_range': [4, 6.5]})
@@ -253,13 +253,12 @@ class ShiftToolTests(unittest.TestCase):
         result = self.call('aggregate_shifts', {'atom_names': ['CA'], 'group_by': ['field_strength']})
         self.assertEqual({tuple(g['field_strengths_mhz'] or ()): g['atoms'] for g in result['groups']},
                          {(600, 800): 1, (800,): 2, (): 2})
-        # Only 103's second list: 101 (in °C) and 102 ("298k") have no temperature in web.chem_shifts,
-        #  and 103's first list is at "25 K"
+        # 101 (25 °C) and 102 ("298k") bin to 300 K; 103's first list, at "25 K", is outside the range
         result = self.call('aggregate_shifts', {'atom_names': ['CA'], 'group_by': ['temperature'],
                                                 'temperature_range_k': [290, 320]})
-        self.assertEqual({g['temperature_k']: g['atoms'] for g in result['groups']}, {310: 1})
+        self.assertEqual({g['temperature_k']: g['atoms'] for g in result['groups']}, {300: 3, 310: 1})
         result = self.call('aggregate_shifts', {'atom_names': ['CA'], 'group_by': ['temperature']})
-        self.assertEqual({g['temperature_k']: g['atoms'] for g in result['groups']}, {None: 3, 25: 1, 310: 1})
+        self.assertEqual({g['temperature_k']: g['atoms'] for g in result['groups']}, {300: 3, 25: 1, 310: 1})
 
     def test_mode_must_be_clear(self):
         self.assertIn('either', self.error('aggregate_shifts', {'atom_names': ['CA'], 'pairs': [['HD1', 'HD2']]}))

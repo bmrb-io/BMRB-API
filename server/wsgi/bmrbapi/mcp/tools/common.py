@@ -47,8 +47,8 @@ FILTER_PROPERTIES = {
     'shift_range_ppm': range_schema('Keep only shifts in this range, in ppm.'),
     'ph_range': range_schema('Keep only shift lists measured at a pH in this range.'),
     'temperature_range_k': range_schema(
-        'Keep only shift lists measured at a temperature in this range, in K. Only temperatures deposited '
-        'as a plain number in K are known here; the few given in °C are not converted.'),
+        'Keep only shift lists measured at a temperature in this range, in K (temperatures deposited in °C '
+        'are converted).'),
     'field_strength_range_mhz': range_schema(
         'Keep only shift lists with an experiment recorded at a field strength (1H frequency, MHz) in this '
         'range. A shift list recorded at several fields matches if any of them is in the range.'),

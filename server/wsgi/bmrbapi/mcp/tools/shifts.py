@@ -27,8 +27,8 @@ CONDITION_COLUMNS = ('ph', 'temperature_k', 'temperature_raw', 'temperature_flag
 
 VIEW_NOTE = ('Read through web.chem_shifts, the BMRB API\'s view of Atom_chem_shift joined to the pH and '
              'temperature of each shift list, which merges identical duplicate rows.')
-TEMPERATURE_NOTE = ('Temperatures are those deposited as a plain number in K; the few deposited any other way '
-                    '(for example in °C) have none here. Temperatures below 150 K are flagged as probably °C.')
+TEMPERATURE_NOTE = ('Temperatures are in K; those deposited in °C are converted. Temperatures recorded in K but '
+                    'below 150 K are flagged as probably °C, and not changed.')
 
 
 def _require_some_filter(arguments: dict, names: tuple) -> None:

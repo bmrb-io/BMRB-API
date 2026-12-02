@@ -13,7 +13,8 @@ It reproduces what the API sees in production, as far as the CSVs allow:
 - every table in the `macromolecules` schema, with every column as text, which is how dbloader
   loads the macromolecule archive (starschema.py, use_types=False);
 - the indexes dbloader creates on those tables (loader/indexes.py);
-- web.convert_to_numeric and the web.chem_shifts materialized view with its indexes, from dbloader's
+- web.convert_to_numeric, web.temperature_k and the web.chem_shifts materialized view with its indexes,
+  from dbloader's
   webapi.sql (the macromolecules half of the view: there are no metabolomics CSVs here);
 - a `web` role with SELECT only, like production's.
 The CSVs are dumped weekly from the production database, so the data matches the release they
@@ -50,8 +51,21 @@ END
 $func$  LANGUAGE plpgsql IMMUTABLE;'''
 
 
-# From dbloader's webapi.sql: the macromolecules half of web.chem_shifts, and its indexes
-CHEM_SHIFTS = '''
+# From dbloader's webapi.sql: web.temperature_k, the macromolecules half of web.chem_shifts, and
+#  its indexes. Keep in step with webapi.sql.
+CHEM_SHIFTS = r'''
+CREATE OR REPLACE FUNCTION web.temperature_k(val text, units text)
+  RETURNS numeric
+  LANGUAGE sql IMMUTABLE
+RETURN CASE
+    WHEN replace(val, ',', '.') ~* '^\s*[0-9.]+\s*\u00b0?\s*C\s*$' OR units ~* '^\s*\u00b0?\s*C(elsius)?\s*$'
+        THEN web.convert_to_numeric(regexp_replace(replace(val, ',', '.'),
+                                                   '^\s*([0-9]+(\.[0-9]+)?)\s*(\u00b0?\s*[CK])?\s*$', '\1', 'i'))
+             + 273.15
+    WHEN replace(val, ',', '.') ~* '^\s*[0-9.]+\s*K\s*$' OR units ~* '^\s*K(elvin)?\s*$'
+        THEN web.convert_to_numeric(regexp_replace(replace(val, ',', '.'),
+                                                   '^\s*([0-9]+(\.[0-9]+)?)\s*(\u00b0?\s*[CK])?\s*$', '\1', 'i'))
+END;
 CREATE MATERIALIZED VIEW web.chem_shifts AS
 -- DISTINCT stands in for the UNION with the metabolomics half, which also merges identical rows
 SELECT DISTINCT cs."Entry_ID"                          AS "Atom_chem_shift.Entry_ID",
@@ -66,7 +80,7 @@ SELECT DISTINCT cs."Entry_ID"                          AS "Atom_chem_shift.Entry
        "Ambiguity_code"::int                  AS "Atom_chem_shift.Ambiguity_code",
        "Assigned_chem_shift_list_ID"::integer AS "Atom_chem_shift.Assigned_chem_shift_list_ID",
        web.convert_to_numeric(ph."Val")       AS "Sample_conditions.pH",
-       web.convert_to_numeric(temp."Val")     AS "Sample_conditions.Temperature_K",
+       web.temperature_k(temp."Val", temp."Val_units") AS "Sample_conditions.Temperature_K",
        'macromolecules'                       AS database
 FROM macromolecules."Atom_chem_shift" AS cs
          LEFT JOIN macromolecules."Assigned_chem_shift_list" AS csf
@@ -76,13 +90,14 @@ FROM macromolecules."Atom_chem_shift" AS cs
                       ph."Entry_ID" = cs."Entry_ID" AND ph."Type" = 'pH'
          LEFT JOIN macromolecules."Sample_condition_variable" AS temp
                    ON csf."Sample_condition_list_ID" = temp."Sample_condition_list_ID" AND
-                      temp."Entry_ID" = cs."Entry_ID" AND temp."Type" = 'temperature' AND temp."Val_units" = 'K';
+                      temp."Entry_ID" = cs."Entry_ID" AND temp."Type" = 'temperature';
 CREATE INDEX ON web.chem_shifts USING gin ("Atom_chem_shift.Atom_ID" gin_trgm_ops);
 CREATE INDEX ON web.chem_shifts (database, "Atom_chem_shift.Atom_type", "Atom_chem_shift.Val");
 CREATE INDEX ON web.chem_shifts (database, "Atom_chem_shift.Comp_ID", "Atom_chem_shift.Val");
 CREATE INDEX ON web.chem_shifts (database, "Atom_chem_shift.Val");
 CREATE INDEX ON web.chem_shifts (database, "Sample_conditions.pH");
 CREATE INDEX ON web.chem_shifts (database, "Sample_conditions.Temperature_K");
+CREATE INDEX ON web.chem_shifts (database, "Atom_chem_shift.Entry_ID");
 CREATE INDEX cluster_index ON web.chem_shifts (database, "Atom_chem_shift.Atom_type", "Atom_chem_shift.Atom_ID",
                                                "Atom_chem_shift.Comp_ID", "Atom_chem_shift.Val",
                                                "Sample_conditions.pH", "Sample_conditions.Temperature_K");
