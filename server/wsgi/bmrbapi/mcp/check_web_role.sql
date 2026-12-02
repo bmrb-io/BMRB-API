@@ -10,7 +10,7 @@
 -- A read-only role shows: every attribute in section 1 false, no rows in
 -- sections 3-6, and false for can_create_schemas in section 7. Section 2 lists
 -- role memberships; only the pg_read_* / pg_monitor / pg_stat_* predefined
--- roles are harmless there. The /v2/mcp/status page runs the same checks live.
+-- roles are harmless there.
 
 \pset pager off
 \set ON_ERROR_STOP on

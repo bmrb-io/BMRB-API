@@ -1,11 +1,8 @@
-""" The MCP (Model Context Protocol) server, and the page that reports on it. """
+""" The MCP (Model Context Protocol) server, and the page that describes it. """
 
 from flask import Blueprint, Response, jsonify, redirect, render_template, request
 
-from bmrbapi.mcp.health import get_health
-from bmrbapi.mcp.progress import STATUS_LABELS, get_progress
-from bmrbapi.utils.configuration import configuration
-from bmrbapi.utils.querymod import check_local_ip
+from bmrbapi.mcp.progress import get_progress
 
 mcp_endpoints = Blueprint('mcp', __name__)
 
@@ -36,18 +33,9 @@ def mcp_endpoint():
 
 @mcp_endpoints.route('/mcp/status')
 def mcp_status():
-    """ What is implemented, what is planned, and live checks of the server it runs on. """
+    """ A summary of the tools the MCP server offers and will offer. """
 
     progress = get_progress()
-    health = get_health()
-
-    # The detailed check results name roles, schemas and tables, so only show them to local users
-    show_details = configuration['debug'] or check_local_ip()
-
     if request.args.get('format') == 'json':
-        if not show_details:
-            health = dict(health, checks=[dict(check, details=[]) for check in health['checks']])
-        return jsonify({'progress': progress, 'health': health})
-
-    return render_template('mcp_status.html', progress=progress, health=health, labels=STATUS_LABELS,
-                           show_details=show_details)
+        return jsonify(progress)
+    return render_template('mcp_status.html', progress=progress)
