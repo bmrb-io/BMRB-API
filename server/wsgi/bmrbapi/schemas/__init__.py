@@ -42,5 +42,9 @@ class GetStatus(Schema):
     pass
 
 
+class RobotsTxt(Schema):
+    pass
+
+
 class Static(Schema):
     pass
