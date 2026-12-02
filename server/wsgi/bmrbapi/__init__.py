@@ -22,6 +22,7 @@ from bmrbapi.views.db_links import db_endpoints
 from bmrbapi.views.dictionary import dictionary_endpoints
 from bmrbapi.views.entry import entry_endpoints
 from bmrbapi.views.internal import internal_endpoints
+from bmrbapi.views.mcp import mcp_endpoints
 from bmrbapi.views.metadata import meta_endpoints
 from bmrbapi.views.molprobity import molprobity_endpoints
 from bmrbapi.views.search import search_endpoints
@@ -35,6 +36,7 @@ application.register_blueprint(entry_endpoints)
 application.register_blueprint(internal_endpoints)
 application.register_blueprint(dictionary_endpoints)
 application.register_blueprint(meta_endpoints)
+application.register_blueprint(mcp_endpoints)
 
 # Set debug if running from command line
 if application.debug:
@@ -139,6 +141,8 @@ Disallow: /current/entry/*/simulate_hsqc
 Disallow: /v2/entry/*/simulate_hsqc
 Disallow: /current/search/chemical_shifts
 Disallow: /v2/search/chemical_shifts
+Disallow: /current/mcp
+Disallow: /v2/mcp
 """, 200, {'Content-Type': 'text/plain'}
 
 

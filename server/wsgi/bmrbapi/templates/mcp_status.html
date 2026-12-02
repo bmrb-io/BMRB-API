@@ -1,0 +1,360 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+    <meta charset="utf-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1">
+    <title>BMRB MCP Status</title>
+    <meta name="description" content="Implementation status of the BMRB read-only MCP server.">
+    <link rel="icon" type="image/png" sizes="32x32" href="../static/favicon-32x32.png">
+    <link rel="icon" type="image/png" sizes="16x16" href="../static/favicon-16x16.png">
+    <style>
+        :root {
+            --bg: #f6f7f9;
+            --surface: #ffffff;
+            --surface-2: #f0f2f5;
+            --border: #dde1e7;
+            --text: #1b1f24;
+            --muted: #5b6470;
+            --accent: #1f5fa8;
+            --accent-soft: #e3edf8;
+            --done: #1d7a46;
+            --done-soft: #e1f3e8;
+            --progress: #9a5b00;
+            --progress-soft: #fbeed9;
+            --planned: #5b6470;
+            --planned-soft: #eceef1;
+            --blocked: #b3261e;
+            --blocked-soft: #fbe4e2;
+            --deferred: #6b4fa0;
+            --deferred-soft: #eee8f7;
+            --radius: 10px;
+            --mono: ui-monospace, SFMono-Regular, "SF Mono", Menlo, Consolas, monospace;
+            color-scheme: light;
+        }
+
+        @media (prefers-color-scheme: dark) {
+            :root {
+                --bg: #111418;
+                --surface: #191d23;
+                --surface-2: #20252c;
+                --border: #2e353e;
+                --text: #e6e9ed;
+                --muted: #9aa4b0;
+                --accent: #6ea8ec;
+                --accent-soft: #1b2b3f;
+                --done: #5cc98b;
+                --done-soft: #16301f;
+                --progress: #f0b45a;
+                --progress-soft: #3a2a12;
+                --planned: #9aa4b0;
+                --planned-soft: #262b32;
+                --blocked: #f28b82;
+                --blocked-soft: #3d1c1a;
+                --deferred: #b9a2e6;
+                --deferred-soft: #2a2238;
+                color-scheme: dark;
+            }
+        }
+
+        * { box-sizing: border-box; }
+
+        body {
+            margin: 0;
+            background: var(--bg);
+            color: var(--text);
+            font: 15px/1.55 system-ui, -apple-system, "Segoe UI", Roboto, "Helvetica Neue", Arial, sans-serif;
+        }
+
+        .wrap { max-width: 1080px; margin: 0 auto; padding: 32px 16px 64px; }
+
+        a { color: var(--accent); }
+        code { font-family: var(--mono); font-size: 0.9em; background: var(--surface-2); padding: 1px 5px;
+               border-radius: 4px; overflow-wrap: anywhere; }
+
+        header .eyebrow { color: var(--muted); font-size: 13px; letter-spacing: .06em; text-transform: uppercase;
+                          font-weight: 600; }
+        header h1 { margin: 6px 0 10px; font-size: 30px; line-height: 1.2; letter-spacing: -0.01em; }
+        header p.lead { margin: 0 0 16px; max-width: 760px; color: var(--muted); font-size: 16px; }
+        .meta { display: flex; flex-wrap: wrap; gap: 8px 20px; font-size: 13.5px; color: var(--muted); }
+        .meta strong { color: var(--text); font-weight: 600; }
+
+        section { margin-top: 36px; }
+        h2 { font-size: 18px; margin: 0 0 12px; letter-spacing: -0.005em; }
+        h2 .sub { font-weight: 400; color: var(--muted); font-size: 14px; margin-left: 6px; }
+        h3 { font-size: 15px; margin: 0 0 10px; }
+
+        .card { background: var(--surface); border: 1px solid var(--border); border-radius: var(--radius);
+                padding: 18px 20px; }
+
+        /* Overall progress */
+        .overview { display: grid; grid-template-columns: auto 1fr; gap: 8px 28px; align-items: center;
+                    margin-top: 24px; }
+        .big { font-size: 44px; font-weight: 700; line-height: 1; letter-spacing: -0.02em; }
+        .big small { font-size: 15px; font-weight: 500; color: var(--muted); letter-spacing: 0; display: block;
+                     margin-top: 6px; }
+        .bar { display: flex; height: 12px; border-radius: 999px; overflow: hidden; background: var(--planned-soft);
+               gap: 2px; }
+        .bar span { display: block; height: 100%; }
+        .bar .done { background: var(--done); }
+        .bar .in_progress { background: var(--progress); }
+        .bar .blocked { background: var(--blocked); }
+        .legend { display: flex; flex-wrap: wrap; gap: 6px 18px; margin-top: 10px; font-size: 13px;
+                  color: var(--muted); }
+        .legend i { display: inline-block; width: 10px; height: 10px; border-radius: 3px; margin-right: 6px;
+                    vertical-align: -1px; }
+
+        /* Status pills */
+        .pill { display: inline-block; font-size: 12px; font-weight: 600; padding: 2px 9px; border-radius: 999px;
+                white-space: nowrap; }
+        .pill.done { color: var(--done); background: var(--done-soft); }
+        .pill.in_progress { color: var(--progress); background: var(--progress-soft); }
+        .pill.planned { color: var(--planned); background: var(--planned-soft); }
+        .pill.blocked { color: var(--blocked); background: var(--blocked-soft); }
+        .pill.deferred { color: var(--deferred); background: var(--deferred-soft); }
+
+        /* Live checks */
+        .checks { display: grid; grid-template-columns: repeat(auto-fit, minmax(240px, 1fr)); gap: 12px; }
+        .check { border-left: 4px solid var(--planned); }
+        .check.ok { border-left-color: var(--done); }
+        .check.warn { border-left-color: var(--progress); }
+        .check.fail { border-left-color: var(--blocked); }
+        .check .name { display: flex; align-items: center; gap: 8px; font-weight: 600; margin-bottom: 4px; }
+        .check .state { font-size: 12px; font-weight: 700; text-transform: uppercase; letter-spacing: .05em; }
+        .check.ok .state { color: var(--done); }
+        .check.warn .state { color: var(--progress); }
+        .check.fail .state { color: var(--blocked); }
+        .check p { margin: 0; color: var(--muted); font-size: 14px; }
+        .check ul { margin: 8px 0 0; padding-left: 18px; font-size: 13px; color: var(--muted); }
+        .checked-at { font-size: 13px; color: var(--muted); margin-top: 8px; }
+
+        /* Tools table */
+        table { width: 100%; border-collapse: collapse; }
+        th, td { text-align: left; padding: 12px 14px; vertical-align: top; }
+        th { font-size: 12px; text-transform: uppercase; letter-spacing: .05em; color: var(--muted);
+             font-weight: 600; border-bottom: 1px solid var(--border); }
+        tbody tr + tr td { border-top: 1px solid var(--border); }
+        td.tool { white-space: nowrap; }
+        td.tool code { font-weight: 600; background: none; padding: 0; color: var(--text); overflow-wrap: normal; }
+        td .src { display: block; margin-top: 4px; font-size: 13px; color: var(--muted); }
+        .table-card { padding: 4px 6px; }
+
+        /* Workstreams */
+        .grid-2 { display: grid; grid-template-columns: repeat(auto-fit, minmax(320px, 1fr)); gap: 14px; }
+        .ws-head { display: flex; justify-content: space-between; align-items: baseline; gap: 10px; }
+        .ws-head .count { font-size: 13px; color: var(--muted); white-space: nowrap; }
+        .mini-bar { height: 5px; border-radius: 999px; background: var(--planned-soft); overflow: hidden;
+                    margin: 2px 0 12px; }
+        .mini-bar span { display: block; height: 100%; background: var(--done); }
+        ul.items { list-style: none; margin: 0; padding: 0; }
+        ul.items li { display: grid; grid-template-columns: 18px 1fr; gap: 8px; padding: 6px 0; font-size: 14px; }
+        ul.items li + li { border-top: 1px dashed var(--border); }
+        .mark { width: 16px; height: 16px; border-radius: 50%; margin-top: 3px; border: 2px solid var(--planned);
+                position: relative; }
+        .mark.done { background: var(--done); border-color: var(--done); }
+        .mark.done::after { content: ""; position: absolute; left: 4px; top: 1px; width: 4px; height: 8px;
+                            border: solid var(--surface); border-width: 0 2px 2px 0; transform: rotate(45deg); }
+        .mark.in_progress { border-color: var(--progress);
+                            background: linear-gradient(90deg, var(--progress) 50%, transparent 50%); }
+        .mark.blocked { border-color: var(--blocked); background: var(--blocked); }
+        .mark.deferred { border-color: var(--deferred); border-style: dashed; }
+        ul.items li.done span.t { color: var(--muted); }
+
+        /* Decisions and changelog */
+        .timeline { list-style: none; margin: 0; padding: 0; }
+        .timeline li { display: grid; grid-template-columns: 96px 1fr; gap: 14px; padding: 10px 0; }
+        .timeline li + li { border-top: 1px solid var(--border); }
+        .timeline time { font-family: var(--mono); font-size: 13px; color: var(--muted); padding-top: 1px; }
+        .timeline strong { display: block; }
+        .timeline span.d { color: var(--muted); font-size: 14px; }
+
+        .deferred-list { margin: 0; padding: 0; list-style: none; }
+        .deferred-list li { padding: 8px 0; font-size: 14px; }
+        .deferred-list li + li { border-top: 1px solid var(--border); }
+        .deferred-list b { font-weight: 600; }
+        .deferred-list span { color: var(--muted); }
+
+        footer { margin-top: 48px; font-size: 13px; color: var(--muted); border-top: 1px solid var(--border);
+                 padding-top: 16px; }
+
+        @media (max-width: 640px) {
+            .wrap { padding-top: 20px; }
+            header h1 { font-size: 24px; }
+            .overview { grid-template-columns: 1fr; }
+            .big { font-size: 36px; }
+            .grid-2 { grid-template-columns: 1fr; }
+            .table-card { padding: 0; }
+            table, thead, tbody, tr, td { display: block; }
+            thead { display: none; }
+            tbody tr { padding: 12px 14px; }
+            tbody tr + tr { border-top: 1px solid var(--border); }
+            tbody tr + tr td { border-top: none; }
+            td { padding: 2px 0; }
+            td.status { margin-top: 6px; }
+            .timeline li { grid-template-columns: 1fr; gap: 2px; }
+        }
+    </style>
+</head>
+<body>
+<div class="wrap">
+
+    <header>
+        <div class="eyebrow">BMRB API · Model Context Protocol</div>
+        <h1>MCP server status</h1>
+        <p class="lead">{{ progress.summary }}</p>
+        <div class="meta">
+            <span>Endpoint <code>https://api.bmrb.io/v2/mcp</code></span>
+            <span>Last updated <strong>{{ progress.last_updated }}</strong></span>
+            <span><a href="status?format=json">This page as JSON</a></span>
+        </div>
+    </header>
+
+    <div class="overview card">
+        <div class="big">{{ progress.percent_done }}%
+            <small>{{ progress.counts.done }} of {{ progress.total }} items done</small>
+        </div>
+        <div>
+            <div class="bar" role="img"
+                 aria-label="{{ progress.counts.done }} done, {{ progress.counts.in_progress }} in progress, {{ progress.counts.planned }} planned">
+                {% for key in ['done', 'in_progress', 'blocked'] %}
+                    {% if progress.counts[key] %}
+                        <span class="{{ key }}" style="width: {{ 100 * progress.counts[key] / progress.total }}%"></span>
+                    {% endif %}
+                {% endfor %}
+            </div>
+            <div class="legend">
+                <span><i style="background: var(--done)"></i>{{ progress.counts.done }} done</span>
+                <span><i style="background: var(--progress)"></i>{{ progress.counts.in_progress }} in progress</span>
+                <span><i style="background: var(--planned-soft); border: 1px solid var(--border)"></i>{{ progress.counts.planned }} planned</span>
+                {% if progress.counts.blocked %}
+                    <span><i style="background: var(--blocked)"></i>{{ progress.counts.blocked }} blocked</span>
+                {% endif %}
+                <span><strong>{{ progress.tools_done }} of {{ progress.tools|length }}</strong> tools live</span>
+            </div>
+        </div>
+    </div>
+
+    <section>
+        <h2>Live checks <span class="sub">this server, right now</span></h2>
+        <div class="checks">
+            {% for check in health.checks %}
+                <div class="card check {{ check.status }}">
+                    <div class="name">{{ check.name }}
+                        <span class="state">{{ {'ok': 'OK', 'warn': 'Check', 'fail': 'Problem'}[check.status] }}</span>
+                    </div>
+                    <p>{{ check.summary }}</p>
+                    {% if show_details and check.details %}
+                        <ul>{% for detail in check.details %}<li>{{ detail }}</li>{% endfor %}</ul>
+                    {% endif %}
+                </div>
+            {% endfor %}
+        </div>
+        <div class="checked-at">Checked {{ health.checked_at }}; refreshed at most once a minute.
+            {% if not show_details %}Details are shown to local users only.{% endif %}</div>
+    </section>
+
+    <section>
+        <h2>Tools <span class="sub">what an MCP client will be able to call</span></h2>
+        <div class="card table-card">
+            <table>
+                <thead>
+                <tr><th>Tool</th><th>What it does</th><th>Test case</th><th>Status</th></tr>
+                </thead>
+                <tbody>
+                {% for tool in progress.tools %}
+                    <tr>
+                        <td class="tool"><code>{{ tool.name }}</code></td>
+                        <td>{{ tool.summary }}<span class="src">Source: {{ tool.source }}</span></td>
+                        <td>{{ tool.test_case }}</td>
+                        <td class="status"><span class="pill {{ tool.status }}">{{ labels[tool.status] }}</span></td>
+                    </tr>
+                {% endfor %}
+                </tbody>
+            </table>
+        </div>
+    </section>
+
+    <section>
+        <h2>Work in progress</h2>
+        <div class="grid-2">
+            {% for ws in progress.workstreams %}
+                {% set done = ws['items']|selectattr('status', 'equalto', 'done')|list|length %}
+                {% set total = ws['items']|rejectattr('status', 'equalto', 'deferred')|list|length %}
+                <div class="card">
+                    <div class="ws-head"><h3>{{ ws.name }}</h3><span class="count">{{ done }} / {{ total }}</span></div>
+                    <div class="mini-bar"><span style="width: {{ (100 * done / total) if total else 0 }}%"></span></div>
+                    <ul class="items">
+                        {% for item in ws['items'] %}
+                            <li class="{{ item.status }}" title="{{ labels[item.status] }}">
+                                <span class="mark {{ item.status }}" aria-label="{{ labels[item.status] }}"></span>
+                                <span class="t">{{ item.text }}
+                                    {% if item.status in ['in_progress', 'blocked'] %}
+                                        <span class="pill {{ item.status }}">{{ labels[item.status] }}</span>
+                                    {% endif %}
+                                </span>
+                            </li>
+                        {% endfor %}
+                    </ul>
+                </div>
+            {% endfor %}
+        </div>
+    </section>
+
+    <section>
+        <h2>Test cases <span class="sub">from the proposal; they exercise the hard parts first</span></h2>
+        <div class="card table-card">
+            <table>
+                <thead><tr><th>Test case</th><th>What it exercises</th><th>Status</th></tr></thead>
+                <tbody>
+                {% for case in progress.test_cases %}
+                    <tr>
+                        <td><strong>{{ case.name }}</strong></td>
+                        <td>{{ case.exercises }}</td>
+                        <td class="status"><span class="pill {{ case.status }}">{{ labels[case.status] }}</span></td>
+                    </tr>
+                {% endfor %}
+                </tbody>
+            </table>
+        </div>
+    </section>
+
+    <section class="grid-2">
+        <div>
+            <h2>Decisions</h2>
+            <div class="card">
+                <ul class="timeline">
+                    {% for decision in progress.decisions %}
+                        <li><time>{{ decision.date }}</time>
+                            <div><strong>{{ decision.title }}</strong><span class="d">{{ decision.detail }}</span></div>
+                        </li>
+                    {% endfor %}
+                </ul>
+            </div>
+        </div>
+        <div>
+            <h2>Not in the prototype</h2>
+            <div class="card">
+                <ul class="deferred-list">
+                    {% for item in progress.deferred %}
+                        <li><b>{{ item.name }}</b><br><span>{{ item.detail }}</span></li>
+                    {% endfor %}
+                </ul>
+            </div>
+
+            <h2 style="margin-top: 28px">Changelog</h2>
+            <div class="card">
+                <ul class="timeline">
+                    {% for entry in progress.changelog %}
+                        <li><time>{{ entry.date }}</time><span class="d">{{ entry.text }}</span></li>
+                    {% endfor %}
+                </ul>
+            </div>
+        </div>
+    </section>
+
+    <footer>
+        Based on “{{ progress.source_document }}”. Progress is tracked in
+        <code>bmrbapi/mcp/progress.py</code>; tools show as done once they are registered with the server.
+    </footer>
+</div>
+</body>
+</html>
