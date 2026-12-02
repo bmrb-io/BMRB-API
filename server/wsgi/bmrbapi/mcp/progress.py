@@ -8,8 +8,9 @@ line to CHANGES and bump LAST_UPDATED.
 
 LAST_UPDATED = '2026-12-02'
 
-# Whether POST /v2/mcp accepts MCP connections yet
-SERVER_LIVE = False
+# 'development': nothing to connect to yet. 'preview': tools work, but may change without notice.
+# 'live': announced, and changes are made with care. Moving to 'live' is a decision, not automatic.
+STAGE = 'preview'
 
 SUMMARY = ('The BMRB MCP server lets AI assistants such as ChatGPT and Claude look up and analyze BMRB '
            'data directly. You ask a scientific question in plain language, the assistant calls the '
@@ -48,7 +49,9 @@ TOOLS = [
 ]
 
 CHANGES = [
-    ('2026-12-02', 'Status page published. The MCP endpoint is not accepting connections yet.'),
+    ('2026-12-02', 'Preview: the first three chemical shift tools, get_shift_records, '
+                   'get_experimental_conditions and aggregate_shifts.'),
+    ('2026-12-02', 'Status page published.'),
 ]
 
 
@@ -60,7 +63,7 @@ def get_progress() -> dict:
     tools = [dict(tool, status='available' if tool['name'] in registry else tool['status']) for tool in TOOLS]
     return {
         'last_updated': LAST_UPDATED,
-        'server_live': SERVER_LIVE,
+        'stage': STAGE if registry else 'development',
         'summary': SUMMARY,
         'available': [tool for tool in tools if tool['status'] == 'available'],
         'next': [tool for tool in tools if tool['status'] == 'next'],

@@ -57,6 +57,17 @@ def read_only_cursor() -> Iterator[psycopg.Cursor]:
         yield cur
 
 
+def prefer_hash_joins(cur: psycopg.Cursor) -> None:
+    """ Turns off nested loop joins for the rest of the transaction.
+
+    For queries that join the shift list conditions (semantics.shift_list_conditions_sql) to
+    Atom_chem_shift. The conditions are parsed from free text, so the planner can't estimate how many
+    shift lists a pH or temperature filter keeps; it guesses one, picks a nested loop that runs an
+    index scan of Atom_chem_shift per shift list, and takes minutes. Hash joins take seconds. """
+
+    cur.execute("SELECT set_config('enable_nestloop', 'off', true)")
+
+
 def is_recovery_conflict(error: Exception) -> bool:
     """ Whether a hot standby cancelled the query to apply changes from the primary. Retrying works. """
 

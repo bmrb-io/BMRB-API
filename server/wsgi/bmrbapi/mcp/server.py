@@ -56,7 +56,7 @@ class JsonRpcError(Exception):
         self.message = message
 
 
-def _server_version() -> str:
+def server_version() -> str:
     version_file = os.path.join(os.path.dirname(os.path.dirname(os.path.realpath(__file__))), 'version.txt')
     try:
         with open(version_file) as handle:
@@ -111,7 +111,7 @@ def _initialize(params: dict) -> dict:
     return {
         'protocolVersion': version,
         'capabilities': {'tools': {'listChanged': False}},
-        'serverInfo': {'name': 'bmrb', 'title': 'BMRB', 'version': _server_version(),
+        'serverInfo': {'name': 'bmrb', 'title': 'BMRB', 'version': server_version(),
                        'websiteUrl': 'https://api.bmrb.io/v2/mcp/status'},
         'instructions': INSTRUCTIONS,
     }

@@ -114,10 +114,14 @@
     <p class="lead">{{ progress.summary }}</p>
 
     <div class="state">
-        {% if progress.server_live %}
+        {% if progress.stage == 'live' %}
             <span class="badge live">Live</span>
             <span class="how">Add <code>https://api.bmrb.io/v2/mcp</code> as a connector in your AI assistant.
                 No sign-in is needed.</span>
+        {% elif progress.stage == 'preview' %}
+            <span class="badge soon">Preview</span>
+            <span class="how">Add <code>https://api.bmrb.io/v2/mcp</code> as a connector in your AI assistant
+                to try it. No sign-in is needed. Tools may still change without notice.</span>
         {% else %}
             <span class="badge soon">In development</span>
             <span class="how">Not accepting connections yet. When it is, you will add
@@ -143,7 +147,7 @@
     {% if progress.next %}
         <section>
             <h2>Coming next</h2>
-            <p class="section-note">Being built now, starting with chemical shifts.</p>
+            <p class="section-note">Being built now.</p>
             <ul class="tools next">
                 {% for tool in progress.next %}
                     <li><code class="tool-name">{{ tool.name }}</code>
