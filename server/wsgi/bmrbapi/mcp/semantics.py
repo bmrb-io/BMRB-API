@@ -65,25 +65,30 @@ def shift_list_conditions_sql(entry_filter: str = 'TRUE') -> str:
     `entry_filter` is a SQL condition on a column named "Entry_ID", applied to every table read, so
     that a query about a few entries doesn't aggregate the whole archive. """
 
+    return _shift_list_sql(entry_filter, with_sample_conditions=True)
+
+
+def shift_list_fields_sql(entry_filter: str = 'TRUE') -> str:
+    """ Like shift_list_conditions_sql, but only the field strength columns: entry_id, list_id,
+    field_strengths_mhz, field_strengths_raw, field_strength_source and experiment_count.
+
+    For the shift tools, which get pH and temperature from web.chem_shifts instead. """
+
+    return _shift_list_sql(entry_filter, with_sample_conditions=False)
+
+
+def _shift_list_sql(entry_filter: str, with_sample_conditions: bool) -> str:
     temperature = temperature_k('scv."Val"', 'scv."Val_units"')
     field = field_strength_mhz('spec."Field_strength"')
-    return """
-SELECT acl."Entry_ID" AS entry_id,
-       acl."ID" AS list_id,
+    condition_columns, condition_join = '', ''
+    if with_sample_conditions:
+        condition_columns = """
        acl."Sample_condition_list_ID" AS sample_condition_list_id,
        cond.ph, cond.temperature_k, cond.temperature_raw,
        CASE WHEN cond.temperature_k < {implausible} THEN 'recorded in K but below {implausible} K; probably °C'
             END AS temperature_flag,
-       cond.pressure_raw, cond.ionic_strength_raw,
-       CASE WHEN fields.field_strengths_mhz IS NOT NULL THEN fields.field_strengths_mhz
-            ELSE coalesce(entry_fields.field_strengths_mhz, '{{}}') END AS field_strengths_mhz,
-       CASE WHEN fields.field_strengths_mhz IS NOT NULL THEN coalesce(fields.field_strengths_raw, '{{}}')
-            ELSE coalesce(entry_fields.field_strengths_raw, '{{}}') END AS field_strengths_raw,
-       CASE WHEN fields.field_strengths_mhz IS NOT NULL THEN 'shift list experiments'
-            WHEN entry_fields.field_strengths_mhz IS NOT NULL THEN 'all spectrometers in the entry'
-            END AS field_strength_source,
-       coalesce(fields.experiment_count, 0) AS experiment_count
-FROM macromolecules."Assigned_chem_shift_list" AS acl
+       cond.pressure_raw, cond.ionic_strength_raw,"""
+        condition_join = """
 LEFT JOIN (
     SELECT scv."Entry_ID", scv."Sample_condition_list_ID",
            max(web.convert_to_numeric(scv."Val")) FILTER (WHERE scv."Type" = 'pH') AS ph,
@@ -97,6 +102,20 @@ LEFT JOIN (
     WHERE {filter_scv}
     GROUP BY scv."Entry_ID", scv."Sample_condition_list_ID"
 ) AS cond ON cond."Entry_ID" = acl."Entry_ID" AND cond."Sample_condition_list_ID" = acl."Sample_condition_list_ID"
+"""
+
+    return ("""
+SELECT acl."Entry_ID" AS entry_id,
+       acl."ID" AS list_id,""" + condition_columns + """
+       CASE WHEN fields.field_strengths_mhz IS NOT NULL THEN fields.field_strengths_mhz
+            ELSE coalesce(entry_fields.field_strengths_mhz, '{{}}') END AS field_strengths_mhz,
+       CASE WHEN fields.field_strengths_mhz IS NOT NULL THEN coalesce(fields.field_strengths_raw, '{{}}')
+            ELSE coalesce(entry_fields.field_strengths_raw, '{{}}') END AS field_strengths_raw,
+       CASE WHEN fields.field_strengths_mhz IS NOT NULL THEN 'shift list experiments'
+            WHEN entry_fields.field_strengths_mhz IS NOT NULL THEN 'all spectrometers in the entry'
+            END AS field_strength_source,
+       coalesce(fields.experiment_count, 0) AS experiment_count
+FROM macromolecules."Assigned_chem_shift_list" AS acl""" + condition_join + """
 LEFT JOIN (
     SELECT cse."Entry_ID", cse."Assigned_chem_shift_list_ID",
            array_agg(DISTINCT {field} ORDER BY {field}) FILTER (WHERE {field} IS NOT NULL) AS field_strengths_mhz,
@@ -121,7 +140,7 @@ LEFT JOIN (
     WHERE {filter_spec}
     GROUP BY spec."Entry_ID"
 ) AS entry_fields ON entry_fields."Entry_ID" = acl."Entry_ID"
-WHERE {filter_acl}""".format(
+WHERE {filter_acl}""").format(
         implausible=IMPLAUSIBLE_TEMPERATURE_K, temperature=temperature, field=field,
         filter_scv=entry_filter.replace('"Entry_ID"', 'scv."Entry_ID"'),
         filter_cse=entry_filter.replace('"Entry_ID"', 'cse."Entry_ID"'),

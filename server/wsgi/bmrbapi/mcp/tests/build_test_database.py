@@ -13,10 +13,12 @@ It reproduces what the API sees in production, as far as the CSVs allow:
 - every table in the `macromolecules` schema, with every column as text, which is how dbloader
   loads the macromolecule archive (starschema.py, use_types=False);
 - the indexes dbloader creates on those tables (loader/indexes.py);
-- web.convert_to_numeric, from dbloader's webapi.sql;
+- web.convert_to_numeric and the web.chem_shifts materialized view with its indexes, from dbloader's
+  webapi.sql (the macromolecules half of the view: there are no metabolomics CSVs here);
 - a `web` role with SELECT only, like production's.
 The CSVs are dumped weekly from the production database, so the data matches the release they
-were dumped from. Metabolomics and the other `web` tables are not included.
+were dumped from. Metabolomics and the other `web` tables are not included. Needs pg_trgm
+(postgresql-contrib) for one of the chem_shifts indexes.
 """
 
 import argparse
@@ -46,6 +48,45 @@ EXCEPTION WHEN OTHERS THEN
    RETURN NULL;  -- NULL for other invalid input
 END
 $func$  LANGUAGE plpgsql IMMUTABLE;'''
+
+
+# From dbloader's webapi.sql: the macromolecules half of web.chem_shifts, and its indexes
+CHEM_SHIFTS = '''
+CREATE MATERIALIZED VIEW web.chem_shifts AS
+-- DISTINCT stands in for the UNION with the metabolomics half, which also merges identical rows
+SELECT DISTINCT cs."Entry_ID"                          AS "Atom_chem_shift.Entry_ID",
+       "Entity_ID"::integer                   AS "Atom_chem_shift.Entity_ID",
+       "Entity_assembly_ID":: integer         AS "Atom_chem_shift.Entity_assembly_ID",
+       "Comp_index_ID"::integer               AS "Atom_chem_shift.Comp_index_ID",
+       "Comp_ID"                              AS "Atom_chem_shift.Comp_ID",
+       "Atom_ID"                              AS "Atom_chem_shift.Atom_ID",
+       "Atom_type"                            AS "Atom_chem_shift.Atom_type",
+       cs."Val"::numeric                      AS "Atom_chem_shift.Val",
+       cs."Val_err"::numeric                  AS "Atom_chem_shift.Val_err",
+       "Ambiguity_code"::int                  AS "Atom_chem_shift.Ambiguity_code",
+       "Assigned_chem_shift_list_ID"::integer AS "Atom_chem_shift.Assigned_chem_shift_list_ID",
+       web.convert_to_numeric(ph."Val")       AS "Sample_conditions.pH",
+       web.convert_to_numeric(temp."Val")     AS "Sample_conditions.Temperature_K",
+       'macromolecules'                       AS database
+FROM macromolecules."Atom_chem_shift" AS cs
+         LEFT JOIN macromolecules."Assigned_chem_shift_list" AS csf
+                   ON csf."ID" = cs."Assigned_chem_shift_list_ID" AND csf."Entry_ID" = cs."Entry_ID"
+         LEFT JOIN macromolecules."Sample_condition_variable" AS ph
+                   ON csf."Sample_condition_list_ID" = ph."Sample_condition_list_ID" AND
+                      ph."Entry_ID" = cs."Entry_ID" AND ph."Type" = 'pH'
+         LEFT JOIN macromolecules."Sample_condition_variable" AS temp
+                   ON csf."Sample_condition_list_ID" = temp."Sample_condition_list_ID" AND
+                      temp."Entry_ID" = cs."Entry_ID" AND temp."Type" = 'temperature' AND temp."Val_units" = 'K';
+CREATE INDEX ON web.chem_shifts USING gin ("Atom_chem_shift.Atom_ID" gin_trgm_ops);
+CREATE INDEX ON web.chem_shifts (database, "Atom_chem_shift.Atom_type", "Atom_chem_shift.Val");
+CREATE INDEX ON web.chem_shifts (database, "Atom_chem_shift.Comp_ID", "Atom_chem_shift.Val");
+CREATE INDEX ON web.chem_shifts (database, "Atom_chem_shift.Val");
+CREATE INDEX ON web.chem_shifts (database, "Sample_conditions.pH");
+CREATE INDEX ON web.chem_shifts (database, "Sample_conditions.Temperature_K");
+CREATE INDEX cluster_index ON web.chem_shifts (database, "Atom_chem_shift.Atom_type", "Atom_chem_shift.Atom_ID",
+                                               "Atom_chem_shift.Comp_ID", "Atom_chem_shift.Val",
+                                               "Sample_conditions.pH", "Sample_conditions.Temperature_K");
+'''
 
 
 def load_table(conn: psycopg.Connection, path: str) -> int:
@@ -106,6 +147,13 @@ def main():
                 print('Index NOT created on %s %s: %s' % (table, expression, str(error).strip()), flush=True)
 
         with conn.cursor() as cur:
+            cur.execute('CREATE EXTENSION IF NOT EXISTS pg_trgm SCHEMA public')
+            cur.execute('DROP MATERIALIZED VIEW IF EXISTS web.chem_shifts')
+            cur.execute(CHEM_SHIFTS)
+        conn.commit()
+        print('Built web.chem_shifts in %.0fs' % (time.time() - started), flush=True)
+
+        with conn.cursor() as cur:
             cur.execute("SELECT 1 FROM pg_roles WHERE rolname = 'web'")
             if not cur.fetchone():
                 cur.execute('CREATE ROLE web LOGIN')
@@ -116,8 +164,10 @@ def main():
                 cur.execute(sql.SQL('GRANT SELECT ON ALL TABLES IN SCHEMA {} TO web').format(sql.Identifier(schema)))
         conn.commit()
 
-    # VACUUM can't run in a transaction
+    # VACUUM can't run in a transaction. Parallel workers need more shared memory (/dev/shm) than
+    #  containers usually have.
     with psycopg.connect(autocommit=True) as conn:
+        conn.execute('SET max_parallel_maintenance_workers = 0')
         conn.execute('VACUUM ANALYZE')
     print('Done in %.0fs' % (time.time() - started))
 

@@ -16,7 +16,7 @@ from unittest import mock
 import psycopg
 
 from bmrbapi import application
-from bmrbapi.mcp.tests.build_test_database import CONVERT_TO_NUMERIC
+from bmrbapi.mcp.tests.build_test_database import CHEM_SHIFTS, CONVERT_TO_NUMERIC
 from bmrbapi.utils import connections
 from bmrbapi.utils.configuration import configuration
 
@@ -106,6 +106,9 @@ class ShiftToolTests(unittest.TestCase):
                 with conn.cursor() as cur:
                     cur.executemany('INSERT INTO macromolecules."%s" VALUES (%s)' % (table, placeholders),
                                     ROWS.get(table, []))
+            # The view the shift tools read, built as dbloader builds it
+            conn.execute('CREATE EXTENSION IF NOT EXISTS pg_trgm SCHEMA public')
+            conn.execute(CHEM_SHIFTS)
 
         cls.patches = [
             mock.patch.dict(configuration['postgres'], {
@@ -149,31 +152,32 @@ class ShiftToolTests(unittest.TestCase):
                  self.call('get_experimental_conditions', {'entry_ids': ['101', '102', '103']})['shift_lists']}
         self.assertEqual(len(lists), 4)
 
-        first = lists[('101', '1')]
+        first = lists[('101', 1)]
         self.assertEqual((first['ph'], first['temperature_k'], first['temperature_raw']), (7.0, 298.15, '25 C'))
         # 600 MHz, and 18.8 T converted to the 1H frequency
         self.assertEqual(first['field_strengths_mhz'], [600, 800])
         self.assertEqual((first['field_strength_source'], first['experiment_count']), ('shift list experiments', 2))
 
         # No linked experiments: falls back to the entry's spectrometers, and says so
-        second = lists[('102', '1')]
+        second = lists[('102', 1)]
         self.assertEqual((second['temperature_k'], second['field_strengths_mhz']), (298, [800]))
         self.assertEqual(second['field_strength_source'], 'all spectrometers in the entry')
 
         # "600, 800" can't be attributed to one experiment
-        flagged = lists[('103', '1')]
+        flagged = lists[('103', 1)]
         self.assertEqual((flagged['temperature_k'], flagged['field_strengths_mhz']), (25, []))
         self.assertIn('probably °C', flagged['temperature_flag'])
-        self.assertIsNone(lists[('103', '2')]['temperature_flag'])
+        self.assertIsNone(lists[('103', 2)]['temperature_flag'])
 
     def test_conditions_for_specific_lists(self):
         result = self.call('get_experimental_conditions', {
-            'shift_lists': [{'entry_id': '103', 'assigned_chem_shift_list_id': '2'},
+            # As returned by get_shift_records (an integer), or as a string
+            'shift_lists': [{'entry_id': '103', 'assigned_chem_shift_list_id': 2},
                             {'entry_id': '103', 'assigned_chem_shift_list_id': '9'}],
             'include_experiments': True})
         self.assertEqual([(s['entry_id'], s['assigned_chem_shift_list_id']) for s in result['shift_lists']],
-                         [('103', '2')])
-        self.assertEqual(result['shift_lists_not_found'], [{'entry_id': '103', 'assigned_chem_shift_list_id': '9'}])
+                         [('103', 2)])
+        self.assertEqual(result['shift_lists_not_found'], [{'entry_id': '103', 'assigned_chem_shift_list_id': 9}])
         self.assertEqual(result['shift_lists'][0]['experiments'][0]['name'], '2D 1H-15N HSQC')
         self.assertEqual(result['provenance']['snapshot']['entries_loaded_at'], '2026-11-19T00:00:00+00:00')
 
@@ -187,13 +191,14 @@ class ShiftToolTests(unittest.TestCase):
                           {'comp_id': 'TYR', 'atom_id': 'HD2', 'records': 1}])
         record = result['records'][0]
         self.assertEqual((record['comp_index_id'], record['atom_id'], record['value'], record['ambiguity_code']),
-                         ('20', 'HD1', 6.9, 1))
-        self.assertEqual((record['temperature_k'], record['field_strengths_mhz']), (298.15, [600, 800]))
+                         (20, 'HD1', 6.9, 1))
+        # Entry 101's temperature was deposited in °C, which web.chem_shifts leaves out
+        self.assertEqual((record['ph'], record['temperature_k'], record['field_strengths_mhz']), (7.0, None, [600, 800]))
 
     def test_records_condition_filters(self):
         result = self.call('get_shift_records', {'atom_names': ['CA'], 'ph_range': [4, 6.5]})
         self.assertEqual([(r['entry_id'], r['comp_index_id']) for r in result['records']],
-                         [('102', '5'), ('102', '6'), ('103', '7'), ('103', '7')])
+                         [('102', 5), ('102', 6), ('103', 7), ('103', 7)])
         result = self.call('get_shift_records', {'atom_names': ['CA'], 'field_strength_range_mhz': [790, 810]})
         self.assertEqual({r['entry_id'] for r in result['records']}, {'101', '102'})
         result = self.call('get_shift_records', {'atom_names': ['CA'], 'field_strength_range_mhz': [790, 810],
@@ -248,9 +253,13 @@ class ShiftToolTests(unittest.TestCase):
         result = self.call('aggregate_shifts', {'atom_names': ['CA'], 'group_by': ['field_strength']})
         self.assertEqual({tuple(g['field_strengths_mhz'] or ()): g['atoms'] for g in result['groups']},
                          {(600, 800): 1, (800,): 2, (): 2})
+        # Only 103's second list: 101 (in °C) and 102 ("298k") have no temperature in web.chem_shifts,
+        #  and 103's first list is at "25 K"
         result = self.call('aggregate_shifts', {'atom_names': ['CA'], 'group_by': ['temperature'],
                                                 'temperature_range_k': [290, 320]})
-        self.assertEqual({g['temperature_k']: g['atoms'] for g in result['groups']}, {300: 3, 310: 1})
+        self.assertEqual({g['temperature_k']: g['atoms'] for g in result['groups']}, {310: 1})
+        result = self.call('aggregate_shifts', {'atom_names': ['CA'], 'group_by': ['temperature']})
+        self.assertEqual({g['temperature_k']: g['atoms'] for g in result['groups']}, {None: 3, 25: 1, 310: 1})
 
     def test_mode_must_be_clear(self):
         self.assertIn('either', self.error('aggregate_shifts', {'atom_names': ['CA'], 'pairs': [['HD1', 'HD2']]}))
