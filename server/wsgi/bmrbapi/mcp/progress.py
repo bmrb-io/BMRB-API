@@ -49,6 +49,8 @@ TOOLS = [
 ]
 
 CHANGES = [
+    ('2026-12-02', 'All eight planned tools are available: get_entry, query_nmrstar, get_entity_sequences, '
+                   'get_pdb_links and find_related_entries join the chemical shift tools.'),
     ('2026-12-02', 'Preview: the first three chemical shift tools, get_shift_records, '
                    'get_experimental_conditions and aggregate_shifts.'),
     ('2026-12-02', 'Status page published.'),

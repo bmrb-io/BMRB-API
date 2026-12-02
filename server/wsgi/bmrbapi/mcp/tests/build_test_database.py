@@ -18,14 +18,18 @@ It reproduces what the API sees in production, as far as the CSVs allow:
   webapi.sql (the macromolecules half of the view: there are no metabolomics CSVs here);
 - a `web` role with SELECT only, like production's.
 The CSVs are dumped weekly from the production database, so the data matches the release they
-were dumped from. Metabolomics and the other `web` tables are not included. Needs pg_trgm
+were dumped from. Metabolomics and the other `web` tables are not included, except that
+--mappings-from-api fills web.pdb_link and web.uniprot_mappings (which come from the tracking
+system and a sequence search, not from entries) from the public API. Needs pg_trgm
 (postgresql-contrib) for one of the chem_shifts indexes.
 """
 
 import argparse
+import json
 import os
 import sys
 import time
+import urllib.request
 
 import psycopg
 from psycopg import sql
@@ -104,6 +108,42 @@ CREATE INDEX cluster_index ON web.chem_shifts (database, "Atom_chem_shift.Atom_t
 '''
 
 
+# The tables as dbloader creates them (webschema.sql, loader/uniprot.py)
+MAPPING_TABLES = '''
+CREATE TABLE web.pdb_link (bmrb_id text NOT NULL, pdb_id text NOT NULL);
+CREATE TABLE web.uniprot_mappings (id serial PRIMARY KEY, bmrb_id text, entity_id int, pdb_chain text, pdb_id text,
+                                   link_type text, uniprot_id text, protein_sequence text, details text);
+'''
+API = 'https://api.bmrb.io/v2'
+# /protein/uniprot reports link_type in words; the table stores the codes
+LINK_TYPES = {'Sequence mapping': 'blast', 'Author supplied': 'author', 'PDB cross-referencing': 'pdb'}
+
+
+def _fetch(path: str):
+    request = urllib.request.Request(API + path, headers={'Application': 'BMRB-API MCP test database builder'})
+    with urllib.request.urlopen(request, timeout=300) as response:
+        return json.load(response)
+
+
+def load_mappings(conn: psycopg.Connection) -> None:
+    """ Fills web.pdb_link and web.uniprot_mappings from the public API's copies of them. """
+
+    pdb = _fetch('/mappings/bmrb/pdb?match_type=exact&format=json')
+    uniprot = _fetch('/protein/uniprot?format=json')
+    with conn.cursor() as cur:
+        cur.execute('DROP TABLE IF EXISTS web.pdb_link, web.uniprot_mappings')
+        cur.execute(MAPPING_TABLES)
+        cur.executemany('INSERT INTO web.pdb_link (bmrb_id, pdb_id) VALUES (%s, %s)',
+                        [(row['bmrb_id'], pdb_id) for row in pdb for pdb_id in row['pdb_ids']])
+        cur.executemany('INSERT INTO web.uniprot_mappings (bmrb_id, entity_id, link_type, uniprot_id) '
+                        'VALUES (%s, %s, %s, %s)',
+                        [(row['Entry_ID'], row['Entity_ID'], LINK_TYPES.get(row['Link_Type'], row['Link_Type']),
+                          row['Accession_code']) for row in uniprot])
+    conn.commit()
+    print('Loaded web.pdb_link and web.uniprot_mappings from %s: %d and %d rows' %
+          (API, sum(len(row['pdb_ids']) for row in pdb), len(uniprot)), flush=True)
+
+
 def load_table(conn: psycopg.Connection, path: str) -> int:
     table = os.path.basename(path)[:-len('.csv')]
     with open(path, 'r', encoding='utf-8', newline='') as csv_file:
@@ -122,9 +162,19 @@ def load_table(conn: psycopg.Connection, path: str) -> int:
 def main():
     parser = argparse.ArgumentParser(description=__doc__.split('\n\n')[0])
     parser.add_argument('csv_dir', help='directory holding the relational table CSV files')
+    parser.add_argument('--mappings-from-api', action='store_true',
+                        help='also fill web.pdb_link and web.uniprot_mappings from api.bmrb.io')
+    parser.add_argument('--mappings-only', action='store_true',
+                        help='only (re)load the mapping tables, into an existing database')
     parser.add_argument('--web-password', default=None,
                         help='password to give the web role (default: none; pg-tmp uses trust auth)')
     args = parser.parse_args()
+
+    if args.mappings_only:
+        with psycopg.connect() as conn:
+            load_mappings(conn)
+            conn.execute('GRANT SELECT ON ALL TABLES IN SCHEMA web TO web')
+        return
 
     paths = sorted(os.path.join(args.csv_dir, name) for name in os.listdir(args.csv_dir) if name.endswith('.csv'))
     if not paths:
@@ -167,6 +217,8 @@ def main():
             cur.execute(CHEM_SHIFTS)
         conn.commit()
         print('Built web.chem_shifts in %.0fs' % (time.time() - started), flush=True)
+        if args.mappings_from_api:
+            load_mappings(conn)
 
         with conn.cursor() as cur:
             cur.execute("SELECT 1 FROM pg_roles WHERE rolname = 'web'")

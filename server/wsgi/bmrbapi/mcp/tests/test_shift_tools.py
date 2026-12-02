@@ -3,24 +3,12 @@
 
 Run from server/wsgi:  python -m unittest discover -s bmrbapi/mcp/tests -t .
 
-Needs a PostgreSQL server where the PG* user may create databases (claude-box: eval "$(pg-tmp)").
-The tests create a database of their own, bmrbapi_mcp_tool_tests, and drop it afterwards, so they
-never touch the database PGDATABASE names. Skipped when PGHOST is not set.
+See fixture.py for what they need.
 """
 
-import contextlib
-import os
 import unittest
-from unittest import mock
 
-import psycopg
-
-from bmrbapi import application
-from bmrbapi.mcp.tests.build_test_database import CHEM_SHIFTS, CONVERT_TO_NUMERIC
-from bmrbapi.utils import connections
-from bmrbapi.utils.configuration import configuration
-
-TEST_DATABASE = 'bmrbapi_mcp_tool_tests'
+from bmrbapi.mcp.tests.fixture import FixtureTestCase
 
 TABLES = {
     'Atom_chem_shift': ['Entry_ID', 'Entity_ID', 'Entity_assembly_ID', 'Comp_index_ID', 'Comp_ID', 'Atom_ID',
@@ -88,62 +76,11 @@ ROWS = {
 }
 
 
-@unittest.skipUnless(os.environ.get('PGHOST'), 'PGHOST is not set')
-class ShiftToolTests(unittest.TestCase):
+class ShiftToolTests(FixtureTestCase):
 
-    @classmethod
-    def setUpClass(cls):
-        with psycopg.connect(autocommit=True) as conn:
-            conn.execute('DROP DATABASE IF EXISTS %s' % TEST_DATABASE)
-            conn.execute("CREATE DATABASE %s ENCODING 'UTF8' TEMPLATE template0" % TEST_DATABASE)
-        with psycopg.connect(dbname=TEST_DATABASE) as conn:
-            conn.execute('CREATE SCHEMA macromolecules')
-            conn.execute('CREATE SCHEMA web')
-            conn.execute(CONVERT_TO_NUMERIC)
-            for table, columns in TABLES.items():
-                conn.execute('CREATE TABLE macromolecules."%s" (%s)' % (table, ', '.join('"%s" text' % c for c in columns)))
-                placeholders = ', '.join(['%s'] * len(columns))
-                with conn.cursor() as cur:
-                    cur.executemany('INSERT INTO macromolecules."%s" VALUES (%s)' % (table, placeholders),
-                                    ROWS.get(table, []))
-            # The view the shift tools read, built as dbloader builds it
-            conn.execute('CREATE EXTENSION IF NOT EXISTS pg_trgm SCHEMA public')
-            conn.execute(CHEM_SHIFTS)
-
-        cls.patches = [
-            mock.patch.dict(configuration['postgres'], {
-                'host': os.environ['PGHOST'], 'port': int(os.environ.get('PGPORT', 5432)),
-                'user': os.environ.get('PGUSER', 'postgres'), 'database': TEST_DATABASE}),
-            # No Redis needed: the call limit and the snapshot time are tested elsewhere
-            mock.patch('bmrbapi.mcp.server.call_slot', contextlib.nullcontext),
-            mock.patch('bmrbapi.mcp.provenance._entries_loaded', return_value='2026-11-19T00:00:00+00:00'),
-        ]
-        for patch in cls.patches:
-            patch.start()
-        connections.reset_pools()
-        cls.client = application.test_client()
-
-    @classmethod
-    def tearDownClass(cls):
-        connections.reset_pools()
-        for patch in cls.patches:
-            patch.stop()
-        with psycopg.connect(autocommit=True) as conn:
-            conn.execute('DROP DATABASE IF EXISTS %s' % TEST_DATABASE)
-
-    def call(self, name, arguments):
-        response = self.client.post('/mcp', json={'jsonrpc': '2.0', 'id': 1, 'method': 'tools/call',
-                                                  'params': {'name': name, 'arguments': arguments}})
-        result = response.json['result']
-        self.assertFalse(result['isError'], result['content'][0]['text'])
-        return result['structuredContent']
-
-    def error(self, name, arguments):
-        response = self.client.post('/mcp', json={'jsonrpc': '2.0', 'id': 1, 'method': 'tools/call',
-                                                  'params': {'name': name, 'arguments': arguments}})
-        result = response.json['result']
-        self.assertTrue(result['isError'])
-        return result['content'][0]['text']
+    DATABASE = 'bmrbapi_mcp_shift_tool_tests'
+    TABLES = TABLES
+    ROWS = ROWS
 
     # get_experimental_conditions
 

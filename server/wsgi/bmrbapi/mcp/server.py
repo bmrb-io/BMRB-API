@@ -46,6 +46,15 @@ a residue; 5: between residues; 6: between molecules; 9: ambiguous, kind not spe
 A shift list can come from several experiments, recorded at different field strengths.
 - Every result includes provenance (data snapshot, tables, filters, counting unit). Keep it with \
 any numbers you report, so the analysis can be reproduced.
+
+Where to start:
+- What is in an entry: get_entry with only entry_id lists its saveframes and loops; \
+get_entity_sequences gives its molecules.
+- The same protein under different conditions: find_related_entries, which also lists each \
+entry's shift lists with their conditions.
+- Statistics over the archive: aggregate_shifts. Individual shifts: get_shift_records.
+- Anything else in NMR-STAR, across all entries: query_nmrstar.
+- Structures: get_pdb_links.
 """
 
 

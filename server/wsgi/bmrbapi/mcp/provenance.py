@@ -33,10 +33,14 @@ def _entries_loaded(database: str) -> Optional[str]:
     return _iso(datetime.datetime.fromtimestamp(float(update_time), datetime.timezone.utc))
 
 
-def snapshot(cur: psycopg.Cursor, database: str = 'macromolecules') -> dict:
+def snapshot(cur: Optional[psycopg.Cursor], database: str = 'macromolecules') -> dict:
     """ Identifies the state of the data a tool read. Call it with the tool's own cursor, so it
-    describes the same transaction snapshot the results came from. """
+    describes the same transaction snapshot the results came from; or with None for a tool that only
+    read entries from Redis. """
 
+    if cur is None:
+        return {'database': database, 'entries_loaded_at': _entries_loaded(database),
+                'queried_at': _iso(datetime.datetime.now(datetime.timezone.utc))}
     cur.execute('SELECT pg_is_in_recovery() AS replica, pg_last_xact_replay_timestamp() AS replayed, '
                 'now() AS queried')
     row = cur.fetchone()
@@ -49,7 +53,7 @@ def snapshot(cur: psycopg.Cursor, database: str = 'macromolecules') -> dict:
     }
 
 
-def provenance(cur: psycopg.Cursor, tool: str, arguments: dict, tables: Iterable[str], counting_unit: str,
+def provenance(cur: Optional[psycopg.Cursor], tool: str, arguments: dict, tables: Iterable[str], counting_unit: str,
                notes: Iterable[str] = (), database: str = 'macromolecules') -> dict:
     """ The provenance block for a tool result.
 

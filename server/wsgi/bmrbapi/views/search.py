@@ -566,21 +566,30 @@ def get_pdb_ids_from_bmrb_id(bmrb_id):
         return jsonify([{"pdb_id": x[0], "match_type": x[1], "comment": x[2]} for x in cur.fetchall()])
 
 
+FASTA_BINARY = os.path.join(SUBMODULE_DIR, "fasta36", "bin", "fasta36")
+
+
 @search_endpoints.route('/search/fasta/<sequence>')
 def fasta_search(sequence):
     """Performs a FASTA search on the specified query in the BMRB database."""
 
-    fasta_binary = os.path.join(SUBMODULE_DIR, "fasta36", "bin", "fasta36")
     a_type = request.args.get('type', 'polymer')
     e_val = request.args.get('e_val')
 
     # Map the type to the exact name
     a_type = {'polymer': 'polypeptide(L)', 'rna': 'polyribonucleotide', 'dna': 'polydeoxyribonucleotide'}[a_type]
 
-    if not os.path.isfile(fasta_binary):
+    return jsonify(run_fasta(sequence, a_type, e_val))
+
+
+def run_fasta(sequence: str, polymer_type: str, e_value=None) -> List[dict]:
+    """ Searches the sequences of one polymer type ('polypeptide(L)', 'polyribonucleotide',
+    'polydeoxyribonucleotide') for `sequence` with fasta36. Also used by the MCP tools. """
+
+    if not os.path.isfile(FASTA_BINARY):
         raise ServerException("Unable to perform FASTA search. Server improperly installed.")
 
-    sequences, db_file = _get_fasta_db(a_type)
+    sequences, db_file = _get_fasta_db(polymer_type)
 
     # Use a temporary file for the query sequence only
     with NamedTemporaryFile(dir="/tmp") as query_file:
@@ -588,9 +597,9 @@ def fasta_search(sequence):
         query_file.flush()
 
         # Set up the FASTA arguments
-        fasta_arguments = [fasta_binary, "-m", "8"]
-        if e_val:
-            fasta_arguments.extend(["-E", e_val])
+        fasta_arguments = [FASTA_BINARY, "-m", "8"]
+        if e_value:
+            fasta_arguments.extend(["-E", str(e_value)])
         fasta_arguments.extend([query_file.name, db_file])
 
         # Run FASTA
@@ -609,7 +618,7 @@ def fasta_search(sequence):
                             'q.end': int(cols[7]), 's.start': int(cols[8]), 's.end': int(cols[9]),
                             'e-value': Decimal(cols[10]), 'bit_score': Decimal(cols[11])})
 
-    return jsonify(results)
+    return results
 
 
 @search_endpoints.route('/instant')
