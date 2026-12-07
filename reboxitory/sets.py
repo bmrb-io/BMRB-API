@@ -1,12 +1,17 @@
 """ Chain sets: the PISCES non-redundant list, and plain lists of PDB IDs. """
 
+import logging
+import os
 import re
+import tempfile
 import urllib.request
 from dataclasses import dataclass
 from pathlib import Path
 from typing import Optional
 
 from reboxitory.archive import normalize_pdb_id
+
+logger = logging.getLogger(__name__)
 
 PISCES_DOWNLOAD = 'https://dunbrack.fccc.edu/pisces/download/'
 DEFAULT_PISCES_PATTERN = 'cullpdb_pc25.0_res0.0-2.0_len40-10000_R0.25_Xray'
@@ -75,7 +80,7 @@ def _fetch(url: str) -> str:
 
 
 def read_source(source: str) -> tuple[str, str]:
-    """ The text of a file or URL, and a name for it. """
+    """ The text of a file or URL, and a name for it. Nothing is written. """
 
     if source.startswith(('http://', 'https://')):
         return _fetch(source), source
@@ -83,14 +88,70 @@ def read_source(source: str) -> tuple[str, str]:
     return path.read_text(), path.name
 
 
+def _date(name: str) -> str:
+    """ The date in a PISCES list name (..._d2026_11_11_chains9228), for sorting. """
+
+    match = re.search(r'_d(\d{4}_\d{2}_\d{2})', name)
+    return match.group(1) if match else ''
+
+
+def _is_list(name: str, pattern: str) -> bool:
+    return name.startswith(pattern) and not name.endswith('.fasta') and _date(name) != ''
+
+
 def latest_pisces_url(pattern: str = DEFAULT_PISCES_PATTERN) -> str:
-    """ The newest precompiled PISCES list whose name starts with `pattern`. Names carry the date
-    (..._d2026_11_11_chains9228), so the newest sorts last. """
+    """ The newest precompiled PISCES list whose name starts with `pattern`. """
 
     index = _fetch(PISCES_DOWNLOAD)
-    names = sorted(set(re.findall(r'href="(%s[^"/]*)"' % re.escape(pattern), index)))
-    names = [name for name in names if not name.endswith('.fasta') and '_d' in name]
+    names = [name for name in set(re.findall(r'href="(%s[^"/]*)"' % re.escape(pattern), index))
+             if _is_list(name, pattern)]
     if not names:
         raise ValueError('No PISCES list matching %s at %s.' % (pattern, PISCES_DOWNLOAD))
-    names.sort(key=lambda name: re.search(r'_d(\d{4}_\d{2}_\d{2})', name).group(1) if '_d' in name else '')
-    return PISCES_DOWNLOAD + names[-1]
+    return PISCES_DOWNLOAD + max(names, key=_date)
+
+
+def _download(url: str, target: Path) -> None:
+    """ Writes url to target, atomically. The only place the ingest writes a download. """
+
+    try:
+        target.parent.mkdir(parents=True, exist_ok=True)
+        with tempfile.NamedTemporaryFile('w', dir=target.parent, prefix='.download-', delete=False) as handle:
+            handle.write(_fetch(url))
+    except PermissionError as error:
+        raise PermissionError('Cannot write the PISCES list to %s (%s). Make REBOXITORY_PISCES_DIR writable.'
+                              % (target.parent, error.strerror))
+    # Temporary files are created readable by their owner only
+    os.chmod(handle.name, 0o644)
+    os.replace(handle.name, target)
+
+
+def resolve_pisces(source: str, pisces_dir: Path, pattern: str = DEFAULT_PISCES_PATTERN) -> Path:
+    """ The local file of a PISCES list. `source` is a file path, a URL, or "latest" (the newest list
+    whose name starts with `pattern`). Lists are downloaded into pisces_dir, and nowhere else; one
+    already there is used as it is. If the PISCES site can't be reached, "latest" falls back to the
+    newest matching list already in pisces_dir. """
+
+    if source == 'latest':
+        try:
+            url = latest_pisces_url(pattern)
+        except (OSError, ValueError) as error:
+            local = [p for p in pisces_dir.glob(pattern + '*') if _is_list(p.name, pattern)] \
+                if pisces_dir.is_dir() else []
+            if not local:
+                raise RuntimeError('Could not find the latest PISCES list (%s), and %s holds no list matching %s.'
+                                   % (error, pisces_dir, pattern))
+            newest = max(local, key=lambda p: _date(p.name))
+            logger.warning('Could not reach PISCES (%s); using %s', error, newest)
+            return newest
+    elif source.startswith(('http://', 'https://')):
+        url = source
+    else:
+        return Path(source)
+
+    target = pisces_dir / url.rstrip('/').rsplit('/', 1)[-1]
+    if target.exists():
+        logger.info('PISCES list %s is already in %s', target.name, pisces_dir)
+    else:
+        logger.info('Downloading %s to %s', url, pisces_dir)
+        _download(url, target)
+    return target

@@ -3,26 +3,20 @@
 import os
 from dataclasses import dataclass, field
 from pathlib import Path
-
-
-def _env_bool(name: str, default: bool) -> bool:
-    value = os.environ.get(name)
-    if value is None or value == '':
-        return default
-    return value.strip().lower() in ('1', 'true', 'yes', 'on')
+from typing import Optional
 
 
 @dataclass
 class Settings:
-    # Where releases, the per-entry work cache and downloads live
+    # Releases, the per-entry work cache, and an uncompressed copy of the Chemical Component Dictionary
     data_dir: Path = field(default_factory=lambda: Path(os.environ.get('REBOXITORY_DATA', '/data')))
     # The root of a wwPDB FTP tree mirror (the directory holding pub/, or any level below it down to
-    #  the divided mmCIF directory itself)
+    #  the divided mmCIF directory itself). Only ever read.
     archive: Path = field(default_factory=lambda: Path(os.environ.get('PDB_ARCHIVE', '/archive')))
-    # Fetch entries (and the CCD) missing from the archive from files.wwpdb.org into the data directory
-    download_missing: bool = field(default_factory=lambda: _env_bool('REBOXITORY_DOWNLOAD_MISSING', False))
-    download_base: str = field(default_factory=lambda: os.environ.get(
-        'REBOXITORY_DOWNLOAD_BASE', 'https://files.wwpdb.org/pub/pdb/data'))
+    # Where PISCES lists are downloaded to: the only place the ingest writes anything it downloads.
+    #  Default: <data_dir>/pisces
+    pisces_dir: Optional[Path] = field(default_factory=lambda: Path(os.environ['REBOXITORY_PISCES_DIR'])
+                             if os.environ.get('REBOXITORY_PISCES_DIR') else None)
     mkdssp: str = field(default_factory=lambda: os.environ.get('REBOXITORY_MKDSSP', 'mkdssp'))
     # The dictionaries that ship with libcifpp (mmcif_pdbx.dic and friends)
     libcifpp_share: Path = field(default_factory=lambda: Path(os.environ.get('LIBCIFPP_SHARE', '/usr/share/libcifpp')))
@@ -36,6 +30,10 @@ class Settings:
     max_rows: int = field(default_factory=lambda: int(os.environ.get('REBOXITORY_MAX_ROWS', '10000')))
     duckdb_threads: int = field(default_factory=lambda: int(os.environ.get('REBOXITORY_DUCKDB_THREADS', '4')))
     duckdb_memory: str = field(default_factory=lambda: os.environ.get('REBOXITORY_DUCKDB_MEMORY', '4GB'))
+
+    def __post_init__(self):
+        if self.pisces_dir is None:
+            self.pisces_dir = self.data_dir / 'pisces'
 
     @property
     def releases_dir(self) -> Path:

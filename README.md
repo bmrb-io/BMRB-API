@@ -24,14 +24,23 @@ bond" is `POST /v1/stats/nh-pi`, and "how many aromatic residues are on protein 
 
 ```sh
 cp .env.example .env            # set PDB_ARCHIVE to your wwPDB mirror (the directory holding pub/)
-mkdir -p data
+mkdir -p data data/pisces       # or wherever REBOXITORY_DATA_DIR and PISCES_DIR point
 docker compose build
 docker compose run --rm ingest  # process the newest PISCES list and build a release
 docker compose up -d api        # http://localhost:8100/docs
 ```
 
 The ingest reads `pub/pdb/data/structures/divided/mmCIF/` and
-`pub/pdb/data/monomers/components.cif.gz` from the archive. The current PISCES list (≤25 %
+`pub/pdb/data/monomers/components.cif.gz` from the archive, which is mounted read-only and never
+written to. It needs nothing beyond the standard wwPDB tree except the PISCES list.
+
+PISCES lists are downloaded into `PISCES_DIR`, the only place anything downloaded is written.
+`--pisces latest` (the default) looks up the newest list on the PISCES site. If that list is
+already in `PISCES_DIR` it is reused, otherwise it is downloaded there. If the site can't be
+reached, the newest list already in `PISCES_DIR` is used instead. To run with no network access,
+put a list in `PISCES_DIR` yourself and pass it with `--pisces /pisces/<file>`.
+
+The current PISCES list (≤25 %
 identity, ≤2.0 Å, X-ray; about 9,200 chains) should take roughly half an hour on 10 cores (300
 entries took a minute), most of it in DSSP. The first run
 also decompresses the Chemical Component Dictionary (about 500 MB) into `data/cache/`, which
@@ -46,8 +55,9 @@ old one. The last three releases are kept.
 Other ingest options (`docker compose run --rm ingest reboxitory ingest --help`):
 
 ```sh
-# a specific PISCES list (file or URL); a path under /data is visible inside the container
-reboxitory ingest --pisces /data/cullpdb_pc30.0_res0.0-2.5_...
+# a specific PISCES list: a file (PISCES_DIR is /pisces in the container), or a URL, which is
+#  downloaded into PISCES_DIR
+reboxitory ingest --pisces /pisces/cullpdb_pc30.0_res0.0-2.5_...
 # a different precompiled PISCES list, chosen by name prefix
 reboxitory ingest --pisces latest --pisces-pattern cullpdb_pc50.0_res0.0-2.5_len40-10000_R0.3_Xray+EM
 # extra sets: PDB IDs, one per line, optionally with an author chain ("1D3Z" or "1D3Z A")
@@ -135,10 +145,11 @@ The DSSP test runs when `mkdssp` works locally: set `REBOXITORY_MKDSSP`, `REBOXI
 docker compose run --rm --no-deps api python -m pytest
 ```
 
-Run locally against downloaded entries instead of a mirror with:
+Run locally without Docker (PISCES lists go to `$REBOXITORY_DATA/pisces` unless
+`REBOXITORY_PISCES_DIR` is set):
 
 ```sh
-REBOXITORY_DATA=./data PDB_ARCHIVE=/nonexistent reboxitory ingest --limit 50 --download-missing
+REBOXITORY_DATA=./data PDB_ARCHIVE=/path/to/mirror reboxitory ingest --limit 50
 REBOXITORY_DATA=./data reboxitory serve
 ```
 

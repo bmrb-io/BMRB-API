@@ -6,7 +6,7 @@ import logging
 import sys
 
 from reboxitory.config import Settings
-from reboxitory.sets import DEFAULT_PISCES_PATTERN, latest_pisces_url, parse_id_list, parse_pisces, read_source
+from reboxitory.sets import DEFAULT_PISCES_PATTERN, parse_id_list, parse_pisces, read_source, resolve_pisces
 
 
 def _ingest(args, settings: Settings) -> int:
@@ -14,8 +14,6 @@ def _ingest(args, settings: Settings) -> int:
 
     if args.workers:
         settings.workers = args.workers
-    if args.download_missing:
-        settings.download_missing = True
     if args.keep_releases is not None:
         settings.keep_releases = args.keep_releases
 
@@ -24,11 +22,11 @@ def _ingest(args, settings: Settings) -> int:
     if not pisces and not args.ids:
         pisces = 'latest'
     if pisces:
-        source = latest_pisces_url(args.pisces_pattern) if pisces == 'latest' else pisces
-        logging.info('PISCES list: %s', source)
-        text, name = read_source(source)
-        set_chains += parse_pisces(text, source=name)
-        set_texts[name] = text
+        path = resolve_pisces(pisces, settings.pisces_dir, args.pisces_pattern)
+        logging.info('PISCES list: %s', path)
+        text = path.read_text()
+        set_chains += parse_pisces(text, source=path.name)
+        set_texts[path.name] = text
     for spec in args.ids or []:
         if '=' not in spec:
             print('--ids takes NAME=FILE_OR_URL, such as bmrb=bmrb_pdb_ids.txt', file=sys.stderr)
@@ -73,8 +71,10 @@ def main(argv=None) -> int:
     sub = parser.add_subparsers(dest='command', required=True)
 
     ingest = sub.add_parser('ingest', help='Process entries and build a new release.')
-    ingest.add_argument('--pisces', help='A PISCES chain list (file or URL), or "latest" for the newest list '
-                                         'matching --pisces-pattern. The default when no --ids are given.')
+    ingest.add_argument('--pisces', help='A PISCES chain list: a file, a URL, or "latest" for the newest list '
+                                         'matching --pisces-pattern (the default when no --ids are given). '
+                                         'Lists are downloaded into REBOXITORY_PISCES_DIR, and one already there '
+                                         'is reused.')
     ingest.add_argument('--pisces-pattern', default=DEFAULT_PISCES_PATTERN,
                         help='Which precompiled PISCES list "latest" means (default: %(default)s).')
     ingest.add_argument('--ids', action='append', metavar='NAME=FILE',
@@ -84,8 +84,6 @@ def main(argv=None) -> int:
     ingest.add_argument('--workers', type=int, help='Parallel processes (default: REBOXITORY_WORKERS or all CPUs).')
     ingest.add_argument('--force', action='store_true', help='Process every entry again, ignoring the work cache.')
     ingest.add_argument('--no-dssp', action='store_true', help='Skip secondary structure.')
-    ingest.add_argument('--download-missing', action='store_true',
-                        help='Download entries missing from the archive from files.wwpdb.org.')
     ingest.add_argument('--keep-releases', type=int, help='Old releases to keep (default: 3).')
 
     serve = sub.add_parser('serve', help='Run the HTTP API.')
