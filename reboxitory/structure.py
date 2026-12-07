@@ -1,0 +1,454 @@
+""" Processing one PDB entry into rows of the tables in schema.py.
+
+What is used: model 1; the first alternate conformation of each residue; the polymer chains
+(ligands and water are left out). Hydrogens in the file are dropped and N-H hydrogens built.
+The context of each protein chain is the first biological assembly in the file that contains it,
+built from the assembly's operators; the chain's own copy (the identity operator, if the assembly
+has one) is the reference copy that its residues, donors and contacts are reported for.
+"""
+
+import logging
+from dataclasses import dataclass, field
+from pathlib import Path
+from typing import Optional
+
+import freesasa
+import gemmi
+import numpy as np
+from scipy.spatial import cKDTree
+
+from reboxitory.chemistry import (HEAVY_ATOMS, MAX_ASA, NH_BOND_LENGTH, PEPTIDE_BOND_MAX, RINGS, SIDECHAIN_NH)
+from reboxitory.config import CONTACT_CUTOFF, SASA_CONTEXT, SASA_PROBE
+from reboxitory.dssp import DsspError, run_dssp
+from reboxitory.geometry import contact_measures, dihedral, place_bisector, place_dihedral, ring_plane
+
+logger = logging.getLogger(__name__)
+
+# Above this many atoms in an assembly, the asymmetric unit is used instead (very large capsids
+#  and filaments would take too long, and their chains' surroundings are already in the asymmetric unit)
+MAX_ASSEMBLY_ATOMS = 2_000_000
+
+_CLASSIFIER = None
+
+
+def _classifier() -> freesasa.Classifier:
+    global _CLASSIFIER
+    if _CLASSIFIER is None:
+        _CLASSIFIER = freesasa.Classifier()
+    return _CLASSIFIER
+
+
+@dataclass
+class Residue:
+    subchain: str
+    label_seq: int
+    auth_chain: str
+    auth_seq: int
+    ins_code: str
+    name: str
+    atoms: dict  # atom name -> coordinates (asymmetric unit frame)
+    mean_b: float
+    previous: Optional['Residue'] = None
+    next: Optional['Residue'] = None
+
+    def key(self, prefix: str = '') -> dict:
+        return {prefix + 'label_asym_id': self.subchain, prefix + 'label_seq_id': self.label_seq,
+                prefix + 'auth_asym_id': self.auth_chain, prefix + 'auth_seq_id': self.auth_seq,
+                prefix + 'ins_code': self.ins_code, prefix + 'comp_id': self.name}
+
+    def has(self, *names: str) -> bool:
+        return all(name in self.atoms for name in names)
+
+
+@dataclass
+class Copy:
+    """ One copy of a polymer chain in an assembly. """
+    subchain: str
+    operator: str
+    rotation: np.ndarray
+    translation: np.ndarray
+
+    def apply(self, coords: np.ndarray) -> np.ndarray:
+        return coords @ self.rotation.T + self.translation
+
+    @property
+    def is_identity(self) -> bool:
+        return np.allclose(self.rotation, np.eye(3)) and np.allclose(self.translation, 0.0)
+
+
+@dataclass
+class Context:
+    assembly_id: str
+    copies: list
+    home: dict = field(default_factory=dict)  # protein subchain -> its reference Copy
+
+
+@dataclass
+class Chain:
+    subchain: str
+    auth_chain: str
+    entity_id: str
+    is_protein: bool
+    residues: list
+    # Heavy atoms, for solvent accessibility
+    coords: np.ndarray = None
+    radii: np.ndarray = None
+    atom_residue: np.ndarray = None  # index into residues for each atom
+
+
+def _first(block: gemmi.cif.Block, tag: str) -> Optional[str]:
+    values = [gemmi.cif.as_string(v) for v in block.find_values(tag)]
+    values = [v for v in values if v not in ('', '?', '.')]
+    return values[0] if values else None
+
+
+def read_entry(path: Path) -> tuple[gemmi.Structure, dict]:
+    """ The structure, reduced to what is used, and the entry metadata. """
+
+    block = gemmi.cif.read(str(path)).sole_block()
+    structure = gemmi.make_structure_from_block(block)
+    structure.setup_entities()
+    methods = [gemmi.cif.as_string(v) for v in block.find_values('_exptl.method')]
+    meta = {
+        'method': '; '.join(m for m in methods if m) or None,
+        'resolution': structure.resolution or None,
+        'title': _first(block, '_struct.title'),
+        'deposition_date': _first(block, '_pdbx_database_status.recvd_initial_deposition_date'),
+        'n_models': len(structure),
+    }
+    while len(structure) > 1:
+        del structure[len(structure) - 1]
+    structure.remove_alternative_conformations()
+    structure.remove_hydrogens()
+    structure.remove_ligands_and_waters()
+    structure.remove_empty_chains()
+    return structure, meta
+
+
+def _one_letter(name: str) -> str:
+    info = gemmi.find_tabulated_residue(name)
+    code = info.one_letter_code.upper() if info is not None and info.found() else ''
+    return code if code.isalpha() else 'X'
+
+
+def collect_chains(structure: gemmi.Structure) -> list[Chain]:
+    classifier = _classifier()
+    chains = []
+    for gemmi_chain in structure[0]:
+        for span in gemmi_chain.subchains():
+            entity = structure.get_entity_of(span)
+            if entity is None or entity.entity_type != gemmi.EntityType.Polymer:
+                continue
+            is_protein = entity.polymer_type in (gemmi.PolymerType.PeptideL, gemmi.PolymerType.PeptideD)
+            residues, coords, radii, owners = [], [], [], []
+            for res in span:
+                atoms = {}
+                b_values = []
+                for atom in res:
+                    atoms.setdefault(atom.name, np.array(atom.pos.tolist()))
+                    b_values.append(atom.b_iso)
+                    radius = classifier.radius(res.name, atom.name)
+                    if radius <= 0:
+                        radius = atom.element.vdw_r
+                    coords.append(atom.pos.tolist())
+                    radii.append(radius)
+                    owners.append(len(residues))
+                residues.append(Residue(subchain=res.subchain, label_seq=res.label_seq, auth_chain=gemmi_chain.name,
+                                        auth_seq=res.seqid.num, ins_code=res.seqid.icode.strip(), name=res.name,
+                                        atoms=atoms, mean_b=float(np.mean(b_values)) if b_values else None))
+            if not residues:
+                continue
+            for before, after in zip(residues, residues[1:]):
+                if before.has('C') and after.has('N') and \
+                        np.linalg.norm(before.atoms['C'] - after.atoms['N']) <= PEPTIDE_BOND_MAX:
+                    before.next, after.previous = after, before
+            chains.append(Chain(subchain=span.subchain_id(), auth_chain=gemmi_chain.name, entity_id=entity.name,
+                                is_protein=is_protein, residues=residues,
+                                coords=np.array(coords, dtype=float).reshape(-1, 3), radii=np.array(radii, dtype=float),
+                                atom_residue=np.array(owners, dtype=int)))
+    return chains
+
+
+# ----------------------------------------------------------------------------------------------------------
+# Assemblies
+# ----------------------------------------------------------------------------------------------------------
+
+def build_contexts(structure: gemmi.Structure, chains: list[Chain]) -> list[Context]:
+    """ The assembly context of every protein chain. A chain is placed in the first assembly that
+    contains it, or in the asymmetric unit if none does. """
+
+    polymer = {chain.subchain: chain for chain in chains}
+    protein = [chain.subchain for chain in chains if chain.is_protein]
+    contexts, placed = [], set()
+
+    for assembly in structure.assemblies:
+        copies = []
+        for generator in assembly.generators:
+            subchains = [s for s in generator.subchains if s in polymer]
+            for operator in generator.operators:
+                rotation = np.array(operator.transform.mat.tolist())
+                translation = np.array(operator.transform.vec.tolist())
+                copies.extend(Copy(s, operator.name, rotation, translation) for s in subchains)
+        homes = [s for s in protein if s not in placed and any(c.subchain == s for c in copies)]
+        if not homes:
+            continue
+        if sum(len(polymer[c.subchain].coords) for c in copies) > MAX_ASSEMBLY_ATOMS:
+            logger.info('Assembly %s of %s is too large; using the asymmetric unit', assembly.name, structure.name)
+            continue
+        context = Context(assembly.name, copies)
+        for subchain in homes:
+            candidates = [c for c in copies if c.subchain == subchain]
+            context.home[subchain] = next((c for c in candidates if c.is_identity), candidates[0])
+            placed.add(subchain)
+        contexts.append(context)
+
+    remaining = [s for s in protein if s not in placed]
+    if remaining:
+        identity = [Copy(s, '1', np.eye(3), np.zeros(3)) for s in polymer]
+        context = Context('asym', identity)
+        context.home = {c.subchain: c for c in identity if c.subchain in remaining}
+        contexts.append(context)
+    return contexts
+
+
+# ----------------------------------------------------------------------------------------------------------
+# Solvent accessibility
+# ----------------------------------------------------------------------------------------------------------
+
+def atom_areas(coords: np.ndarray, radii: np.ndarray) -> np.ndarray:
+    if len(coords) == 0:
+        return np.zeros(0)
+    parameters = freesasa.Parameters({'probe-radius': SASA_PROBE, 'n-threads': 1})
+    result = freesasa.calcCoord(coords.ravel().tolist(), radii.tolist(), parameters)
+    return np.array([result.atomArea(i) for i in range(len(coords))])
+
+
+def residue_sums(chain: Chain, areas: np.ndarray) -> np.ndarray:
+    return np.bincount(chain.atom_residue, weights=areas, minlength=len(chain.residues))
+
+
+def assembly_sasa(context: Context, polymer: dict) -> dict[str, np.ndarray]:
+    """ Per-residue SASA of each home chain in its assembly context. Only atoms close enough to touch
+    a home chain's surface are included. """
+
+    home_chains = list(context.home)
+    home_coords = [context.home[s].apply(polymer[s].coords) for s in home_chains]
+    home_all = np.concatenate(home_coords)
+    tree = cKDTree(home_all)
+    home_copies = {(c.subchain, c.operator) for c in context.home.values()}
+
+    others, other_radii = [], []
+    for copy in context.copies:
+        if (copy.subchain, copy.operator) in home_copies:
+            continue
+        chain = polymer[copy.subchain]
+        coords = copy.apply(chain.coords)
+        distances, _ = tree.query(coords, distance_upper_bound=SASA_CONTEXT)
+        near = np.isfinite(distances)
+        if near.any():
+            others.append(coords[near])
+            other_radii.append(chain.radii[near])
+
+    coords = np.concatenate([home_all] + others)
+    radii = np.concatenate([polymer[s].radii for s in home_chains] + other_radii)
+    areas = atom_areas(coords, radii)
+    result, start = {}, 0
+    for subchain, chain_coords in zip(home_chains, home_coords):
+        result[subchain] = residue_sums(polymer[subchain], areas[start:start + len(chain_coords)])
+        start += len(chain_coords)
+    return result
+
+
+# ----------------------------------------------------------------------------------------------------------
+# Rings and donors
+# ----------------------------------------------------------------------------------------------------------
+
+def residue_rings(residue: Residue) -> list[dict]:
+    rings = []
+    for ring_name, atom_names in RINGS.get(residue.name, {}).items():
+        if not residue.has(*atom_names):
+            continue
+        coords = np.array([residue.atoms[name] for name in atom_names])
+        centroid, normal, rmsd = ring_plane(coords)
+        padded = np.full((6, 3), np.nan)
+        padded[:len(coords)] = coords
+        rings.append({'ring_name': ring_name, 'centroid': centroid, 'normal': normal, 'planarity_rmsd': rmsd,
+                      'atoms': padded})
+    return rings
+
+
+def residue_donors(residue: Residue) -> list[dict]:
+    donors = []
+    previous = residue.previous
+    if residue.name != 'PRO' and previous is not None and residue.has('N', 'CA'):
+        h = place_bisector(residue.atoms['N'], previous.atoms['C'], residue.atoms['CA'], NH_BOND_LENGTH)
+        donors.append({'donor_atom': 'N', 'h_atom': 'H', 'donor_kind': 'backbone', 'ambiguity': None,
+                       'n': residue.atoms['N'], 'h': h})
+    for donor, h_name, placement, ambiguity in SIDECHAIN_NH.get(residue.name, []):
+        if placement[0] == 'bisector':
+            a, b = placement[1]
+            if not residue.has(donor, a, b):
+                continue
+            h = place_bisector(residue.atoms[donor], residue.atoms[a], residue.atoms[b], NH_BOND_LENGTH)
+        else:
+            (a, b), angle, torsion = placement[1], placement[2], placement[3]
+            if not residue.has(donor, a, b):
+                continue
+            h = place_dihedral(residue.atoms[a], residue.atoms[b], residue.atoms[donor], NH_BOND_LENGTH, angle, torsion)
+        donors.append({'donor_atom': donor, 'h_atom': h_name, 'donor_kind': 'sidechain', 'ambiguity': ambiguity,
+                       'n': residue.atoms[donor], 'h': h})
+    return donors
+
+
+def backbone_dihedrals(residue: Residue) -> tuple[Optional[float], Optional[float]]:
+    phi = psi = None
+    if residue.has('N', 'CA', 'C'):
+        if residue.previous is not None:
+            phi = dihedral(residue.previous.atoms['C'], residue.atoms['N'], residue.atoms['CA'], residue.atoms['C'])
+        if residue.next is not None:
+            psi = dihedral(residue.atoms['N'], residue.atoms['CA'], residue.atoms['C'], residue.next.atoms['N'])
+    return phi, psi
+
+
+def _id(residue: Residue, name: str) -> str:
+    return '%s:%d:%s' % (residue.subchain, residue.label_seq, name)
+
+
+# ----------------------------------------------------------------------------------------------------------
+# The entry
+# ----------------------------------------------------------------------------------------------------------
+
+def _dssp_structure(structure: gemmi.Structure, protein: set) -> gemmi.Structure:
+    """ A copy with only the protein chains, for mkdssp. """
+
+    copy = structure.clone()
+    for chain in copy[0]:
+        for index in reversed(range(len(chain))):
+            if chain[index].subchain not in protein:
+                del chain[index]
+    copy.remove_empty_chains()
+    return copy
+
+
+def process_entry(pdb_id: str, path: Path, mkdssp: Optional[str], dssp_data_dir: Optional[Path]) -> dict:
+    """ All the rows for one entry: {'entry': {...}, 'chains': [...], 'residues': [...], ...}. """
+
+    structure, meta = read_entry(path)
+    chains = collect_chains(structure)
+    polymer = {chain.subchain: chain for chain in chains}
+    protein_chains = [chain for chain in chains if chain.is_protein]
+    if not protein_chains:
+        raise ValueError('No protein chains')
+
+    dssp, dssp_ok = {}, False
+    if mkdssp:
+        try:
+            dssp = run_dssp(_dssp_structure(structure, {c.subchain for c in protein_chains}), mkdssp, dssp_data_dir)
+            dssp_ok = True
+        except DsspError as error:
+            meta['dssp_error'] = str(error)
+            logger.warning('%s: %s', pdb_id, error)
+
+    contexts = build_contexts(structure, chains)
+    context_of = {subchain: context for context in contexts for subchain in context.home}
+
+    sasa_chain = {c.subchain: residue_sums(c, atom_areas(c.coords, c.radii)) for c in protein_chains}
+    sasa_assembly = {}
+    for context in contexts:
+        sasa_assembly.update(assembly_sasa(context, polymer))
+
+    rows = {'chains': [], 'residues': [], 'rings': [], 'donors': [], 'contacts': []}
+    # Per chain: rings and donors with the residue they belong to, in the asymmetric unit frame
+    chain_rings, chain_donors = {}, {}
+    for chain in protein_chains:
+        context = context_of[chain.subchain]
+        rows['chains'].append({
+            'pdb_id': pdb_id, 'label_asym_id': chain.subchain, 'auth_asym_id': chain.auth_chain,
+            'entity_id': chain.entity_id, 'n_residues': len(chain.residues),
+            'sequence': ''.join(_one_letter(r.name) for r in chain.residues),
+            'assembly_id': context.assembly_id, 'assembly_copies': len(context.copies)})
+        chain_rings[chain.subchain], chain_donors[chain.subchain] = [], []
+        for index, residue in enumerate(chain.residues):
+            ss = dssp.get((residue.subchain, residue.label_seq)) if dssp_ok else None
+            phi, psi = backbone_dihedrals(residue)
+            max_asa = MAX_ASA.get(residue.name)
+            alone = float(sasa_chain[chain.subchain][index])
+            in_assembly = float(sasa_assembly[chain.subchain][index])
+            expected = HEAVY_ATOMS.get(residue.name)
+            rows['residues'].append(dict(
+                pdb_id=pdb_id, **residue.key(),
+                complete=None if expected is None else all(name in residue.atoms for name in expected),
+                dssp=ss, phi=phi, psi=psi, sasa_chain=alone, sasa_assembly=in_assembly,
+                rsa_chain=alone / max_asa if max_asa else None, rsa_assembly=in_assembly / max_asa if max_asa else None,
+                mean_b=residue.mean_b))
+            for ring in residue_rings(residue):
+                ring['residue'], ring['dssp'] = residue, ss
+                chain_rings[chain.subchain].append(ring)
+                rows['rings'].append(dict(
+                    pdb_id=pdb_id, **residue.key(), ring_name=ring['ring_name'],
+                    ring_id=_id(residue, ring['ring_name']),
+                    cx=ring['centroid'][0], cy=ring['centroid'][1], cz=ring['centroid'][2],
+                    nx=ring['normal'][0], ny=ring['normal'][1], nz=ring['normal'][2],
+                    planarity_rmsd=ring['planarity_rmsd'], dssp=ss))
+            for donor in residue_donors(residue):
+                donor['residue'], donor['dssp'] = residue, ss
+                chain_donors[chain.subchain].append(donor)
+                rows['donors'].append(dict(
+                    pdb_id=pdb_id, **residue.key(), donor_atom=donor['donor_atom'], h_atom=donor['h_atom'],
+                    donor_id=_id(residue, donor['h_atom']), donor_kind=donor['donor_kind'],
+                    ambiguity=donor['ambiguity'], nx=donor['n'][0], ny=donor['n'][1], nz=donor['n'][2],
+                    hx=donor['h'][0], hy=donor['h'][1], hz=donor['h'][2], dssp=ss))
+
+    for context in contexts:
+        rows['contacts'].extend(_contacts(pdb_id, context, chain_rings, chain_donors))
+
+    entry = dict(pdb_id=pdb_id, status='ok', error=meta.pop('dssp_error', None), dssp_ok=dssp_ok,
+                 n_protein_chains=len(protein_chains), **meta)
+    return {'entry': entry, **rows}
+
+
+def _contacts(pdb_id: str, context: Context, chain_rings: dict, chain_donors: dict) -> list[dict]:
+    """ Donor-ring pairs within CONTACT_CUTOFF: donors of the context's home chains, in their
+    reference copies, against the rings of every protein chain copy in the assembly. """
+
+    ring_copies = [(copy, ring) for copy in context.copies for ring in chain_rings.get(copy.subchain, [])]
+    donors = [(context.home[s], donor) for s in context.home for donor in chain_donors.get(s, [])]
+    if not ring_copies or not donors:
+        return []
+
+    centroids = np.array([copy.apply(ring['centroid'][None])[0] for copy, ring in ring_copies])
+    normals = np.array([ring['normal'] @ copy.rotation.T for copy, ring in ring_copies])
+    ring_atoms = np.array([copy.apply(ring['atoms']) for copy, ring in ring_copies])
+    n_coords = np.array([copy.apply(donor['n'][None])[0] for copy, donor in donors])
+    h_coords = np.array([copy.apply(donor['h'][None])[0] for copy, donor in donors])
+
+    pairs = []
+    for donor_index, ring_indices in enumerate(cKDTree(centroids).query_ball_point(h_coords, CONTACT_CUTOFF)):
+        donor_copy, donor = donors[donor_index]
+        for ring_index in ring_indices:
+            ring_copy, ring = ring_copies[ring_index]
+            same_copy = ring_copy.subchain == donor_copy.subchain and ring_copy.operator == donor_copy.operator
+            if same_copy and ring['residue'] is donor['residue']:
+                continue
+            pairs.append((donor_index, ring_index, same_copy))
+    if not pairs:
+        return []
+
+    d_index = np.array([p[0] for p in pairs])
+    r_index = np.array([p[1] for p in pairs])
+    measures = contact_measures(n_coords[d_index], h_coords[d_index], centroids[r_index], normals[r_index],
+                                ring_atoms[r_index])
+    rows = []
+    for row, (donor_index, ring_index, same_copy) in enumerate(pairs):
+        donor_copy, donor = donors[donor_index]
+        ring_copy, ring = ring_copies[ring_index]
+        d_res, r_res = donor['residue'], ring['residue']
+        record = dict(pdb_id=pdb_id, assembly_id=context.assembly_id, **d_res.key('donor_'),
+                      donor_atom=donor['donor_atom'], h_atom=donor['h_atom'], donor_id=_id(d_res, donor['h_atom']),
+                      donor_kind=donor['donor_kind'], donor_ambiguity=donor['ambiguity'], donor_dssp=donor['dssp'],
+                      **r_res.key('ring_'), ring_name=ring['ring_name'], ring_id=_id(r_res, ring['ring_name']),
+                      ring_dssp=ring['dssp'], ring_operator=ring_copy.operator, interchain=not same_copy,
+                      seq_sep=r_res.label_seq - d_res.label_seq if same_copy else None)
+        record.update({name: float(values[row]) for name, values in measures.items()})
+        rows.append(record)
+    return rows

@@ -1,0 +1,171 @@
+""" End to end: ingest the test structures into a release, then query it through the API.
+
+DSSP runs if mkdssp works (REBOXITORY_MKDSSP, plus REBOXITORY_CCD and LIBCIFPP_SHARE as the
+README describes); otherwise the release is built without secondary structure and the tests that
+need it are skipped.
+"""
+
+import shutil
+from pathlib import Path
+
+import pytest
+from fastapi.testclient import TestClient
+
+from reboxitory.api import app as app_module
+from reboxitory.api.db import Database
+from reboxitory.config import Settings
+from reboxitory.ingest import build_release, mkdssp_version, process_entries
+from reboxitory.sets import parse_id_list, parse_pisces
+
+DATA = Path(__file__).parent / 'data'
+PISCES = """PDBchain   len  method   resol   rfac  freerfac
+1UBQA       76  XRAY      1.80  0.176  NA
+4HHBA      141  XRAY      1.74  0.135  NA
+"""
+
+
+@pytest.fixture(scope='module')
+def release(tmp_path_factory):
+    root = tmp_path_factory.mktemp('reboxitory')
+    archive = root / 'archive' / 'pub' / 'pdb' / 'data' / 'structures' / 'divided' / 'mmCIF'
+    for source in DATA.glob('*.cif.gz'):
+        target = archive / source.name[1:3].lower() / source.name.lower()
+        target.parent.mkdir(parents=True, exist_ok=True)
+        shutil.copy(source, target)
+    settings = Settings(data_dir=root / 'data', archive=root / 'archive')
+    use_dssp = bool(settings.ccd) and mkdssp_version(settings.mkdssp) is not None
+
+    chains = parse_pisces(PISCES, 'test-pisces') + parse_id_list('1L2Y\n9ZZZ  # not in the archive\n', 'ids.txt', 'nmr')
+    pdb_ids = list(dict.fromkeys(chain.pdb_id for chain in chains))
+    results = process_entries(settings, pdb_ids, use_dssp=use_dssp)
+    path = build_release(settings, results, chains, {'test-pisces': PISCES}, use_dssp=use_dssp)
+
+    # Processing again reuses every processed entry from the work cache (missing ones are looked for again)
+    again = process_entries(settings, pdb_ids, use_dssp=use_dssp)
+    processed = [pdb_id for pdb_id, entry in results.items() if entry['status'] == 'ok']
+    assert [again[p]['processed_at'] for p in processed] == [results[p]['processed_at'] for p in processed]
+    return settings, path, use_dssp
+
+
+@pytest.fixture(scope='module')
+def client(release):
+    settings, _, _ = release
+    patch = pytest.MonkeyPatch()
+    patch.setattr(app_module, 'settings', settings)
+    patch.setattr(app_module, 'database', Database(settings))
+    yield TestClient(app_module.app)
+    patch.undo()
+
+
+def test_release_contents(release, client):
+    _, path, _ = release
+    assert (path / 'reboxitory.duckdb').exists() and (path / 'parquet' / 'contacts.parquet').exists()
+    status = client.get('/v1/status').json()['release']
+    assert status['entries_ok'] == 3 and status['entries_failed'] == 1
+    assert status['sets']['pisces']['chains_processed'] == 2
+    # A set of whole entries gets every protein chain of the entry
+    assert status['sets']['nmr']['chains_processed'] == 1
+    assert status['counts']['chains'] == 6  # 1UBQ: 1, 4HHB: 4, 1L2Y: 1
+
+    failed = client.post('/v1/sql', json={'sql': "SELECT pdb_id, status, error FROM entries WHERE status <> 'ok'"}).json()
+    assert failed['rows'] == [['9ZZZ', 'error', 'Not found in the archive']]
+
+
+def test_entry(client):
+    body = client.get('/v1/entries/1ubq').json()
+    assert body['entry']['method'] == 'X-RAY DIFFRACTION'
+    assert body['chains'][0]['sets'] == ['pisces']
+    assert len(body['residues']) == 76
+    # Ubiquitin's aromatic residues: Phe4, Phe45, Tyr59, His68
+    assert sorted((r['comp_id'], r['auth_seq_id']) for r in body['rings']) == \
+        [('HIS', 68), ('PHE', 4), ('PHE', 45), ('TYR', 59)]
+    assert all(c['d_hm'] <= 6.0 for c in body['contacts'])
+    # An entry that failed is reported with its error; one never processed is not found
+    failed = client.get('/v1/entries/9ZZZ').json()
+    assert failed['entry']['status'] == 'error' and failed['residues'] == []
+    assert client.get('/v1/entries/8ZZZ').status_code == 404
+    assert 'error' in client.get('/v1/entries/notanid').json()
+
+
+def test_hemoglobin_assembly_contacts(client):
+    """ 4HHB's assembly is the tetramer, so contacts between its chains are found. """
+
+    rows = client.post('/v1/sql', json={'sql': "SELECT count(*) FROM contacts WHERE pdb_id = '4HHB' AND interchain "
+                                               "AND donor_auth_asym_id <> ring_auth_asym_id"}).json()['rows']
+    assert rows[0][0] > 0
+    # Each residue is less exposed in the tetramer than in its chain alone, never more
+    more = client.post('/v1/sql', json={'sql': "SELECT count(*) FROM residues WHERE pdb_id = '4HHB' AND "
+                                               "sasa_assembly > sasa_chain + 0.01"}).json()['rows']
+    assert more[0][0] == 0
+
+
+def test_nh_pi_stats(client):
+    body = client.post('/v1/stats/nh-pi', json={'scope': {'set_name': None}, 'donor_kinds': ['backbone', 'sidechain'],
+                                                'exclude_ambiguous': False,
+                                                'criteria': {'max_h_centroid': 6.0, 'min_nhm_angle': 0,
+                                                             'max_theta': 90}}).json()
+    total = client.post('/v1/sql', json={'sql': 'SELECT count(*), count(DISTINCT pdb_id || donor_id) FROM contacts'}).json()
+    # With every criterion relaxed, every stored contact counts
+    assert [body['totals']['contacts'], body['totals']['donors_with_contact']] == total['rows'][0]
+    donors = client.post('/v1/sql', json={'sql': 'SELECT count(*) FROM donors'}).json()['rows'][0][0]
+    assert body['totals']['donors_considered'] == donors
+
+    grouped = client.post('/v1/stats/nh-pi', json={'scope': {'set_name': None}, 'group_by': ['donor_comp_id'],
+                                                   'donor_kinds': ['backbone', 'sidechain'],
+                                                   'criteria': {'max_h_centroid': 4.5, 'max_theta': 90,
+                                                                'min_nhm_angle': 90}}).json()
+    assert grouped['groups'] and all(g['n_donors'] <= g['n_donors_total'] for g in grouped['groups'])
+
+    bad = client.post('/v1/stats/nh-pi', json={'criteria': {'max_theta': 100}})
+    assert bad.status_code == 422 and 'max_theta' in bad.json()['error']
+    bad = client.post('/v1/stats/nh-pi', json={'group_by': ['h.pdb_id; DROP TABLE x']})
+    assert bad.status_code == 422
+
+
+def test_exposure_stats(client):
+    body = client.post('/v1/stats/exposure', json={'scope': {'set_name': None}, 'histogram': True}).json()
+    by_residue = {g['comp_id']: g for g in body['groups']}
+    assert set(by_residue) <= {'PHE', 'TYR', 'TRP', 'HIS'}
+    for group in body['groups']:
+        assert sum(group['histogram']) == group['n_residues']
+        assert 0 <= group['fraction_exposed'] <= 1
+    pisces = client.post('/v1/stats/exposure', json={'residues': ['PHE']}).json()['groups'][0]
+    everything = by_residue['PHE']
+    assert pisces['n_residues'] < everything['n_residues']
+
+
+def test_dssp(release, client):
+    _, _, use_dssp = release
+    if not use_dssp:
+        pytest.skip('mkdssp is not available')
+    rows = client.post('/v1/sql', json={'sql': "SELECT dssp, count(*) FROM residues WHERE pdb_id = '1UBQ' "
+                                               "GROUP BY dssp"}).json()['rows']
+    codes = dict(rows)
+    # Ubiquitin: a five-stranded sheet and one long helix
+    assert codes.get('E', 0) >= 20 and codes.get('H', 0) >= 10
+
+
+def test_sql_is_read_only(client):
+    for sql in ['DROP TABLE contacts', 'SELECT 1; SELECT 2', "COPY contacts TO '/tmp/x.csv'",
+                'CREATE TABLE x AS SELECT 1', "INSTALL httpfs"]:
+        response = client.post('/v1/sql', json={'sql': sql})
+        assert response.status_code == 400, sql
+    response = client.post('/v1/sql', json={'sql': "SELECT * FROM read_csv('/etc/passwd')"})
+    assert response.status_code == 400 and 'disabled' in response.json()['error']
+    response = client.post('/v1/sql', json={'sql': 'SELECT * FROM residues', 'max_rows': 5}).json()
+    assert response['row_count'] == 5 and response['truncated']
+
+
+def test_slow_queries_are_stopped(release, client):
+    settings, _, _ = release
+    database = app_module.database
+    original = settings.query_timeout
+    settings.query_timeout = 0.5
+    try:
+        response = client.post('/v1/sql', json={'sql': 'SELECT count(*) FROM range(100000000000) AS a(x) '
+                                                       'WHERE x % 7 = 3'})
+    finally:
+        settings.query_timeout = original
+    assert response.status_code == 400 and 'longer than' in response.json()['error']
+    # The connection still works afterwards
+    assert database.query('SELECT 1').rows == [[1]]
