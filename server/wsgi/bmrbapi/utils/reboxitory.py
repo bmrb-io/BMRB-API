@@ -18,7 +18,9 @@ import requests
 from bmrbapi.exceptions import RequestException, ServerException
 from bmrbapi.utils.configuration import configuration
 
-logger = logging.getLogger(__name__)
+# Not under the "bmrbapi" logger: that one e-mails the admins at WARNING, and an outage of the
+#  service would send one e-mail per call. These warnings still reach the container's log.
+logger = logging.getLogger('reboxitory_client')
 
 DEFAULT_TIMEOUT = 60  # seconds; Reboxitory stops its own queries after 30 by default
 

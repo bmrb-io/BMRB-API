@@ -9,6 +9,7 @@ Needs no database or Redis. (Reboxitory has tests of its own, against real struc
 
 import contextlib
 import json
+import logging
 import unittest
 from unittest import mock
 
@@ -135,6 +136,21 @@ class TestErrors(StructureToolsTestCase):
         result = self.mcp('query_structure_geometry', {'sql': 'SELECT * FROM nope'})
         self.assertTrue(result['isError'])
         self.assertIn('nope does not exist', result['content'][0]['text'])
+
+    def test_an_outage_is_logged_but_not_e_mailed(self):
+        """ The admins' e-mail handler sits on the "bmrbapi" logger at WARNING. """
+
+        mail = logging.Handler(logging.WARNING)
+        mail.emit = mock.Mock()
+        logging.getLogger('bmrbapi').addHandler(mail)
+        self.requests.side_effect = requests.ConnectionError('refused')
+        try:
+            with self.assertLogs('reboxitory_client', 'WARNING') as logged:
+                self.assertTrue(self.mcp('query_structure_geometry', {'sql': 'SELECT 1'})['isError'])
+        finally:
+            logging.getLogger('bmrbapi').removeHandler(mail)
+        self.assertIn('Reboxitory unreachable', logged.output[0])
+        mail.emit.assert_not_called()
 
     def test_an_outage_is_a_tool_error_not_a_crash(self):
         self.requests.side_effect = requests.ConnectionError('refused')
