@@ -10,6 +10,7 @@ from bmrbapi.schemas.internal import *
 from bmrbapi.schemas.mcp import *
 from bmrbapi.schemas.metadata import *
 from bmrbapi.schemas.molprobity import *
+from bmrbapi.schemas.reboxitory import *
 from bmrbapi.schemas.search import *
 from bmrbapi.schemas.software import *
 from bmrbapi.utils.configuration import configuration

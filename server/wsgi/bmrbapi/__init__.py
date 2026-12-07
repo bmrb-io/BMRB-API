@@ -37,6 +37,8 @@ application.register_blueprint(internal_endpoints)
 application.register_blueprint(dictionary_endpoints)
 application.register_blueprint(meta_endpoints)
 application.register_blueprint(mcp_endpoints)
+# The Reboxitory endpoints (bmrbapi.views.reboxitory) are not registered: Reboxitory is an alpha,
+#  exploratory project, offered only through the MCP tools for now.
 
 # Set debug if running from command line
 if application.debug:

@@ -1,0 +1,337 @@
+""" The structure geometry tools, answered by the Reboxitory service (bmrbapi.utils.reboxitory):
+secondary structure, solvent exposure, aromatic rings and N-H...ring contacts computed from PDB
+structures, for one structure or as statistics over a non-redundant set of the PDB.
+
+They are registered (by bmrbapi.mcp.tools) only when Reboxitory is configured.
+"""
+
+import datetime
+
+from bmrbapi.exceptions import RequestException
+from bmrbapi.mcp import TOOLS, tool
+from bmrbapi.mcp.database import read_only_cursor
+from bmrbapi.mcp.server import server_version
+from bmrbapi.mcp.tools.molecules import PDB_LINKS
+from bmrbapi.utils import reboxitory
+
+TOOL_NAMES = ('get_structure_geometry', 'count_nh_pi_contacts', 'residue_exposure_stats', 'query_structure_geometry')
+
+PDB_ID = {'type': 'string', 'pattern': '^[0-9][A-Za-z0-9]{3}$', 'description': 'A PDB ID, such as "1UBQ".'}
+RESIDUE_CODES = {'type': 'array', 'minItems': 1, 'maxItems': 30, 'items': {'type': 'string', 'pattern': '^[A-Za-z0-9]{1,5}$'}}
+DSSP_CODES = {'type': 'array', 'minItems': 1, 'items': {'type': 'string', 'enum': ['H', 'G', 'I', 'P', 'E', 'B', 'T', 'S', '-']},
+              'description': 'DSSP codes: H alpha helix, G 3-10, I pi, P polyproline II, E strand, B bridge, T turn, '
+                             'S bend, - none.'}
+RING_NAMES = ['PHE', 'TYR', 'TRP5', 'TRP6', 'HIS']
+
+SCOPE_PROPERTIES = {
+    'set_name': {'type': ['string', 'null'], 'default': 'pisces',
+                 'description': 'Count only the chains of this set. "pisces" is a non-redundant set of high '
+                                'resolution X-ray chains (<=25% sequence identity, <=2.0 Å). null counts every '
+                                'processed chain, redundant ones included.'},
+    'max_resolution': {'type': 'number', 'minimum': 0, 'description': 'Only entries at this resolution (Å) or better.'},
+    'methods': {'type': 'array', 'minItems': 1, 'maxItems': 5, 'items': {'type': 'string', 'maxLength': 40},
+                'description': 'Only entries whose method contains one of these, such as "X-RAY" or "NMR".'},
+    'pdb_ids': {'type': 'array', 'minItems': 1, 'maxItems': 2000, 'items': PDB_ID, 'description': 'Only these entries.'},
+}
+
+METHOD_NOTES = [
+    'Computed by Reboxitory from wwPDB mmCIF files: model 1, first alternate conformation, polymer chains only '
+    '(ligands and water left out).',
+    'Hydrogens are built on the heavy atoms (N-H 1.01 Å, PDB/IUPAC names), not read from the files.',
+    'Solvent accessibility: FreeSASA, 1.4 Å probe, heavy atoms; relative values use the Tien et al. (2013) maxima. '
+    'The "assembly" values include the other chains of the biological assembly. Secondary structure: DSSP 4.',
+]
+
+
+def _iso_now() -> str:
+    return datetime.datetime.now(datetime.timezone.utc).isoformat(timespec='seconds')
+
+
+def _provenance(tool_name: str, arguments: dict, release: dict, tables: list, counting_unit: str,
+                notes: list = ()) -> dict:
+    """ The provenance block, as the other tools give it, with Reboxitory's release as the snapshot. """
+
+    return {
+        'source': 'Reboxitory: geometry computed from PDB structures (wwPDB archive), served by BMRB',
+        'tool': tool_name,
+        'arguments': arguments,
+        'snapshot': {'database': 'reboxitory', 'release_id': release.get('release_id'),
+                     'built_at': release.get('built_at'), 'pipeline_version': release.get('pipeline_version'),
+                     'sets': release.get('sets'), 'queried_at': _iso_now()},
+        'tables': tables,
+        'counting_unit': counting_unit,
+        'notes': list(notes) + METHOD_NOTES,
+        'server_version': server_version(),
+    }
+
+
+def _call(method: str, path: str, json: dict = None, params=None) -> dict:
+    """ Calls Reboxitory. An outage is reported to the model as a tool error it can explain, rather than
+    as a failure of BMRB's own (which would e-mail the admins on every call). """
+
+    try:
+        return reboxitory.call(method, path, json=json, params=params)
+    except reboxitory.ReboxitoryUnavailable as error:
+        raise RequestException(error.message)
+
+
+def _columnar(rows: list[dict]) -> dict:
+    """ Rows of dicts as columns + rows, which takes far fewer tokens. """
+
+    columns = list(rows[0]) if rows else []
+    return {'columns': columns, 'rows': [[row.get(c) for c in columns] for row in rows], 'count': len(rows)}
+
+
+# --------------------------------------------------------------------------------------------------------------
+# get_structure_geometry
+# --------------------------------------------------------------------------------------------------------------
+
+def _linked_pdb_ids(entry_id: str, limit: int) -> list[dict]:
+    """ PDB structures deposited with a BMRB entry, or named by its depositors. """
+
+    with read_only_cursor() as cur:
+        cur.execute("""
+WITH links AS ({links})
+SELECT pdb_id, array_agg(DISTINCT match_type ORDER BY match_type) AS match_types
+FROM links WHERE entry_id = %(entry)s AND match_type IN ('exact', 'author')
+GROUP BY pdb_id ORDER BY bool_or(match_type = 'exact') DESC, pdb_id LIMIT %(limit)s""".format(links=PDB_LINKS),
+                    {'entry': entry_id, 'limit': limit})
+        return cur.fetchall()
+
+
+def get_structure_geometry(arguments: dict) -> dict:
+    if ('pdb_id' in arguments) == ('entry_id' in arguments):
+        raise RequestException('Give either pdb_id or entry_id.')
+
+    links = None
+    if 'entry_id' in arguments:
+        links = _linked_pdb_ids(arguments['entry_id'], arguments['max_structures'])
+        if not links:
+            raise RequestException('BMRB entry %s has no PDB structure deposited with it or named by its depositors. '
+                                   'get_pdb_links also finds structures by sequence similarity.' % arguments['entry_id'])
+        pdb_ids = [link['pdb_id'] for link in links]
+    else:
+        pdb_ids = [arguments['pdb_id'].upper()]
+
+    params = [('include', table) for table in arguments['include']] + \
+             [('max_h_centroid', arguments['max_h_centroid'])]
+    if 'chain' in arguments:
+        params.append(('chain', arguments['chain']))
+
+    structures, not_available, release = [], [], {}
+    for pdb_id in pdb_ids:
+        try:
+            body = _call('GET', '/v1/entries/%s' % pdb_id, params=params)
+        except RequestException as error:
+            if error.status_code != 404:
+                raise
+            not_available.append({'pdb_id': pdb_id, 'reason': str(error.message)})
+            continue
+        release = body.pop('release', release)
+        structure = {'pdb_id': pdb_id, 'entry': body['entry'], 'chains': body['chains']}
+        for table in arguments['include']:
+            structure[table] = _columnar(body.get(table, []))
+        structures.append(structure)
+
+    result = {'structures': structures, 'not_available': not_available}
+    if links is not None:
+        result['bmrb_entry_id'] = arguments['entry_id']
+        result['pdb_links'] = links
+    if not release and not_available:
+        release = _call('GET', '/v1/status')['release']
+    result['provenance'] = _provenance(
+        'get_structure_geometry', arguments, release, ['entries', 'chains'] + list(arguments['include']),
+        counting_unit='one row per residue, ring, N-H, or N-H/ring pair of each structure',
+        notes=['Contacts are N-H/aromatic ring pairs with H within max_h_centroid of the ring centroid, measured in '
+               'the biological assembly; apply hydrogen bond criteria to the measures (d_hm, angle_nhm, theta).',
+               'Reboxitory holds the structures of its sets (see the release snapshot); others are not_available.'])
+    return result
+
+
+# --------------------------------------------------------------------------------------------------------------
+# count_nh_pi_contacts
+# --------------------------------------------------------------------------------------------------------------
+
+NH_PI_GROUPS = ['donor_comp_id', 'donor_kind', 'donor_atom', 'donor_dssp', 'method', 'ring_name', 'ring_comp_id',
+                'ring_dssp', 'interchain', 'seq_sep']
+
+
+def count_nh_pi_contacts(arguments: dict) -> dict:
+    body = {
+        'scope': {k: arguments[k] for k in SCOPE_PROPERTIES if k in arguments},
+        'criteria': {k: arguments[k] for k in ('max_h_centroid', 'min_nhm_angle', 'max_theta', 'max_offset',
+                                               'min_abs_seq_sep', 'include_interchain') if k in arguments},
+        **{k: arguments[k] for k in ('donor_kinds', 'donor_residues', 'donor_dssp', 'exclude_ambiguous', 'ring_names',
+                                     'ring_dssp', 'group_by', 'limit') if k in arguments},
+    }
+    response = _call('POST', '/v1/stats/nh-pi', json=body)
+    release = response.pop('release', {})
+    response['provenance'] = _provenance(
+        'count_nh_pi_contacts', arguments, release, ['donors', 'contacts', 'chain_sets', 'entries'],
+        counting_unit=response.pop('counting_unit'),
+        notes=['N-H are counted in the chains of the set; the ring can be in any chain of the biological assembly '
+               'unless include_interchain is false.',
+               'Ambiguous donors (His ring N-H, Lys NH3+, Asn/Gln side chain amides) are left out unless '
+               'exclude_ambiguous is false. Asn/Gln/His flips are not corrected.'])
+    return response
+
+
+# --------------------------------------------------------------------------------------------------------------
+# residue_exposure_stats
+# --------------------------------------------------------------------------------------------------------------
+
+def residue_exposure_stats(arguments: dict) -> dict:
+    body = {'scope': {k: arguments[k] for k in SCOPE_PROPERTIES if k in arguments},
+            **{k: arguments[k] for k in ('residues', 'basis', 'exposed_threshold', 'complete_only', 'dssp', 'group_by',
+                                         'histogram') if k in arguments}}
+    response = _call('POST', '/v1/stats/exposure', json=body)
+    release = response.pop('release', {})
+    response['provenance'] = _provenance(
+        'residue_exposure_stats', arguments, release, ['residues', 'chain_sets', 'entries'],
+        counting_unit=response.pop('counting_unit'))
+    return response
+
+
+# --------------------------------------------------------------------------------------------------------------
+# query_structure_geometry
+# --------------------------------------------------------------------------------------------------------------
+
+def query_structure_geometry(arguments: dict) -> dict:
+    if 'sql' not in arguments:
+        response = _call('GET', '/v1/tables')
+        release = response.pop('release', {})
+        response['provenance'] = _provenance('query_structure_geometry', arguments, release, list(response['tables']),
+                                             counting_unit='one entry per table')
+        return response
+    response = _call('POST', '/v1/sql', json={'sql': arguments['sql'], 'max_rows': arguments['max_rows']})
+    release = response.pop('release', {})
+    response['provenance'] = _provenance('query_structure_geometry', arguments, release, [],
+                                         counting_unit='as defined by the query')
+    return response
+
+
+# --------------------------------------------------------------------------------------------------------------
+# Registration
+# --------------------------------------------------------------------------------------------------------------
+
+def register() -> None:
+    """ Registers the tools (once). """
+
+    if TOOL_NAMES[0] in TOOLS:
+        return
+
+    tool(
+        name='get_structure_geometry',
+        title='Geometry of a PDB structure',
+        description=(
+            'Returns what was computed for a PDB structure: per residue, the DSSP secondary structure, phi/psi and '
+            'solvent accessibility (absolute and relative, in the chain alone and in the biological assembly); its '
+            'aromatic rings (centroid, normal); its N-H (backbone and side chain, with built hydrogens); and '
+            'N-H/aromatic ring contacts with distances and angles. Give a pdb_id, or a BMRB entry_id to use the '
+            'structures deposited with the entry or named by its depositors. Residues are identified by '
+            'label_asym_id/label_seq_id and by author chain and number (auth_asym_id/auth_seq_id); match BMRB '
+            'residues through the sequence. Only structures in the service\'s sets are available, such as the '
+            'PISCES non-redundant set; others come back under not_available. Tables come as columns and rows.'),
+        input_schema={
+            'type': 'object',
+            'properties': {
+                'pdb_id': PDB_ID,
+                'entry_id': {'type': 'string', 'pattern': '^[0-9]{1,6}$', 'description': 'A BMRB entry ID.'},
+                'max_structures': {'type': 'integer', 'minimum': 1, 'maximum': 5, 'default': 3,
+                                   'description': 'With entry_id: at most this many linked structures.'},
+                'include': {'type': 'array', 'minItems': 1, 'default': ['residues', 'rings', 'contacts'],
+                            'items': {'type': 'string', 'enum': ['residues', 'rings', 'donors', 'contacts']}},
+                'chain': {'type': 'string', 'pattern': '^[A-Za-z0-9]{1,4}$', 'description': 'Only this author chain.'},
+                'max_h_centroid': {'type': 'number', 'minimum': 0.5, 'maximum': 6, 'default': 4.0,
+                                   'description': 'Contacts: only those with H this close to the ring centroid (Å).'},
+            },
+            'additionalProperties': False,
+        })(get_structure_geometry)
+
+    tool(
+        name='count_nh_pi_contacts',
+        title='N-H...pi hydrogen bonds across the PDB',
+        description=(
+            'Counts N-H groups that donate a hydrogen bond to the face of an aromatic ring (Phe, Tyr, His, Trp as '
+            'TRP5 and TRP6), over a non-redundant set of PDB chains, under criteria you can change: H to ring '
+            'centroid distance, N-H...centroid angle, and theta (angle between centroid->H and the ring normal; 0 = '
+            'H over the ring center). Returns totals (N-H considered, N-H with a contact, the fraction) and counts '
+            'grouped by donor or ring properties. Defaults: backbone amide N-H, H-centroid <= 3.0 Å, N-H...centroid '
+            '>= 120°, theta <= 40°. When grouping only by donor properties, each group has its own denominator.'),
+        input_schema={
+            'type': 'object',
+            'properties': {
+                **SCOPE_PROPERTIES,
+                'donor_kinds': {'type': 'array', 'minItems': 1, 'default': ['backbone'],
+                                'items': {'type': 'string', 'enum': ['backbone', 'sidechain']}},
+                'donor_residues': dict(RESIDUE_CODES, description='Only N-H of these residue types.'),
+                'donor_dssp': dict(DSSP_CODES),
+                'exclude_ambiguous': {'type': 'boolean', 'default': True,
+                                      'description': 'Leave out His ring N-H, Lys NH3+ and Asn/Gln side chain amides, '
+                                                     'whose H positions are uncertain.'},
+                'ring_names': {'type': 'array', 'minItems': 1, 'default': RING_NAMES,
+                               'items': {'type': 'string', 'enum': RING_NAMES}},
+                'ring_dssp': dict(DSSP_CODES),
+                'max_h_centroid': {'type': 'number', 'minimum': 0.5, 'maximum': 6, 'default': 3.0},
+                'min_nhm_angle': {'type': 'number', 'minimum': 0, 'maximum': 180, 'default': 120},
+                'max_theta': {'type': 'number', 'minimum': 0, 'maximum': 90, 'default': 40},
+                'max_offset': {'type': 'number', 'minimum': 0,
+                               'description': 'Largest in-plane distance from the centroid to the point under H, Å.'},
+                'min_abs_seq_sep': {'type': 'integer', 'minimum': 0, 'default': 0,
+                                    'description': 'Leave out pairs fewer than this many residues apart in a chain.'},
+                'include_interchain': {'type': 'boolean', 'default': True},
+                'group_by': {'type': 'array', 'maxItems': 4, 'default': [],
+                             'items': {'type': 'string', 'enum': NH_PI_GROUPS},
+                             'description': 'seq_sep groups ring residue minus donor residue (-5..+5, then <-5, >+5, '
+                                            'interchain).'},
+                'limit': {'type': 'integer', 'minimum': 1, 'maximum': 2000, 'default': 500},
+            },
+            'additionalProperties': False,
+        })(count_nh_pi_contacts)
+
+    tool(
+        name='residue_exposure_stats',
+        title='Solvent exposure of residue types across the PDB',
+        description=(
+            'How often residues of given types are on the protein surface, over a non-redundant set of PDB chains: '
+            'counts of residues and of exposed residues (relative solvent accessibility at or above a threshold, '
+            'default 0.25), the fraction exposed, mean and median relative accessibility, and optionally a '
+            'histogram. Accessibility is measured in the biological assembly by default (basis "chain" for the '
+            'chain alone). Defaults to the aromatic residues PHE, TYR, TRP, HIS, grouped by residue type.'),
+        input_schema={
+            'type': 'object',
+            'properties': {
+                **SCOPE_PROPERTIES,
+                'residues': dict(RESIDUE_CODES, default=['PHE', 'TYR', 'TRP', 'HIS']),
+                'basis': {'type': 'string', 'enum': ['assembly', 'chain'], 'default': 'assembly'},
+                'exposed_threshold': {'type': 'number', 'minimum': 0, 'maximum': 2, 'default': 0.25},
+                'complete_only': {'type': 'boolean', 'default': True,
+                                  'description': 'Only residues with every heavy atom modeled.'},
+                'dssp': dict(DSSP_CODES),
+                'group_by': {'type': 'array', 'maxItems': 3, 'default': ['comp_id'],
+                             'items': {'type': 'string', 'enum': ['comp_id', 'dssp', 'method']}},
+                'histogram': {'type': 'boolean', 'default': False,
+                              'description': 'Add the distribution of relative accessibility in bins of 0.1.'},
+            },
+            'additionalProperties': False,
+        })(residue_exposure_stats)
+
+    tool(
+        name='query_structure_geometry',
+        title='SQL over PDB structure geometry',
+        description=(
+            'Runs one read-only SQL SELECT (DuckDB dialect) over the tables the other structure geometry tools use, '
+            'for questions they don\'t cover. Call it without sql first to get every table and column explained. '
+            'Tables: entries, chains, chain_sets (which chains are in the non-redundant "pisces" set: join on '
+            'pdb_id and auth_asym_id), residues (dssp, phi, psi, sasa/rsa in chain and assembly), rings (centroid, '
+            'normal), donors (N and built H coordinates), contacts (N-H/ring pairs with H within 6 Å of the ring '
+            'centroid: d_hm, d_nm, height, offset, theta, angle_nhm, angle_nh_normal, interchain, seq_sep). '
+            'Aggregate in SQL rather than fetching rows.'),
+        input_schema={
+            'type': 'object',
+            'properties': {
+                'sql': {'type': 'string', 'minLength': 1, 'maxLength': 20000},
+                'max_rows': {'type': 'integer', 'minimum': 1, 'maximum': 2000, 'default': 200},
+            },
+            'additionalProperties': False,
+        })(query_structure_geometry)

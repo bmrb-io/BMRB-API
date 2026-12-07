@@ -57,6 +57,19 @@ entry's shift lists with their conditions.
 - Structures: get_pdb_links.
 """
 
+GEOMETRY_INSTRUCTIONS = """\
+- Geometry of PDB structures (secondary structure, solvent exposure, aromatic rings, N-H...ring \
+contacts): get_structure_geometry for one structure or the structures of a BMRB entry; \
+count_nh_pi_contacts and residue_exposure_stats for statistics over a non-redundant set of PDB \
+chains; query_structure_geometry for anything else, in SQL.
+"""
+
+
+def instructions() -> str:
+    """ The instructions, mentioning the structure geometry tools only when they are offered. """
+
+    return INSTRUCTIONS + (GEOMETRY_INSTRUCTIONS if 'get_structure_geometry' in TOOLS else '')
+
 
 class JsonRpcError(Exception):
     def __init__(self, code: int, message: str):
@@ -122,7 +135,7 @@ def _initialize(params: dict) -> dict:
         'capabilities': {'tools': {'listChanged': False}},
         'serverInfo': {'name': 'bmrb', 'title': 'BMRB', 'version': server_version(),
                        'websiteUrl': 'https://api.bmrb.io/v2/mcp/status'},
-        'instructions': INSTRUCTIONS,
+        'instructions': instructions(),
     }
 
 

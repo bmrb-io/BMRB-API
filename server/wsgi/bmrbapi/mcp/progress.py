@@ -6,7 +6,7 @@ as available automatically once it is registered in bmrbapi.mcp.TOOLS; when one 
 line to CHANGES and bump LAST_UPDATED.
 """
 
-LAST_UPDATED = '2026-12-02'
+LAST_UPDATED = '2026-12-07'
 
 # 'development': nothing to connect to yet. 'preview': tools work, but may change without notice.
 # 'live': announced, and changes are made with care. Moving to 'live' is a decision, not automatic.
@@ -39,6 +39,17 @@ TOOLS = [
      'summary': 'Find the PDB structures that go with BMRB entries, and the other way around.'},
     {'name': 'find_related_entries', 'status': 'next',
      'summary': 'Find other entries for the same protein, for example studied under different conditions.'},
+    {'name': 'get_structure_geometry', 'status': 'next',
+     'summary': 'Get the secondary structure, solvent exposure, aromatic rings and N-H to ring contacts of a PDB '
+                'structure, or of the structures that go with a BMRB entry.'},
+    {'name': 'count_nh_pi_contacts', 'status': 'next',
+     'summary': 'Count hydrogen bonds from N-H groups to aromatic rings across a non-redundant set of PDB '
+                'structures, with criteria you choose.'},
+    {'name': 'residue_exposure_stats', 'status': 'next',
+     'summary': 'Find how often residue types, such as the aromatic ones, are on protein surfaces across the PDB.'},
+    {'name': 'query_structure_geometry', 'status': 'next',
+     'summary': 'Ask other geometric questions of PDB structures, over precomputed rings, N-H groups, contacts '
+                'and solvent exposure.'},
     {'name': 'Relaxation, RDCs and coupling constants', 'status': 'later',
      'summary': 'Tools like the chemical shift ones, for other kinds of NMR data.'},
     {'name': 'Analysis on NMRbox', 'status': 'later',
@@ -49,6 +60,8 @@ TOOLS = [
 ]
 
 CHANGES = [
+    ('2026-12-07', 'Four structure geometry tools: get_structure_geometry, count_nh_pi_contacts, '
+                   'residue_exposure_stats and query_structure_geometry.'),
     ('2026-12-02', 'All eight planned tools are available: get_entry, query_nmrstar, get_entity_sequences, '
                    'get_pdb_links and find_related_entries join the chemical shift tools.'),
     ('2026-12-02', 'Preview: the first three chemical shift tools, get_shift_records, '
