@@ -17,11 +17,17 @@ ENV PYTHONDONTWRITEBYTECODE=1 \
 
 WORKDIR /opt/reboxitory
 
-# Dependencies first, so that code changes don't reinstall them
+# Dependencies first, so that code changes don't reinstall them. freesasa has no Linux wheels and
+#  is compiled from source, so a C compiler is installed for this step and removed again.
 COPY pyproject.toml ./
-RUN python -c "import tomllib; p = tomllib.load(open('pyproject.toml', 'rb'))['project']; \
+RUN apt-get update \
+ && apt-get install -y --no-install-recommends gcc libc6-dev \
+ && python -c "import tomllib; p = tomllib.load(open('pyproject.toml', 'rb'))['project']; \
 print('\n'.join(p['dependencies'] + p['optional-dependencies']['test']))" > /tmp/requirements.txt \
- && pip install --no-cache-dir -r /tmp/requirements.txt
+ && pip install --no-cache-dir -r /tmp/requirements.txt \
+ && apt-get purge -y --auto-remove gcc libc6-dev \
+ && rm -rf /var/lib/apt/lists/* /tmp/requirements.txt \
+ && python -c "import freesasa, gemmi, duckdb"
 
 COPY README.md ./
 COPY reboxitory ./reboxitory
