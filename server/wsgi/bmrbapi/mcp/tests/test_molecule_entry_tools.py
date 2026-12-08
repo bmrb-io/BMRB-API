@@ -17,6 +17,7 @@ import pynmrstar
 
 from bmrbapi.mcp.tests.fixture import FixtureTestCase
 from bmrbapi.utils import connections
+from bmrbapi.utils.configuration import configuration
 
 try:
     import fakeredis
@@ -211,6 +212,12 @@ class MoleculeAndEntryToolTests(FixtureTestCase):
                                              'comp_index_ids': [1, 2, 3]}])
         self.assertEqual(self.client.get('/mappings/bmrb/pdb/sequences',
                                          environ_overrides={'REMOTE_ADDR': '203.0.113.9'}).status_code, 401)
+        # Reboxitory, from elsewhere, with its key
+        with mock.patch.dict(configuration, {'internal-api-keys': {'reboxitory': 'test-key'}}):
+            response = self.client.get('/mappings/bmrb/pdb/sequences', headers={'X-BMRB-API-Key': 'test-key'},
+                                       environ_overrides={'REMOTE_ADDR': '203.0.113.9'})
+        self.assertEqual(response.status_code, 200)
+        self.assertEqual(response.json, body)
 
     # find_related_entries
 

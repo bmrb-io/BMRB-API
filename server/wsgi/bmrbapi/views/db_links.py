@@ -2,7 +2,7 @@ from flask import Blueprint, Response, request, jsonify
 
 import bmrbapi.views.sql.db_links as sql_statements
 from bmrbapi.exceptions import RequestException
-from bmrbapi.utils.decorators import require_local
+from bmrbapi.utils.decorators import require_local_or_key
 from bmrbapi.utils.connections import PostgresConnection
 
 # Set up the blueprint
@@ -78,10 +78,11 @@ def bmrb_pdb_map():
 
 
 @db_endpoints.route('/mappings/bmrb/pdb/sequences')
-@require_local
+@require_local_or_key('reboxitory')
 def bmrb_pdb_sequences_internal():
     """ For Reboxitory, which maps BMRB residues onto PDB structures; only from local addresses
-    (configuration "local-ips"), and left out of the endpoint list, for now. Every exact (deposited
+    (configuration "local-ips") or with Reboxitory's key (the X-BMRB-API-Key header; configuration
+    "internal-api-keys"), and left out of the endpoint list, for now. Every exact (deposited
     together) and author (named by the depositors) BMRB<->PDB link: "links" lists each at the level
     it is known (entity_id is null for a link of the whole entry), and "entities" the residues of
     every protein entity of the linked BMRB entries, by Comp_index_ID. The BLAST links are left
