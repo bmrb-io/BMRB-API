@@ -9,11 +9,13 @@ tables as Parquet files), release.json and the set lists used. <data>/releases/c
 symlink to the release the API serves; it is switched only once a release is complete.
 """
 
+import collections
 import concurrent.futures
 import datetime
 import json
 import logging
 import os
+import re
 import shutil
 import subprocess
 import time
@@ -75,9 +77,10 @@ def _write_entry(work: Path, result: dict, meta: dict) -> None:
 
 
 def _process(job: tuple) -> dict:
-    """ Runs in a worker process. Never raises: failures come back as entries with status "error". """
+    """ Runs in a worker process. Never raises: failures come back as entries with status "error",
+    and entries without protein chains (nothing to process) as "skipped". """
 
-    from reboxitory.structure import ReduceSettings, process_entry
+    from reboxitory.structure import NoProteinChains, ReduceSettings, process_entry
 
     pdb_id, source, relative, work, mkdssp, dssp_dir, reduce, key = job
     started = time.time()
@@ -85,6 +88,9 @@ def _process(job: tuple) -> dict:
         result = process_entry(pdb_id, Path(source), mkdssp, Path(dssp_dir) if dssp_dir else None,
                                ReduceSettings(**reduce) if reduce else None)
         entry = result['entry']
+    except NoProteinChains as error:
+        result = {table: [] for table in ENTRY_TABLES}
+        entry = {'pdb_id': pdb_id, 'status': 'skipped', 'error': str(error)}
     except Exception as error:  # A bad file must not stop the ingest
         logger.debug('%s failed:\n%s', pdb_id, traceback.format_exc())
         result = {table: [] for table in ENTRY_TABLES}
@@ -100,7 +106,8 @@ def _cached(work: Path, key: dict) -> Optional[dict]:
         entry = json.loads((work / 'entry.json').read_text())
     except (OSError, ValueError):
         return None
-    if entry.get('status') == 'ok' and entry.get('cache_key') == key:
+    # Failures are tried again; an entry without protein chains won't have any until its file changes
+    if entry.get('status') in ('ok', 'skipped') and entry.get('cache_key') == key:
         return entry
     return None
 
@@ -162,19 +169,34 @@ def process_entries(settings: Settings, pdb_ids: list[str], force: bool = False,
     logger.info('%d entries: %d reused from the work cache, %d to process, %d not in the archive',
                 len(pdb_ids), len(results) - missing, len(jobs), missing)
     if jobs:
-        started, done, failed = time.time(), 0, 0
+        started, done, failed, skipped = time.time(), 0, 0, 0
         with concurrent.futures.ProcessPoolExecutor(max_workers=settings.workers, max_tasks_per_child=200) as pool:
             for entry in pool.map(_process, jobs, chunksize=4):
                 results[entry['pdb_id']] = entry
                 done += 1
-                if entry['status'] != 'ok':
+                if entry['status'] == 'skipped':
+                    skipped += 1
+                    logger.debug('%s skipped: %s', entry['pdb_id'], entry['error'])
+                elif entry['status'] != 'ok':
                     failed += 1
                     logger.warning('%s: %s', entry['pdb_id'], entry['error'])
                 if done % 100 == 0 or done == len(jobs):
                     elapsed = time.time() - started
-                    logger.info('Processed %d/%d (%d failed), %.0f s elapsed, about %.0f s left', done, len(jobs),
-                                failed, elapsed, elapsed / done * (len(jobs) - done))
+                    logger.info('Processed %d/%d (%d failed, %d without protein chains), %.0f s elapsed, about %.0f s '
+                                'left', done, len(jobs), failed, skipped, elapsed,
+                                elapsed / done * (len(jobs) - done))
+    summary = collections.Counter(e['status'] for e in results.values())
+    logger.info('%d ok, %d failed, %d skipped (no protein chains)', summary['ok'], summary['error'], summary['skipped'])
+    errors = collections.Counter(_error_kind(e['error']) for e in results.values() if e['status'] == 'error')
+    for kind, count in errors.most_common(10):
+        logger.info('  %6d failed: %s', count, kind)
     return results
+
+
+def _error_kind(error: str) -> str:
+    """ An error message without its particulars (numbers, quoted names), to count failures by kind. """
+
+    return re.sub(r"\d+(\.\d+)?|'[^']*'|\"[^\"]*\"", '…', error or '')[:120]
 
 
 # ------------------------------------------------------------------------------------------------------------
@@ -273,8 +295,12 @@ def build_release(settings: Settings, results: dict, set_chains: list[SetChain],
         for table in ENTRY_TABLES:
             files = [entry_work_dir(settings, pdb_id) / ('%s.parquet' % table) for pdb_id in ok]
             if files:
+                started = time.time()
                 con.execute('CREATE TABLE %s AS SELECT * FROM read_parquet(%s) ORDER BY %s'
                             % (table, _sql_list(files), _ORDER[table]))
+                logger.info('Loaded %s: %d rows from %d entries in %.0f s', table,
+                            con.execute('SELECT count(*) FROM %s' % table).fetchall()[0][0], len(files),
+                            time.time() - started)
             else:
                 con.register('empty_arrow', arrow_schema(table).empty_table())
                 con.execute('CREATE TABLE %s AS SELECT * FROM empty_arrow' % table)
@@ -318,7 +344,9 @@ SELECT * FROM (
             'archive': str(settings.archive), 'sets': sets, 'counts': counts,
             'bmrb_links': {'source': bmrb.source, 'links': len(bmrb.links), 'entities': len(bmrb.entities)}
             if bmrb else None,
-            'entries_ok': len(ok), 'entries_failed': len(results) - len(ok),
+            'entries_ok': len(ok),
+            'entries_failed': sum(1 for e in results.values() if e['status'] == 'error'),
+            'entries_skipped': sum(1 for e in results.values() if e['status'] == 'skipped'),
         }
         con.execute('CREATE TABLE release_info (key VARCHAR, value VARCHAR)')
         con.executemany('INSERT INTO release_info VALUES (?, ?)',

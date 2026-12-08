@@ -30,8 +30,9 @@ TABLES = {
         'description': 'One row per PDB entry that was processed, whether or not it succeeded.',
         'columns': [
             ('pdb_id', S, 'PDB ID.'),
-            ('status', S, '"ok", or "error" (see error); entries in error have no rows in the other tables.'),
-            ('error', S, 'Why processing failed.'),
+            ('status', S, '"ok"; "error" (see error); or "skipped": no protein chains (only nucleic acids, say), '
+                          'nothing to process. Entries not "ok" have no rows in the other tables.'),
+            ('error', S, 'Why processing failed, or why the entry was skipped.'),
             ('method', S, 'Experimental method(s) (_exptl.method), such as "X-RAY DIFFRACTION" or "SOLUTION NMR".'),
             ('resolution', F, 'Resolution in Å, for diffraction and EM entries.'),
             ('title', S, 'Entry title (_struct.title).'),

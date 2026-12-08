@@ -44,6 +44,26 @@ def _classifier() -> freesasa.Classifier:
     return _CLASSIFIER
 
 
+PROTEIN = (gemmi.PolymerType.PeptideL, gemmi.PolymerType.PeptideD)
+
+
+class NoProteinChains(ValueError):
+    """ The entry has no protein chains (only nucleic acids, for example): there is nothing to
+    process, and it is skipped rather than failed. """
+
+    def __init__(self):
+        super().__init__('No protein chains')
+
+
+def has_protein(structure: gemmi.Structure) -> bool:
+    for chain in structure[0]:
+        for span in chain.subchains():
+            entity = structure.get_entity_of(span)
+            if entity is not None and entity.entity_type == gemmi.EntityType.Polymer and entity.polymer_type in PROTEIN:
+                return True
+    return False
+
+
 @dataclass
 class ReduceSettings:
     reduce: str
@@ -155,7 +175,7 @@ def collect_chains(structure: gemmi.Structure, model: int = 0) -> list[Chain]:
             entity = structure.get_entity_of(span)
             if entity is None or entity.entity_type != gemmi.EntityType.Polymer:
                 continue
-            is_protein = entity.polymer_type in (gemmi.PolymerType.PeptideL, gemmi.PolymerType.PeptideD)
+            is_protein = entity.polymer_type in PROTEIN
             residues, coords, radii, owners = [], [], [], []
             for res in span:
                 atoms = {}
@@ -415,6 +435,8 @@ def process_entry(pdb_id: str, path: Path, mkdssp: Optional[str], dssp_data_dir:
     placed on the heavy atoms. """
 
     structure, meta = read_entry(path)
+    if not has_protein(structure):
+        raise NoProteinChains()
     flips, built = {}, reduce is None
     if reduce is not None:
         flips = add_reduce_hydrogens(structure, reduce.reduce, reduce.het_dict, reduce.timeout)
@@ -422,7 +444,7 @@ def process_entry(pdb_id: str, path: Path, mkdssp: Optional[str], dssp_data_dir:
     polymer = {chain.subchain: chain for chain in chains}
     protein_chains = [chain for chain in chains if chain.is_protein]
     if not protein_chains:
-        raise ValueError('No protein chains')
+        raise NoProteinChains()
 
     dssp, dssp_ok = {}, False
     if mkdssp:

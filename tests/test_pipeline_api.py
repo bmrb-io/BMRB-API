@@ -6,6 +6,7 @@ need it are skipped. Likewise Reduce (REBOXITORY_REDUCE): without it, hydrogens 
 heavy atoms.
 """
 
+import gzip
 import shutil
 from pathlib import Path
 
@@ -34,19 +35,28 @@ def release(tmp_path_factory):
         target = archive / source.name[1:3].lower() / source.name.lower()
         target.parent.mkdir(parents=True, exist_ok=True)
         shutil.copy(source, target)
+    # An entry with only nucleic acids (Trp-cage relabelled as DNA) is skipped, not failed
+    dna = gzip.open(DATA / '1L2Y.cif.gz', 'rt').read().replace('1L2Y', '8DNA').replace('polypeptide(L)',
+                                                                                     'polydeoxyribonucleotide')
+    (archive / 'dn').mkdir(exist_ok=True)
+    with gzip.open(archive / 'dn' / '8dna.cif.gz', 'wt') as out:
+        out.write(dna)
     settings = Settings(data_dir=root / 'data', archive=root / 'archive')
     use_dssp = bool(settings.ccd) and mkdssp_version(settings.mkdssp) is not None
     use_reduce = reduce_version(settings.reduce) is not None
 
-    chains = parse_pisces(PISCES, 'test-pisces') + parse_id_list('1L2Y\n9ZZZ  # not in the archive\n', 'ids.txt', 'nmr')
+    chains = parse_pisces(PISCES, 'test-pisces') + parse_id_list('1L2Y\n9ZZZ  # not in the archive\n8DNA\n', 'ids.txt', 'nmr')
     pdb_ids = list(dict.fromkeys(chain.pdb_id for chain in chains))
     results = process_entries(settings, pdb_ids, use_dssp=use_dssp, use_reduce=use_reduce)
     path = build_release(settings, results, chains, {'test-pisces': PISCES}, use_dssp=use_dssp,
                          use_reduce=use_reduce)
 
-    # Processing again reuses every processed entry from the work cache (missing ones are looked for again)
+    # Processing again reuses every processed entry from the work cache, skipped ones too (missing ones
+    #  are looked for again)
     again = process_entries(settings, pdb_ids, use_dssp=use_dssp, use_reduce=use_reduce)
-    processed = [pdb_id for pdb_id, entry in results.items() if entry['status'] == 'ok']
+    assert results['8DNA']['status'] == 'skipped' and results['8DNA']['error'] == 'No protein chains'
+    processed = [pdb_id for pdb_id, entry in results.items() if entry['status'] in ('ok', 'skipped')]
+    assert len(processed) == 4
     assert [again[p]['processed_at'] for p in processed] == [results[p]['processed_at'] for p in processed]
     return settings, path, use_dssp
 
@@ -65,14 +75,15 @@ def test_release_contents(release, client):
     _, path, _ = release
     assert (path / 'reboxitory.duckdb').exists() and (path / 'parquet' / 'contacts.parquet').exists()
     status = client.get('/v1/status').json()['release']
-    assert status['entries_ok'] == 3 and status['entries_failed'] == 1
+    assert (status['entries_ok'], status['entries_failed'], status['entries_skipped']) == (3, 1, 1)
     assert status['sets']['pisces']['chains_processed'] == 2
     # A set of whole entries gets every protein chain of the entry
     assert status['sets']['nmr']['chains_processed'] == 1
     assert status['counts']['chains'] == 6  # 1UBQ: 1, 4HHB: 4, 1L2Y: 1
 
-    failed = client.post('/v1/sql', json={'sql': "SELECT pdb_id, status, error FROM entries WHERE status <> 'ok'"}).json()
-    assert failed['rows'] == [['9ZZZ', 'error', 'Not found in the archive']]
+    failed = client.post('/v1/sql', json={'sql': "SELECT pdb_id, status, error FROM entries WHERE status <> 'ok' "
+                                                 "ORDER BY pdb_id"}).json()
+    assert failed['rows'] == [['8DNA', 'skipped', 'No protein chains'], ['9ZZZ', 'error', 'Not found in the archive']]
 
 
 def test_ring_protons(client):

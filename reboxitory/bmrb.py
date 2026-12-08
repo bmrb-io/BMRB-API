@@ -19,6 +19,7 @@ Comp_index_ID that chemical shifts are given for).
 import functools
 import json
 import logging
+import time
 import urllib.parse
 from dataclasses import dataclass, field
 from typing import Optional
@@ -204,6 +205,7 @@ def build_maps(bmrb: BmrbLinks, pdb_entities: list[dict]) -> tuple[pa.Table, pa.
                 pair['match_types'].add(link['match_type'])
 
     sequences = {key: ''.join(one_letter(c) for c in entity.comp_ids) for key, entity in bmrb.entities.items()}
+    started = time.time()
     rows, segments = [], []
     for (entry_id, entity_id, pdb_id, pdb_entity_id), pair in pairs.items():
         query, target = sequences[(entry_id, entity_id)], pair['sequence']
@@ -231,7 +233,8 @@ def build_maps(bmrb: BmrbLinks, pdb_entities: list[dict]) -> tuple[pa.Table, pa.
     kept = {id(row) for row in rows if row['best'] or row['identity'] >= SAME_PROTEIN_IDENTITY}
     segments = [segment for row, row_segments in zip(rows, segments) if id(row) in kept for segment in row_segments]
     rows = [row for row in rows if id(row) in kept]
-    logger.info('BMRB links: %d entity pairs aligned, %d kept', len(pairs), len(rows))
+    logger.info('BMRB links: %d entity pairs aligned, %d kept, in %.0f s', len(pairs), len(rows),
+                time.time() - started)
 
     names = ['entry_id', 'entity_id', 'pdb_id', 'pdb_entity_id', 'bmrb_start', 'pdb_start', 'length']
     columns = list(zip(*segments)) if segments else [[] for _ in names]
