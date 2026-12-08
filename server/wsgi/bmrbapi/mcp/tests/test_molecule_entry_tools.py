@@ -192,6 +192,26 @@ class MoleculeAndEntryToolTests(FixtureTestCase):
         self.assertEqual([l['entry_id'] for l in result['links']], ['203'])
         self.assertIn('either', self.error('get_pdb_links', {'entry_ids': ['201'], 'pdb_ids': ['1UBQ']}))
 
+    # /mappings/bmrb/pdb/sequences (for Reboxitory; the exact and author links of get_pdb_links)
+
+    def test_bmrb_pdb_sequences(self):
+        # The test client's address is 127.0.0.1, a local one
+        body = self.client.get('/mappings/bmrb/pdb/sequences').json
+        self.assertEqual([(l['entry_id'], l['entity_id'], l['pdb_id'], l['match_type'], l['pdb_chain'])
+                          for l in body['links']], [
+            ('201', '1', '1UBQ', 'author', 'A'),
+            ('201', None, '1UBQ', 'exact', None),
+            ('202', None, '1UBQ', 'author', None),
+            ('204', '1', '4LYZ', 'author', None),
+            ('204', None, '4LYZ', 'author', None),
+        ])
+        # Protein entities of linked entries, by Comp_index_ID (only 201's residues are in the fixture);
+        #  203 has only a BLAST link
+        self.assertEqual(body['entities'], [{'entry_id': '201', 'entity_id': '1', 'comp_ids': ['MET', 'GLN', 'ILE'],
+                                             'comp_index_ids': [1, 2, 3]}])
+        self.assertEqual(self.client.get('/mappings/bmrb/pdb/sequences',
+                                         environ_overrides={'REMOTE_ADDR': '203.0.113.9'}).status_code, 401)
+
     # find_related_entries
 
     def test_related_to_an_entry(self):

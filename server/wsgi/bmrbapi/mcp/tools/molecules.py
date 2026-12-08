@@ -9,6 +9,7 @@ from bmrbapi.mcp.database import read_only_cursor
 from bmrbapi.mcp.provenance import provenance
 from bmrbapi.mcp.semantics import shift_list_conditions_sql
 from bmrbapi.mcp.tools.common import ENTRY_IDS
+from bmrbapi.views.sql.db_links import PDB_LINKS
 
 logger = logging.getLogger(__name__)
 
@@ -135,34 +136,6 @@ ORDER BY 1, 2, 3""", {'entries': entries})
 # --------------------------------------------------------------------------------------------------------------
 # get_pdb_links
 # --------------------------------------------------------------------------------------------------------------
-
-# Every source of BMRB <-> PDB links, as rows of (entry_id, entity_id, pdb_id, match_type, chain,
-#  sequence_identity, coverage, details). The same sources as /search/get_pdb_ids_from_bmrb_id, except that
-#  Entity_db_link rows with an empty Author_supplied, which that endpoint drops, are classified here.
-PDB_LINKS = r"""
-SELECT bmrb_id AS entry_id, NULL::text AS entity_id, upper(pdb_id) AS pdb_id, 'exact' AS match_type,
-       NULL::text AS chain, NULL::numeric AS sequence_identity, NULL::numeric AS coverage,
-       'Deposited together (BMRB tracking system)' AS details
-  FROM web.pdb_link
-UNION ALL
-SELECT "Entry_ID", NULL, upper("Database_accession_code"), 'author', NULL, NULL, NULL, "Relationship"
-  FROM macromolecules."Related_entries"
- WHERE "Database_name" = 'PDB'
-   AND "Relationship" NOT IN ('BMRB Entry Tracking System', 'BMRB Tracking System')
-UNION ALL
-SELECT "Entry_ID", "Entity_ID", upper("Accession_code"),
-       CASE WHEN "Author_supplied" = 'yes' OR ("Author_supplied" IS NULL AND "Seq_identity" IS NULL)
-            THEN 'author' ELSE 'blast' END,
-       nullif("Entry_mol_code", ''), web.convert_to_numeric("Seq_identity"),
-       web.convert_to_numeric("Seq_query_to_submitted_percent"), "Entry_details"
-  FROM macromolecules."Entity_db_link"
- WHERE "Database_code" = 'PDB'
-UNION ALL
-SELECT "Entry_ID", NULL, upper("Accession_code"), 'author', NULL, NULL, NULL, "Entry_details"
-  FROM macromolecules."Assembly_db_link"
- WHERE "Database_code" = 'PDB' AND "Author_supplied" = 'yes'
-"""
-
 
 @tool(
     name='get_pdb_links',

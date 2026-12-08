@@ -11,7 +11,7 @@ from bmrbapi.exceptions import RequestException
 from bmrbapi.mcp import TOOLS, tool
 from bmrbapi.mcp.database import read_only_cursor
 from bmrbapi.mcp.server import server_version
-from bmrbapi.mcp.tools.molecules import PDB_LINKS
+from bmrbapi.views.sql.db_links import PDB_LINKS
 from bmrbapi.utils import reboxitory
 
 TOOL_NAMES = ('get_structure_geometry', 'count_nh_pi_contacts', 'residue_exposure_stats', 'query_structure_geometry')
@@ -22,22 +22,33 @@ DSSP_CODES = {'type': 'array', 'minItems': 1, 'items': {'type': 'string', 'enum'
               'description': 'DSSP codes: H alpha helix, G 3-10, I pi, P polyproline II, E strand, B bridge, T turn, '
                              'S bend, - none.'}
 RING_NAMES = ['PHE', 'TYR', 'TRP5', 'TRP6', 'HIS']
+MATCH_TYPES = {'type': 'array', 'minItems': 1, 'uniqueItems': True, 'default': ['exact'],
+               'items': {'type': 'string', 'enum': ['exact', 'author']},
+               'description': 'Which BMRB-PDB links to follow: "exact" (the structure was deposited with the BMRB '
+                              'entry; the default), "author" (named by its depositors, such as a crystal structure '
+                              'of the same protein).'}
 
 SCOPE_PROPERTIES = {
     'set_name': {'type': ['string', 'null'], 'default': 'pisces',
                  'description': 'Count only the chains of this set. "pisces" is a non-redundant set of high '
-                                'resolution X-ray chains (<=25% sequence identity, <=2.0 Å). null counts every '
-                                'processed chain, redundant ones included.'},
+                                'resolution X-ray chains (<=25% sequence identity, <=2.0 Å). "bmrb" is the chains of '
+                                'PDB structures linked to BMRB entries (redundant: many entries per protein); '
+                                'bmrb_match_types chooses which links. null counts every processed chain, redundant '
+                                'ones included.'},
     'max_resolution': {'type': 'number', 'minimum': 0, 'description': 'Only entries at this resolution (Å) or better.'},
     'methods': {'type': 'array', 'minItems': 1, 'maxItems': 5, 'items': {'type': 'string', 'maxLength': 40},
                 'description': 'Only entries whose method contains one of these, such as "X-RAY" or "NMR".'},
     'pdb_ids': {'type': 'array', 'minItems': 1, 'maxItems': 2000, 'items': PDB_ID, 'description': 'Only these entries.'},
+    'bmrb_match_types': dict(MATCH_TYPES, description='For set_name "bmrb": only chains of the PDB molecules that a '
+                                                      'BMRB entity maps to through these kinds of link. ' +
+                                                      MATCH_TYPES['description']),
 }
 
 METHOD_NOTES = [
     'Computed by Reboxitory from wwPDB mmCIF files: model 1, first alternate conformation, polymer chains only '
     '(ligands and water left out).',
-    'Hydrogens are built on the heavy atoms (N-H 1.01 Å, PDB/IUPAC names), not read from the files.',
+    'Hydrogens come from Reduce (-NUClear -FLIP: nuclear positions; Asn/Gln/His flipped where Reduce chose to, '
+    'recorded in residues.reduce_flipped and reduce_flip_category), not from the files; PDB/IUPAC names.',
     'Solvent accessibility: FreeSASA, 1.4 Å probe, heavy atoms; relative values use the Tien et al. (2013) maxima. '
     'The "assembly" values include the other chains of the biological assembly. Secondary structure: DSSP 4.',
 ]
@@ -75,6 +86,15 @@ def _call(method: str, path: str, json: dict = None, params=None) -> dict:
         raise RequestException(error.message)
 
 
+def _scope(arguments: dict) -> dict:
+    """ The scope of a statistics request. bmrb_match_types only means something for the "bmrb" set. """
+
+    scope = {k: arguments[k] for k in SCOPE_PROPERTIES if k in arguments}
+    if scope.get('set_name') != 'bmrb':
+        scope.pop('bmrb_match_types', None)
+    return scope
+
+
 def _columnar(rows: list[dict]) -> dict:
     """ Rows of dicts as columns + rows, which takes far fewer tokens. """
 
@@ -86,16 +106,17 @@ def _columnar(rows: list[dict]) -> dict:
 # get_structure_geometry
 # --------------------------------------------------------------------------------------------------------------
 
-def _linked_pdb_ids(entry_id: str, limit: int) -> list[dict]:
-    """ PDB structures deposited with a BMRB entry, or named by its depositors. """
+def _linked_pdb_ids(entry_id: str, match_types: list, limit: int) -> list[dict]:
+    """ PDB structures linked to a BMRB entry by these kinds of link (exact, author): deposited
+    with it first, then named by its depositors. """
 
     with read_only_cursor() as cur:
         cur.execute("""
 WITH links AS ({links})
 SELECT pdb_id, array_agg(DISTINCT match_type ORDER BY match_type) AS match_types
-FROM links WHERE entry_id = %(entry)s AND match_type IN ('exact', 'author')
+FROM links WHERE entry_id = %(entry)s AND match_type = ANY(%(types)s)
 GROUP BY pdb_id ORDER BY bool_or(match_type = 'exact') DESC, pdb_id LIMIT %(limit)s""".format(links=PDB_LINKS),
-                    {'entry': entry_id, 'limit': limit})
+                    {'entry': entry_id, 'types': list(match_types), 'limit': limit})
         return cur.fetchall()
 
 
@@ -105,10 +126,12 @@ def get_structure_geometry(arguments: dict) -> dict:
 
     links = None
     if 'entry_id' in arguments:
-        links = _linked_pdb_ids(arguments['entry_id'], arguments['max_structures'])
+        links = _linked_pdb_ids(arguments['entry_id'], arguments['match_types'], arguments['max_structures'])
         if not links:
-            raise RequestException('BMRB entry %s has no PDB structure deposited with it or named by its depositors. '
-                                   'get_pdb_links also finds structures by sequence similarity.' % arguments['entry_id'])
+            raise RequestException('BMRB entry %s has no PDB structure linked to it by %s links. Add "author" to '
+                                   'match_types for structures named by the depositors; get_pdb_links also finds '
+                                   'structures by sequence similarity.'
+                                   % (arguments['entry_id'], ' or '.join(arguments['match_types'])))
         pdb_ids = [link['pdb_id'] for link in links]
     else:
         pdb_ids = [arguments['pdb_id'].upper()]
@@ -158,7 +181,7 @@ NH_PI_GROUPS = ['donor_comp_id', 'donor_kind', 'donor_atom', 'donor_dssp', 'meth
 
 def count_nh_pi_contacts(arguments: dict) -> dict:
     body = {
-        'scope': {k: arguments[k] for k in SCOPE_PROPERTIES if k in arguments},
+        'scope': _scope(arguments),
         'criteria': {k: arguments[k] for k in ('max_h_centroid', 'min_nhm_angle', 'max_theta', 'max_offset',
                                                'min_abs_seq_sep', 'include_interchain') if k in arguments},
         **{k: arguments[k] for k in ('donor_kinds', 'donor_residues', 'donor_dssp', 'exclude_ambiguous', 'ring_names',
@@ -181,7 +204,7 @@ def count_nh_pi_contacts(arguments: dict) -> dict:
 # --------------------------------------------------------------------------------------------------------------
 
 def residue_exposure_stats(arguments: dict) -> dict:
-    body = {'scope': {k: arguments[k] for k in SCOPE_PROPERTIES if k in arguments},
+    body = {'scope': _scope(arguments),
             **{k: arguments[k] for k in ('residues', 'basis', 'exposed_threshold', 'complete_only', 'dssp', 'group_by',
                                          'histogram') if k in arguments}}
     response = _call('POST', '/v1/stats/exposure', json=body)
@@ -228,7 +251,8 @@ def register() -> None:
             'solvent accessibility (absolute and relative, in the chain alone and in the biological assembly); its '
             'aromatic rings (centroid, normal); its N-H (backbone and side chain, with built hydrogens); and '
             'N-H/aromatic ring contacts with distances and angles. Give a pdb_id, or a BMRB entry_id to use the '
-            'structures deposited with the entry or named by its depositors. Residues are identified by '
+            'structures linked to the entry: by default only those deposited with it (match_types). Residues are '
+            'identified by '
             'label_asym_id/label_seq_id and by author chain and number (auth_asym_id/auth_seq_id); match BMRB '
             'residues through the sequence. Only structures in the service\'s sets are available, such as the '
             'PISCES non-redundant set; others come back under not_available. Tables come as columns and rows.'),
@@ -239,6 +263,7 @@ def register() -> None:
                 'entry_id': {'type': 'string', 'pattern': '^[0-9]{1,6}$', 'description': 'A BMRB entry ID.'},
                 'max_structures': {'type': 'integer', 'minimum': 1, 'maximum': 5, 'default': 3,
                                    'description': 'With entry_id: at most this many linked structures.'},
+                'match_types': dict(MATCH_TYPES, description='With entry_id: ' + MATCH_TYPES['description']),
                 'include': {'type': 'array', 'minItems': 1, 'default': ['residues', 'rings', 'contacts'],
                             'items': {'type': 'string', 'enum': ['residues', 'rings', 'donors', 'contacts']}},
                 'chain': {'type': 'string', 'pattern': '^[A-Za-z0-9]{1,4}$', 'description': 'Only this author chain.'},

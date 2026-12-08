@@ -111,6 +111,14 @@ class TestStatistics(StructureToolsTestCase):
         self.assertEqual(provenance['arguments']['max_theta'], 30)
         self.assertNotIn('release', structured)
 
+    def test_bmrb_set_follows_exact_links_by_default(self):
+        self.requests.return_value = response(200, {'counting_unit': 'one residue', 'histogram_bins': None,
+                                                     'groups': [], 'request': {}, 'release': RELEASE})
+        self.assertFalse(self.mcp('residue_exposure_stats', {'set_name': 'bmrb'})['isError'])
+        self.assertEqual(self.sent()[2]['scope'], {'set_name': 'bmrb', 'bmrb_match_types': ['exact']})
+        self.mcp('residue_exposure_stats', {'set_name': 'bmrb', 'bmrb_match_types': ['exact', 'author']})
+        self.assertEqual(self.sent()[2]['scope'], {'set_name': 'bmrb', 'bmrb_match_types': ['exact', 'author']})
+
     def test_exposure(self):
         self.requests.return_value = response(200, {'counting_unit': 'one residue', 'histogram_bins': None,
                                                      'groups': [], 'request': {}, 'release': RELEASE})
@@ -208,11 +216,23 @@ class TestSqlAndEntries(StructureToolsTestCase):
         ]
         with mock.patch.object(structures, '_linked_pdb_ids', return_value=links) as linked:
             result = self.mcp('get_structure_geometry', {'entry_id': '15000'})
-        linked.assert_called_once_with('15000', 3)
+        # Only structures deposited with the entry, unless other links are asked for
+        linked.assert_called_once_with('15000', ['exact'], 3)
         structured = result['structuredContent']
         self.assertEqual([s['pdb_id'] for s in structured['structures']], ['2K39'])
         self.assertEqual(structured['not_available'], [{'pdb_id': '1D3Z', 'reason': '1D3Z is not in this release.'}])
         self.assertEqual(structured['pdb_links'], links)
+
+    def test_bmrb_entry_without_links_of_the_kinds_asked_for(self):
+        with mock.patch.object(structures, '_linked_pdb_ids', return_value=[]) as linked:
+            result = self.mcp('get_structure_geometry', {'entry_id': '15000', 'match_types': ['author'],
+                                                         'max_structures': 1})
+        linked.assert_called_once_with('15000', ['author'], 1)
+        self.assertTrue(result['isError'])
+        self.assertIn('no PDB structure linked to it by author links', result['content'][0]['text'])
+        # BLAST links are stale: not offered
+        self.assertTrue(self.mcp('get_structure_geometry', {'entry_id': '15000', 'match_types': ['blast']})['isError'])
+        self.requests.assert_not_called()
 
     def test_pdb_id_or_entry_id(self):
         self.assertTrue(self.mcp('get_structure_geometry', {})['isError'])
