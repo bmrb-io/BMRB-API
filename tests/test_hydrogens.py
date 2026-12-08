@@ -18,6 +18,8 @@ USER  MOD -----------------------------------------------------------------
 USER  MOD flip categories: "K"=keep, "C"=clashes, "X"=uncertain, "F"=flip
 USER  MOD Single : A   1 ASN     :FLIP  amide:sc=   0.716  F(o=-4.8!,f=0.72)
 USER  MOD Set 1.1: A   5 GLN     :      amide:sc=  -0.271  X(o=-0.27,f=-0.55)
+USER  MOD Set12.2: A 140 HIS     :FLIP no HE2:sc=   0.211  C(o=-3.1!,f=0.21!)
+USER  MOD Set103.1: A1234AGLN     :      amide:sc=   0.5    K(o=0.5,f=-1.2)
 USER  MOD Single : A   3 TYR OH  :   rot   63:sc=  -0.281
 USER  MOD Single : A   1 ASN     :      amide:sc=   0.1    K(o=0.1,f=-2)
 USER  MOD -----------------------------------------------------------------
@@ -26,7 +28,9 @@ USER  MOD -----------------------------------------------------------------
 
 def test_parse_flips():
     flips = parse_flips(FLIP_LINES, {'A': 'AAA'})
-    assert set(flips) == {('AAA', 1, ''), ('AAA', 5, '')}
+    # Sets from the tenth on are "Set12.2", with no space
+    assert set(flips) == {('AAA', 1, ''), ('AAA', 5, ''), ('AAA', 140, ''), ('AAA', 1234, 'A')}
+    assert (flips[('AAA', 140, '')].flipped, flips[('AAA', 140, '')].category) == (True, 'C')
     first = flips[('AAA', 1, '')]  # reported again for a later model: the first (model 1) is kept
     assert (first.flipped, first.category, first.orientation.strip()) == (True, 'F', 'FLIP  amide')
     assert (flips[('AAA', 5, '')].flipped, flips[('AAA', 5, '')].category) == (False, 'X')

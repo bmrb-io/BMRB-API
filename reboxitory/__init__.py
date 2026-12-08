@@ -10,4 +10,4 @@ __version__ = '0.1.0'
 
 # Bump whenever a change to the processing would change the tables. Entries processed by an older
 # pipeline version are processed again at the next ingest instead of being reused.
-PIPELINE_VERSION = 2
+PIPELINE_VERSION = 3

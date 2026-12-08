@@ -89,8 +89,10 @@ def run_reduce(structure: gemmi.Structure, reduce: str, het_dict: Optional[str],
 
 # USER  MOD Single : B   4 HIS     :FLIP no HD1:sc=   0.634  F(o=-2.1!,f=0.63)
 # USER  MOD Set 1.1: A  23 ASN     :FLIP  amide:sc=  -1.12  K(o=-1.1,f=-3.4!)
-# The residue is "%-2.2s%4s%c%-3.3s%-4.4s%c": chain, number, insertion code, name, atom, alt.
-_FLIP_LINE = re.compile(r'^USER  MOD (?:Single |Set [^:]*):(.{2})(.{4})(.)(.{3})(.{4}).:([^:]*):sc=[^(]*?([KCXF])\(')
+# USER  MOD Set12.3: A 140 GLN     :      amide:sc=   0.211  K(o=0.21,f=-0.4)
+# The set is "Set%2d.%d", so from the tenth set on there is no space after "Set". The residue is
+#  "%-2.2s%4s%c%-3.3s%-4.4s%c": chain, number, insertion code, name, atom, alt.
+_FLIP_LINE = re.compile(r'^USER  MOD (?:Single |Set[ 0-9]*\.[0-9]+):(.{2})(.{4})(.)(.{3})(.{4}).:([^:]*):sc=[^(]*?([KCXF])\(')
 
 
 def parse_flips(text: str, names: dict) -> dict:
