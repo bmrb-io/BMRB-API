@@ -27,17 +27,21 @@ import pyarrow.parquet as pq
 
 from reboxitory import PIPELINE_VERSION, __version__
 from reboxitory.archive import Archive
-from reboxitory.chemistry import NH_BOND_LENGTH
-from reboxitory.config import CONTACT_CUTOFF, SASA_CONTEXT, SASA_PROBE, Settings
+from reboxitory.bmrb import RESIDUE_MAP_SQL, SET_NAME as BMRB_SET, BmrbLinks, bmrb_entities_table, build_maps
+from reboxitory.chemistry import CH_BOND_LENGTH, NH_BOND_LENGTH
+from reboxitory.config import CONTACT_CUTOFF, RING_CURRENT_CUTOFF, SASA_CONTEXT, SASA_PROBE, Settings
+from reboxitory.hydrogens import REDUCE_FLAGS, reduce_version
 from reboxitory.dssp import prepare_data_dir
 from reboxitory.schema import TABLES, arrow_schema
 from reboxitory.sets import SetChain
 
 logger = logging.getLogger(__name__)
 
-ENTRY_TABLES = ('chains', 'residues', 'rings', 'donors', 'contacts')
-PARAMETERS = {'contact_cutoff': CONTACT_CUTOFF, 'nh_bond_length': NH_BOND_LENGTH, 'sasa_probe': SASA_PROBE,
-              'sasa_context': SASA_CONTEXT}
+ENTRY_TABLES = ('entities', 'chains', 'residues', 'rings', 'donors', 'contacts', 'ring_protons')
+PARAMETERS = {'contact_cutoff': CONTACT_CUTOFF, 'sasa_probe': SASA_PROBE, 'sasa_context': SASA_CONTEXT,
+              'ring_current_cutoff': RING_CURRENT_CUTOFF, 'reduce_flags': list(REDUCE_FLAGS),
+              # Only for hydrogens placed without Reduce
+              'built_nh_bond_length': NH_BOND_LENGTH, 'built_ch_bond_length': CH_BOND_LENGTH}
 
 
 def utc_now() -> datetime.datetime:
@@ -48,10 +52,12 @@ def entry_work_dir(settings: Settings, pdb_id: str) -> Path:
     return settings.work_dir / ('v%d' % PIPELINE_VERSION) / pdb_id[1:3].lower() / pdb_id
 
 
-def _cache_key(source: Path, relative: str, dssp: bool) -> dict:
+def _cache_key(source: Path, relative: str, dssp: bool, reduce: Optional[str]) -> dict:
+    """ reduce: Reduce's version, or None for hydrogens placed without it. """
+
     stat = source.stat()
     return {'pipeline_version': PIPELINE_VERSION, 'source_file': relative, 'source_size': stat.st_size,
-            'source_mtime': int(stat.st_mtime), 'parameters': PARAMETERS, 'dssp': dssp}
+            'source_mtime': int(stat.st_mtime), 'parameters': PARAMETERS, 'dssp': dssp, 'reduce': reduce}
 
 
 def _write_entry(work: Path, result: dict, meta: dict) -> None:
@@ -71,12 +77,13 @@ def _write_entry(work: Path, result: dict, meta: dict) -> None:
 def _process(job: tuple) -> dict:
     """ Runs in a worker process. Never raises: failures come back as entries with status "error". """
 
-    from reboxitory.structure import process_entry
+    from reboxitory.structure import ReduceSettings, process_entry
 
-    pdb_id, source, relative, work, mkdssp, dssp_dir, key = job
+    pdb_id, source, relative, work, mkdssp, dssp_dir, reduce, key = job
     started = time.time()
     try:
-        result = process_entry(pdb_id, Path(source), mkdssp, Path(dssp_dir) if dssp_dir else None)
+        result = process_entry(pdb_id, Path(source), mkdssp, Path(dssp_dir) if dssp_dir else None,
+                               ReduceSettings(**reduce) if reduce else None)
         entry = result['entry']
     except Exception as error:  # A bad file must not stop the ingest
         logger.debug('%s failed:\n%s', pdb_id, traceback.format_exc())
@@ -105,10 +112,27 @@ def mkdssp_version(mkdssp: str) -> Optional[str]:
         return None
 
 
-def process_entries(settings: Settings, pdb_ids: list[str], force: bool = False, use_dssp: bool = True) -> dict:
+def check_reduce(settings: Settings) -> str:
+    """ Reduce's version; raises if it doesn't run. """
+
+    version = reduce_version(settings.reduce)
+    if version is None:
+        raise RuntimeError('Reduce (%s) does not run. Install it, set REBOXITORY_REDUCE, or pass --no-reduce to place '
+                           'hydrogens without it.' % settings.reduce)
+    return version
+
+
+def process_entries(settings: Settings, pdb_ids: list[str], force: bool = False, use_dssp: bool = True,
+                    use_reduce: bool = True) -> dict:
     """ Processes (or reuses) every entry. Returns {pdb_id: entry metadata}. """
 
     archive = Archive(settings)
+    reduce, version = None, None
+    if use_reduce:
+        version = check_reduce(settings)
+        logger.info('Hydrogens from %s (%s)', settings.reduce, version)
+        reduce = {'reduce': settings.reduce, 'het_dict': settings.reduce_het_dict or None,
+                  'timeout': settings.reduce_timeout}
     dssp_dir = None
     if use_dssp:
         if mkdssp_version(settings.mkdssp) is None:
@@ -125,14 +149,14 @@ def process_entries(settings: Settings, pdb_ids: list[str], force: bool = False,
                                'pipeline_version': PIPELINE_VERSION, 'processed_at': utc_now().isoformat()}
             continue
         relative = archive.relative(source)
-        key = _cache_key(source, relative, use_dssp)
+        key = _cache_key(source, relative, use_dssp, version)
         work = entry_work_dir(settings, pdb_id)
         cached = None if force else _cached(work, key)
         if cached:
             results[pdb_id] = cached
         else:
             jobs.append((pdb_id, str(source), relative, str(work), settings.mkdssp if use_dssp else None,
-                         str(dssp_dir) if dssp_dir else None, key))
+                         str(dssp_dir) if dssp_dir else None, reduce, key))
 
     missing = sum(1 for e in results.values() if e['status'] == 'error')
     logger.info('%d entries: %d reused from the work cache, %d to process, %d not in the archive',
@@ -162,10 +186,14 @@ def _sql_list(paths: list[Path]) -> str:
 
 
 _ORDER = {
-    'entries': 'pdb_id', 'chains': 'pdb_id, label_asym_id', 'chain_sets': 'set_name, pdb_id, auth_asym_id',
+    'entries': 'pdb_id', 'entities': 'pdb_id, entity_id', 'chains': 'pdb_id, label_asym_id',
+    'chain_sets': 'set_name, pdb_id, auth_asym_id',
     'residues': 'pdb_id, label_asym_id, label_seq_id', 'rings': 'pdb_id, label_asym_id, label_seq_id, ring_name',
     'donors': 'pdb_id, label_asym_id, label_seq_id, donor_atom, h_atom',
     'contacts': 'pdb_id, donor_label_asym_id, donor_label_seq_id, h_atom, d_hm',
+    'ring_protons': 'pdb_id, model, label_asym_id, label_seq_id, atom',
+    'bmrb_links': 'entry_id, entity_id, pdb_id, match_type',
+    'bmrb_entity_map': 'entry_id, entity_id, pdb_id, pdb_entity_id',
 }
 
 
@@ -191,9 +219,43 @@ def _chain_sets_table(set_chains: list[SetChain]) -> pa.Table:
     return pa.Table.from_pylist(rows, schema=arrow_schema('chain_sets'))
 
 
+def _create(con: duckdb.DuckDBPyConnection, table: str, data: pa.Table) -> None:
+    con.register('arrow_data', data)
+    con.execute('CREATE TABLE %s AS SELECT * FROM arrow_data%s' % (table, ' ORDER BY %s' % _ORDER[table]
+                                                                    if table in _ORDER else ''))
+    con.unregister('arrow_data')
+
+
+def _bmrb_tables(con: duckdb.DuckDBPyConnection, bmrb: Optional[BmrbLinks]) -> None:
+    """ bmrb_links, bmrb_entity_map and bmrb_residue_map, empty without links; and the "bmrb" set:
+    the protein chains of the PDB entities that a linked BMRB entity maps to. """
+
+    if bmrb is None:
+        for table in ('bmrb_links', 'bmrb_entity_map', 'bmrb_residue_map'):
+            _create(con, table, arrow_schema(table).empty_table())
+        return
+
+    _create(con, 'bmrb_links', pa.Table.from_pylist(bmrb.links, schema=arrow_schema('bmrb_links')))
+    entities = [{'pdb_id': p, 'entity_id': e, 'sequence': s}
+                for p, e, s in con.execute('SELECT pdb_id, entity_id, sequence FROM entities').fetchall()]
+    entity_map, segments = build_maps(bmrb, entities)
+    _create(con, 'bmrb_entity_map', entity_map)
+    con.register('bmrb_segments', segments)
+    con.register('bmrb_entities', bmrb_entities_table(bmrb))
+    con.execute(RESIDUE_MAP_SQL)
+    con.unregister('bmrb_segments')
+    con.unregister('bmrb_entities')
+    con.execute("""
+INSERT INTO chain_sets (set_name, pdb_id, auth_asym_id, source)
+SELECT DISTINCT ?, c.pdb_id, c.auth_asym_id, ?
+  FROM chains AS c JOIN bmrb_entity_map AS m ON m.pdb_id = c.pdb_id AND m.pdb_entity_id = c.entity_id""",
+                [BMRB_SET, bmrb.source])
+
+
 def build_release(settings: Settings, results: dict, set_chains: list[SetChain], set_texts: dict,
-                  use_dssp: bool = True) -> Path:
-    """ Builds a release from processed entries and makes it the current one. """
+                  use_dssp: bool = True, bmrb: Optional[BmrbLinks] = None, use_reduce: bool = True) -> Path:
+    """ Builds a release from processed entries and makes it the current one. With BMRB links,
+    also the BMRB tables and the "bmrb" set. """
 
     release_id = utc_now().strftime('%Y%m%dT%H%M%SZ')
     settings.releases_dir.mkdir(parents=True, exist_ok=True)
@@ -234,6 +296,7 @@ SELECT * FROM (
    WHERE s.auth_asym_id IS NULL
 ) ORDER BY %s""" % _ORDER['chain_sets'])
         con.unregister('sets_arrow')
+        _bmrb_tables(con, bmrb)
 
         counts = {table: con.execute('SELECT count(*) FROM %s' % table).fetchone()[0] for table in TABLES}
         sets = {}
@@ -250,7 +313,11 @@ SELECT * FROM (
             'release_id': release_id, 'built_at': utc_now().isoformat(), 'reboxitory_version': __version__,
             'pipeline_version': PIPELINE_VERSION, 'parameters': PARAMETERS, 'dssp': use_dssp,
             'mkdssp_version': mkdssp_version(settings.mkdssp) if use_dssp else None,
+            'hydrogens': 'reduce' if use_reduce else 'built',
+            'reduce_version': reduce_version(settings.reduce) if use_reduce else None,
             'archive': str(settings.archive), 'sets': sets, 'counts': counts,
+            'bmrb_links': {'source': bmrb.source, 'links': len(bmrb.links), 'entities': len(bmrb.entities)}
+            if bmrb else None,
             'entries_ok': len(ok), 'entries_failed': len(results) - len(ok),
         }
         con.execute('CREATE TABLE release_info (key VARCHAR, value VARCHAR)')

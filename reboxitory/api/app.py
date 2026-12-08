@@ -12,6 +12,7 @@ from starlette.exceptions import HTTPException as StarletteHTTPException
 from reboxitory import PIPELINE_VERSION, __version__
 from reboxitory.api.db import Busy, Database, NoRelease, QueryError, check_select
 from reboxitory.api.stats import ExposureRequest, NhPiRequest, exposure, nh_pi
+from reboxitory.bmrb import MATCH_TYPES
 from reboxitory.config import Settings
 from reboxitory.schema import describe
 
@@ -29,7 +30,7 @@ settings = Settings()
 database = Database(settings)
 app = FastAPI(title='Reboxitory', version=__version__, description=DESCRIPTION)
 
-ENTRY_TABLES = ('residues', 'rings', 'donors', 'contacts')
+ENTRY_TABLES = ('residues', 'rings', 'donors', 'contacts', 'ring_protons')
 
 
 @app.exception_handler(StarletteHTTPException)
@@ -90,10 +91,15 @@ def tables():
     for name, table in described.items():
         table['rows'] = counts.get(name)
     return {'tables': described, 'release': _release_block(),
-            'notes': ['Rows describe model 1 of each entry, first alternate conformation, ligands and water left out.',
+            'notes': ['Rows describe model 1 of each entry (ring_protons: every model), first alternate conformation, '
+                      'ligands and water left out. Hydrogens come from Reduce (entries.hydrogens).',
                       'Join residues, rings, donors and contacts to chain_sets on (pdb_id, auth_asym_id) to restrict '
                       'to a non-redundant set such as "pisces".',
-                      'contacts.donor_id and contacts.ring_id match donors.donor_id and rings.ring_id within an entry.']}
+                      'contacts.donor_id and contacts.ring_id match donors.donor_id and rings.ring_id within an entry.',
+                      'BMRB residues (entry_id, entity_id, comp_index_id) map to PDB residues through '
+                      'bmrb_residue_map: join chains on pdb_id and chains.entity_id = pdb_entity_id, then residues, '
+                      'rings or donors on pdb_id, label_asym_id and label_seq_id. Choose links with '
+                      'bmrb_entity_map.match_types (usually exact only).']}
 
 
 class SqlRequest(BaseModel):
@@ -133,8 +139,9 @@ def stats_exposure(request: ExposureRequest):
 
 @app.get('/v1/entries/{pdb_id}', summary='Everything computed for one PDB entry')
 def entry(pdb_id: str,
-          include: list[str] = Query(list(ENTRY_TABLES), description='Tables to include: residues, rings, donors, '
-                                                                     'contacts.'),
+          include: list[str] = Query(list(ENTRY_TABLES[:4]), description='Tables to include: residues, rings, '
+                                                                         'donors, contacts, ring_protons (every '
+                                                                         'model; not included by default).'),
           max_h_centroid: float = Query(6.0, gt=0, le=6.0, description='Only contacts with H this close to the ring '
                                                                        'centroid, Å.'),
           chain: Optional[str] = Query(None, description='Only this author chain ID.')):
@@ -152,13 +159,18 @@ def entry(pdb_id: str,
                             % (pdb_id, ', '.join(_release_block()['sets']) or 'none'))
     chain_filter, chain_params = ('', []) if chain is None else (' AND auth_asym_id = ?', [chain])
     result = {'entry': entries[0],
+              'entities': database.records('SELECT * FROM entities WHERE pdb_id = ? ORDER BY entity_id', [pdb_id]),
+              'bmrb_entity_map': database.records(
+                  'SELECT * EXCLUDE (pdb_id) FROM bmrb_entity_map WHERE pdb_id = ? ORDER BY pdb_entity_id, '
+                  'list_contains(match_types, \'exact\') DESC, n_identical DESC, entry_id, entity_id', [pdb_id]),
               'chains': database.records(
                   'SELECT c.*, (SELECT list(DISTINCT s.set_name ORDER BY s.set_name) FROM chain_sets AS s '
                   'WHERE s.pdb_id = c.pdb_id AND s.auth_asym_id = c.auth_asym_id) AS sets '
                   'FROM chains AS c WHERE pdb_id = ?%s ORDER BY label_asym_id' % chain_filter,
                   [pdb_id] + chain_params)}
     order = {'residues': 'label_asym_id, label_seq_id', 'rings': 'label_asym_id, label_seq_id, ring_name',
-             'donors': 'label_asym_id, label_seq_id, donor_atom, h_atom'}
+             'donors': 'label_asym_id, label_seq_id, donor_atom, h_atom',
+             'ring_protons': 'model, label_asym_id, label_seq_id, atom'}
     for table in ENTRY_TABLES:
         if table not in include:
             continue
@@ -172,5 +184,50 @@ def entry(pdb_id: str,
             result[table] = database.records('SELECT * FROM %s WHERE pdb_id = ?%s ORDER BY %s'
                                              % (table, chain_filter, order[table]), [pdb_id] + chain_params,
                                              max_rows=100000)
+    result['release'] = _release_block()
+    return result
+
+
+@app.get('/v1/bmrb/{entry_id}', summary='The PDB structures a BMRB entry maps to, residue by residue')
+def bmrb_entry(entry_id: str,
+               match_types: list[str] = Query(['exact'], description='Kinds of link to follow: exact (deposited '
+                                                                       'together), author (named by the '
+                                                                       'depositors).'),
+               residues: bool = Query(False, description='Add the residue-by-residue map.'),
+               best_only: bool = Query(False, description='For each BMRB entity and PDB entry, only the PDB entity '
+                                                          'that aligns best.')):
+    """ Each BMRB protein entity of the entry and the PDB protein entities it aligns to, in the PDB
+    entries linked to it, with the chains of each. With residues, also the residue map: BMRB
+    comp_index_id to PDB label_seq_id (the same in every chain of the entity). """
+
+    entry_id = entry_id.strip()
+    if not re.fullmatch(r'[0-9]{1,6}', entry_id):
+        raise HTTPException(400, 'Not a BMRB entry ID: %s' % entry_id)
+    unknown = set(match_types) - set(MATCH_TYPES)
+    if unknown:
+        raise HTTPException(400, 'Unknown match type(s): %s. Choose from %s.'
+                            % (', '.join(sorted(unknown)), ', '.join(MATCH_TYPES)))
+
+    condition = 'm.entry_id = ? AND list_has_any(m.match_types, ?::VARCHAR[])%s' % (' AND m.best' if best_only else '')
+    params = [entry_id, list(match_types)]
+    maps = database.records(
+        'SELECT m.*, e.description AS pdb_entity_description, '
+        '(SELECT list({\'label_asym_id\': c.label_asym_id, \'auth_asym_id\': c.auth_asym_id} ORDER BY c.label_asym_id) '
+        ' FROM chains AS c WHERE c.pdb_id = m.pdb_id AND c.entity_id = m.pdb_entity_id) AS chains '
+        'FROM bmrb_entity_map AS m JOIN entities AS e ON e.pdb_id = m.pdb_id AND e.entity_id = m.pdb_entity_id '
+        'WHERE %s ORDER BY m.entity_id, list_contains(m.match_types, \'exact\') DESC, m.n_identical DESC, m.pdb_id, '
+        'm.pdb_entity_id' % condition, params, max_rows=100000)
+    links = database.records('SELECT * EXCLUDE (entry_id) FROM bmrb_links WHERE entry_id = ? '
+                             'ORDER BY match_type, pdb_id, entity_id', [entry_id], max_rows=100000)
+    if not links:
+        raise HTTPException(404, 'BMRB entry %s has no links to PDB entries in this release.' % entry_id)
+    result = {'entry_id': entry_id, 'match_types': match_types, 'entity_map': maps, 'links': links}
+    if residues:
+        result['residue_map'] = database.records(
+            'SELECT r.entity_id, r.pdb_id, r.pdb_entity_id, r.comp_index_id, r.bmrb_comp_id, r.label_seq_id, '
+            'r.pdb_comp_id, r.identical FROM bmrb_residue_map AS r JOIN bmrb_entity_map AS m ON m.entry_id = r.entry_id '
+            'AND m.entity_id = r.entity_id AND m.pdb_id = r.pdb_id AND m.pdb_entity_id = r.pdb_entity_id '
+            'WHERE %s ORDER BY r.entity_id, r.pdb_id, r.pdb_entity_id, r.comp_index_id' % condition,
+            params, max_rows=500000)
     result['release'] = _release_block()
     return result

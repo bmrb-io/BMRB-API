@@ -5,6 +5,7 @@ import json
 import logging
 import sys
 
+from reboxitory.bmrb import SET_NAME as BMRB_SET, parse_bmrb_links
 from reboxitory.config import Settings
 from reboxitory.sets import DEFAULT_PISCES_PATTERN, parse_id_list, parse_pisces, read_source, resolve_pisces
 
@@ -17,9 +18,9 @@ def _ingest(args, settings: Settings) -> int:
     if args.keep_releases is not None:
         settings.keep_releases = args.keep_releases
 
-    set_chains, set_texts = [], {}
+    set_chains, set_texts, bmrb = [], {}, None
     pisces = args.pisces
-    if not pisces and not args.ids:
+    if not pisces and not args.ids and not args.bmrb:
         pisces = 'latest'
     if pisces:
         path = resolve_pisces(pisces, settings.pisces_dir, args.pisces_pattern)
@@ -27,24 +28,39 @@ def _ingest(args, settings: Settings) -> int:
         text = path.read_text()
         set_chains += parse_pisces(text, source=path.name)
         set_texts[path.name] = text
+    bmrb_source = args.bmrb or settings.bmrb_links
     for spec in args.ids or []:
         if '=' not in spec:
-            print('--ids takes NAME=FILE_OR_URL, such as bmrb=bmrb_pdb_ids.txt', file=sys.stderr)
+            print('--ids takes NAME=FILE_OR_URL, such as nmr=nmr_pdb_ids.txt', file=sys.stderr)
             return 2
         set_name, source = spec.split('=', 1)
+        if set_name == BMRB_SET and bmrb_source:
+            print('The "%s" set is made from the BMRB links; give the --ids set another name.' % BMRB_SET,
+                  file=sys.stderr)
+            return 2
         text, name = read_source(source)
         set_chains += parse_id_list(text, source=name, set_name=set_name)
         set_texts['%s-%s' % (set_name, name)] = text
 
-    pdb_ids = list(dict.fromkeys(chain.pdb_id for chain in set_chains))
+    if bmrb_source:
+        text, name = read_source(bmrb_source)
+        bmrb = parse_bmrb_links(text, source=name)
+        set_texts['bmrb-links.json'] = text
+        logging.info('BMRB links: %d links to %d PDB entries', len(bmrb.links), len(bmrb.pdb_ids()))
+
+    pdb_ids = list(dict.fromkeys([chain.pdb_id for chain in set_chains] + (bmrb.pdb_ids() if bmrb else [])))
     if args.limit:
         pdb_ids = pdb_ids[:args.limit]
         keep = set(pdb_ids)
         set_chains = [chain for chain in set_chains if chain.pdb_id in keep]
-    logging.info('%d chains in %d entries', len(set_chains), len(pdb_ids))
+        if bmrb:
+            bmrb.links = [link for link in bmrb.links if link['pdb_id'] in keep]
+    logging.info('%d entries to process (%d chains listed in sets)', len(pdb_ids), len(set_chains))
 
-    results = process_entries(settings, pdb_ids, force=args.force, use_dssp=not args.no_dssp)
-    release = build_release(settings, results, set_chains, set_texts, use_dssp=not args.no_dssp)
+    results = process_entries(settings, pdb_ids, force=args.force, use_dssp=not args.no_dssp,
+                              use_reduce=not args.no_reduce)
+    release = build_release(settings, results, set_chains, set_texts, use_dssp=not args.no_dssp, bmrb=bmrb,
+                            use_reduce=not args.no_reduce)
     print(release)
     return 0
 
@@ -72,7 +88,8 @@ def main(argv=None) -> int:
 
     ingest = sub.add_parser('ingest', help='Process entries and build a new release.')
     ingest.add_argument('--pisces', help='A PISCES chain list: a file, a URL, or "latest" for the newest list '
-                                         'matching --pisces-pattern (the default when no --ids are given). '
+                                         'matching --pisces-pattern (the default when neither --ids nor --bmrb is '
+                                         'given). '
                                          'Lists are downloaded into REBOXITORY_PISCES_DIR, and one already there '
                                          'is reused.')
     ingest.add_argument('--pisces-pattern', default=DEFAULT_PISCES_PATTERN,
@@ -80,10 +97,18 @@ def main(argv=None) -> int:
     ingest.add_argument('--ids', action='append', metavar='NAME=FILE',
                         help='An extra set: a file or URL of PDB IDs, one per line, optionally with an author '
                              'chain ("1ABC" or "1ABC A"). Repeatable.')
+    ingest.add_argument('--bmrb', metavar='FILE_OR_URL',
+                        help='BMRB-PDB links with BMRB entity sequences (the BMRB API\'s /mappings/bmrb/pdb/sequences, '
+                             'or a file saved from it): every linked PDB entry is processed, BMRB residues are mapped '
+                             'onto PDB residues, and the "bmrb" set is made. Default: REBOXITORY_BMRB_LINKS, if set. '
+                             'Given here, it replaces the default PISCES list unless --pisces is given too.')
     ingest.add_argument('--limit', type=int, help='Only the first N entries (for trying things out).')
     ingest.add_argument('--workers', type=int, help='Parallel processes (default: REBOXITORY_WORKERS or all CPUs).')
     ingest.add_argument('--force', action='store_true', help='Process every entry again, ignoring the work cache.')
     ingest.add_argument('--no-dssp', action='store_true', help='Skip secondary structure.')
+    ingest.add_argument('--no-reduce', action='store_true',
+                        help='Place N-H and aromatic C-H hydrogens on the heavy atoms instead of running Reduce '
+                             '(nothing is flipped). For trying things out where Reduce is not installed.')
     ingest.add_argument('--keep-releases', type=int, help='Old releases to keep (default: 3).')
 
     serve = sub.add_parser('serve', help='Run the HTTP API.')

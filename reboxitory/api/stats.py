@@ -7,6 +7,7 @@ from typing import Literal, Optional
 from pydantic import BaseModel, Field
 
 from reboxitory.api.db import Database
+from reboxitory.bmrb import MATCH_TYPES, SET_NAME as BMRB_SET
 from reboxitory.chemistry import RING_NAMES
 
 RESIDUE_CODE = r'^[A-Za-z0-9]{1,5}$'
@@ -24,6 +25,11 @@ class Scope(BaseModel):
                                                      '"X-RAY" or "NMR" (case-insensitive).')
     pdb_ids: Optional[list[str]] = Field(None, min_length=1, max_length=5000,
                                          description='Only these entries.')
+    bmrb_match_types: list[Literal[MATCH_TYPES]] = Field(
+        ['exact'], min_length=1,
+        description='For the "bmrb" set: only chains of PDB entities that a BMRB entity maps to through these kinds '
+                    'of link: "exact" (the structure was deposited with the BMRB entry), "author" (named by its '
+                    'depositors). Ignored for other sets.')
 
 
 def _scope_sql(scope: Scope, alias: str, params: list) -> tuple[str, list[str]]:
@@ -34,6 +40,11 @@ def _scope_sql(scope: Scope, alias: str, params: list) -> tuple[str, list[str]]:
         join = (' JOIN chain_sets AS s ON s.pdb_id = {a}.pdb_id AND s.auth_asym_id = {a}.auth_asym_id '
                 'AND s.set_name = ?'.format(a=alias))
         params.append(scope.set_name)
+        if scope.set_name == BMRB_SET:
+            where.append('EXISTS (SELECT 1 FROM chains AS bc JOIN bmrb_entity_map AS bm ON bm.pdb_id = bc.pdb_id '
+                         'AND bm.pdb_entity_id = bc.entity_id WHERE bc.pdb_id = {a}.pdb_id AND bc.auth_asym_id = '
+                         '{a}.auth_asym_id AND list_has_any(bm.match_types, ?::VARCHAR[]))'.format(a=alias))
+            params.append(list(scope.bmrb_match_types))
     if scope.max_resolution is not None:
         where.append('e.resolution <= ?')
         params.append(scope.max_resolution)

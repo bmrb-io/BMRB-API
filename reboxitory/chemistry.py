@@ -1,15 +1,18 @@
 """ Residue chemistry: aromatic rings, N-H donors and their hydrogens, and reference values.
 
-Hydrogens are built on the heavy atoms, never read from the file, so that X-ray and NMR entries
-are treated the same way. Their names follow the PDB (IUPAC) convention, checked against NMR
-entries that deposit hydrogens (see tests/test_geometry.py), so that they line up with the atom
-names of BMRB chemical shifts.
+Hydrogens are never read from the file, so that X-ray and NMR entries are treated the same way:
+Reduce adds them (hydrogens.py), or, without Reduce, the N-H and aromatic C-H hydrogens are placed
+on the heavy atoms as defined here. Their names follow the PDB (IUPAC) convention, checked against
+NMR entries that deposit hydrogens (see tests/test_geometry.py), so that they line up with the
+atom names of BMRB chemical shifts.
 """
 
 # N-H bond length used to place hydrogens, in Å: the nuclear position, as NMR uses. X-ray
 #  refinement uses the shorter electron-cloud position (about 0.86 Å for N-H); the donor N is
 #  stored with every contact, so distances can be recomputed for another bond length.
 NH_BOND_LENGTH = 1.01
+# Aromatic C-H, nuclear position, for hydrogens placed without Reduce
+CH_BOND_LENGTH = 1.08
 
 # Ring atoms of the aromatic side chains. Tryptophan's indole is stored as its two rings.
 RINGS = {
@@ -20,11 +23,35 @@ RINGS = {
     'HIS': {'HIS': ('CG', 'ND1', 'CD2', 'CE1', 'NE2')},
 }
 RING_NAMES = ('PHE', 'TYR', 'TRP5', 'TRP6', 'HIS')
+# The same rings with their atoms in order around the ring, for ring-current geometry
+RING_CYCLES = {
+    'PHE': ('CG', 'CD1', 'CE1', 'CZ', 'CE2', 'CD2'),
+    'TYR': ('CG', 'CD1', 'CE1', 'CZ', 'CE2', 'CD2'),
+    'TRP5': ('CG', 'CD1', 'NE1', 'CE2', 'CD2'),
+    'TRP6': ('CD2', 'CE2', 'CZ2', 'CH2', 'CZ3', 'CE3'),
+    'HIS': ('CG', 'ND1', 'CE1', 'NE2', 'CD2'),
+}
 
-# What is uncertain about a donor in a structure without experimental hydrogen positions.
+# The C-H hydrogens of the aromatic rings: (C, H name, (the C's two ring neighbors), the ring the C is in).
+#  Without Reduce, each H is placed on the bisector, pointing away from the two neighbors.
+AROMATIC_CH = {
+    'PHE': [('CD1', 'HD1', ('CG', 'CE1'), 'PHE'), ('CD2', 'HD2', ('CG', 'CE2'), 'PHE'),
+            ('CE1', 'HE1', ('CD1', 'CZ'), 'PHE'), ('CE2', 'HE2', ('CD2', 'CZ'), 'PHE'),
+            ('CZ', 'HZ', ('CE1', 'CE2'), 'PHE')],
+    'TYR': [('CD1', 'HD1', ('CG', 'CE1'), 'TYR'), ('CD2', 'HD2', ('CG', 'CE2'), 'TYR'),
+            ('CE1', 'HE1', ('CD1', 'CZ'), 'TYR'), ('CE2', 'HE2', ('CD2', 'CZ'), 'TYR')],
+    'TRP': [('CD1', 'HD1', ('CG', 'NE1'), 'TRP5'), ('CE3', 'HE3', ('CD2', 'CZ3'), 'TRP6'),
+            ('CZ2', 'HZ2', ('CE2', 'CH2'), 'TRP6'), ('CZ3', 'HZ3', ('CE3', 'CH2'), 'TRP6'),
+            ('CH2', 'HH2', ('CZ2', 'CZ3'), 'TRP6')],
+    'HIS': [('CD2', 'HD2', ('CG', 'NE2'), 'HIS'), ('CE1', 'HE1', ('ND1', 'NE2'), 'HIS')],
+}
+
+# What is uncertain about a donor in a structure without experimental hydrogen positions. With
+#  Reduce, the Asn/Gln and His flags are set only where Reduce called its flip decision uncertain
+#  (X) or found both orientations clash (C).
 AMBIGUITY_AMIDE_FLIP = 'amide_flip'  # Asn/Gln: ND2/OD1 (NE2/OE1) may be swapped in the model
 AMBIGUITY_HIS = 'his_tautomer'  # His: which ring N carries the H (and the ring may be flipped)
-AMBIGUITY_ROTOR = 'rotor'  # Lys NH3+: the hydrogens are placed staggered; their rotation is unknown
+AMBIGUITY_ROTOR = 'rotor'  # Lys NH3+: the rotation of the hydrogens is not determined by the heavy atoms
 
 # Side chain N-H hydrogens. Each is (donor N, H name, placement, ambiguity), where placement is
 #  ('bisector', (a, b)): in the plane of a-N-b, pointing away from both (sp2 N with two heavy neighbors)

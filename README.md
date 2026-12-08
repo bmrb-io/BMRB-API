@@ -8,13 +8,17 @@ queries over those tables:
 - **rings**: every aromatic ring (Phe, Tyr, His, and Trp as its 5- and 6-membered rings), with
   centroid, normal and planarity
 - **donors**: every N–H: backbone amides, and the side-chain N–H of Trp, His, Asn, Gln, Arg and
-  Lys, with hydrogens built on the heavy atoms
+  Lys, with hydrogens from Reduce
+- **ring_protons**: every aromatic C–H proton of every model (NMR ensembles too), with the
+  Haigh–Mallion ring-current geometric factor from the other rings, summed by ring type
 - **contacts**: every N–H/ring pair with H within 6 Å of the ring centroid in the biological
   assembly, with the distances and angles already measured. A hydrogen bond criterion is a
   `WHERE` clause.
 
-There are also **entries**, **chains** and **chain_sets**, the last listing which chains belong to a
-non-redundant set such as PISCES. `GET /v1/tables` describes every column.
+There are also **entries**, **entities** (full sequences), **chains** and **chain_sets**, the last
+listing which chains belong to a set such as PISCES. With BMRB links, **bmrb_links**,
+**bmrb_entity_map** and **bmrb_residue_map** say which PDB residue each BMRB residue is (see
+[BMRB entries](#bmrb-entries)). `GET /v1/tables` describes every column.
 
 For example, "how many amide hydrogens are close enough to an aromatic ring to form a hydrogen
 bond" is `POST /v1/stats/nh-pi`, and "how many aromatic residues are on protein surfaces" is
@@ -61,14 +65,38 @@ reboxitory ingest --pisces /pisces/cullpdb_pc30.0_res0.0-2.5_...
 # a different precompiled PISCES list, chosen by name prefix
 reboxitory ingest --pisces latest --pisces-pattern cullpdb_pc50.0_res0.0-2.5_len40-10000_R0.3_Xray+EM
 # extra sets: PDB IDs, one per line, optionally with an author chain ("1D3Z" or "1D3Z A")
-reboxitory ingest --pisces latest --ids bmrb=/data/bmrb_linked_pdb_ids.txt
+reboxitory ingest --pisces latest --ids nmr=/data/nmr_pdb_ids.txt
+# the PDB entries linked to BMRB entries, and the residue maps (see below)
+reboxitory ingest --pisces latest --bmrb http://<bmrb-api-host>/v2/mappings/bmrb/pdb/sequences
 # try it out
 reboxitory ingest --limit 50
 ```
 
 The statistics endpoints count chains in one set at a time (`scope.set_name`, default `pisces`).
-`--ids` is how to add, for example, the NMR structures linked to BMRB entries. NMR entries are
-fine to include; only model 1 is used.
+NMR entries are fine to include; only model 1 is used.
+
+### BMRB entries
+
+`--bmrb` (or `REBOXITORY_BMRB_LINKS`, which the compose file passes through) takes the BMRB API's
+`/mappings/bmrb/pdb/sequences`, or a file saved from it: every link between a BMRB entry and a
+PDB entry, and the sequence of every protein entity of the linked BMRB entries. That endpoint
+answers only local addresses (the API's `local-ips` setting) for now. Links are `exact`
+(deposited together) or `author` (named by the depositors); BMRB's BLAST links are not used, as
+that search hasn't been rerun in years. Every linked PDB entry is processed. With `REBOXITORY_BMRB_LINKS` set, a
+plain `reboxitory ingest` processes both the PISCES list and the BMRB-linked entries.
+
+Each BMRB protein entity a link covers is aligned (BLOSUM62, free end gaps, so tags cost nothing)
+to the protein entities of the PDB entry. A pair is kept when at least 10 residues and 30 % of
+the aligned pairs are identical, and the PDB entity is the BMRB entity's best match in that
+entry or at least 90 % identical to it, so that hemoglobin α is not paired with β. The kept pairs
+are `bmrb_entity_map`, and `bmrb_residue_map` maps each aligned BMRB residue (`entry_id`,
+`entity_id`, `comp_index_id`, as in `Atom_chem_shift`) to the PDB entity residue
+(`pdb_entity_id`, `label_seq_id`), the same in every chain of the entity.
+
+The `bmrb` set is the protein chains of the mapped PDB entities. For that set, the statistics
+endpoints take `scope.bmrb_match_types`, which defaults to `["exact"]`: only structures deposited
+with the BMRB entry. `GET /v1/bmrb/{entry_id}` (`match_types` also defaults to `exact`) gives an
+entry's mapped PDB entities and chains, and with `residues=true` the residue map.
 
 ## The API
 
@@ -81,6 +109,7 @@ Interactive documentation is at `/docs`. All responses identify the release they
 | `POST /v1/stats/nh-pi` | N–H···π hydrogen bonds: counts and fractions, tunable criteria, grouping |
 | `POST /v1/stats/exposure` | Solvent exposure of residue types: fraction exposed, mean/median, histogram |
 | `GET /v1/entries/{pdb_id}` | Everything computed for one entry (`include=`, `chain=`, `max_h_centroid=`) |
+| `GET /v1/bmrb/{entry_id}` | The PDB entities a BMRB entry maps to (`match_types=`, `residues=`, `best_only=`) |
 | `POST /v1/sql` | Any single read-only `SELECT` (row cap and time limit apply) |
 
 Errors come back as `{"error": "..."}` with status 400 (fix the request), 404, 422 (invalid
@@ -107,20 +136,34 @@ that run past `REBOXITORY_QUERY_TIMEOUT`.
 
 ## What the numbers mean
 
-- **Model 1, first alternate conformation, polymers only.** Ligands and water are left out of
-  everything, including solvent accessibility.
-- **Hydrogens are built, never read from the file**, so X-ray and NMR entries are treated alike.
-  N–H bonds are 1.01 Å (nuclear position), and names follow the PDB/IUPAC convention used by BMRB.
-  Built positions are within 0.17 Å of the deposited hydrogens of NMR entry 1L2Y
-  (`tests/test_geometry.py`). The donor N is stored with every contact, so distances can be
-  recomputed for another bond length.
+- **Model 1, first alternate conformation, polymers only** (`ring_protons`: every model).
+  Ligands and water are left out of everything, including solvent accessibility and Reduce.
+- **Hydrogens come from Reduce, never from the file**, so X-ray and NMR entries are treated
+  alike. Reduce 4.17 (built in the image) runs on every model with `-NUClear -FLIP`: nuclear
+  X–H positions, as NMR sees them, and Asn/Gln/His flipped where that makes better hydrogen bonds
+  and fewer clashes. The flipped coordinates are used everywhere, and `residues.reduce_flipped`
+  and `reduce_flip_category` (K keep, F flip, X uncertain, C both clash) record the decision.
+  Reduce reads PDB format, so chain names are shortened for it and mapped back; an entry it
+  fails on (or takes longer than `REBOXITORY_REDUCE_TIMEOUT`, 900 s) is an error. Names follow the
+  PDB/IUPAC convention used by BMRB.
+  With `--no-reduce`, N–H (1.01 Å) and aromatic C–H (1.08 Å) hydrogens are placed on the heavy
+  atoms instead, within 0.17 Å and 0.1 Å of the deposited hydrogens of NMR entry 1L2Y
+  (`tests/test_geometry.py`, `tests/test_hydrogens.py`), and nothing is flipped.
 - **Ambiguous donors are flagged** in `ambiguity`, not dropped:
-  - `amide_flip`: Asn/Gln amides may be flipped in the model. Asn/Gln/His flips are not
-    corrected; Reduce is not run.
-  - `his_tautomer`: both His ring N–H are listed.
-  - `rotor`: the Lys NH₃⁺ is placed staggered.
+  - `amide_flip`, `his_tautomer`: Asn/Gln/His whose flip Reduce called uncertain (X) or
+    clashing (C). Without Reduce: every Asn/Gln amide, and both His ring N–H.
+  - `rotor`: Lys NH₃⁺, whose rotation the heavy atoms don't fix.
 
   The statistics endpoints leave ambiguous donors out unless `exclude_ambiguous` is false.
+- **Ring currents** (`ring_protons`): for each aromatic C–H proton, G = Σ over ring bonds of
+  S_ij (1/r_i³ + 1/r_j³) (Haigh–Mallion), S_ij the signed area of the triangle from the foot of the
+  proton on the ring plane to atoms i and j, r the proton–atom distances. G (Å⁻¹) is positive over
+  a ring face (shielding) and negative beside it in its plane. It is stored summed by ring type
+  (Phe, Tyr, Trp5, Trp6, His) for the rings of the proton's own chain copy (`_chain`) and of its
+  whole assembly (`_assembly`), within 15 Å, leaving out the proton's own residue. No calibration
+  is applied: a shift is B · Σ intensity(type) · G(type), with B, the intensities and the sign
+  convention of the calibration you choose (for example Case 1995, J Biomol NMR 6:341), so it can
+  be changed without reprocessing. The two sides of a Phe/Tyr ring are HD1/HD2 and HE1/HE2.
 - **Biological assembly.** Each chain's context is the first assembly in the file that contains
   it, built from the mmCIF operators, or the asymmetric unit if none does or the assembly has
   more than 2 million atoms. Contacts are stored for each N–H in its chain's reference copy
@@ -144,6 +187,9 @@ The DSSP test runs when `mkdssp` works locally: set `REBOXITORY_MKDSSP`, `REBOXI
 ```sh
 docker compose run --rm --no-deps api python -m pytest
 ```
+
+The Reduce tests run where `reduce` works (`REBOXITORY_REDUCE`); elsewhere hydrogens are placed
+without it, and those tests are skipped.
 
 Run locally without Docker (PISCES lists go to `$REBOXITORY_DATA/pisces` unless
 `REBOXITORY_PISCES_DIR` is set):

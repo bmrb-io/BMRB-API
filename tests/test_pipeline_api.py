@@ -2,7 +2,8 @@
 
 DSSP runs if mkdssp works (REBOXITORY_MKDSSP, plus REBOXITORY_CCD and LIBCIFPP_SHARE as the
 README describes); otherwise the release is built without secondary structure and the tests that
-need it are skipped.
+need it are skipped. Likewise Reduce (REBOXITORY_REDUCE): without it, hydrogens are placed on the
+heavy atoms.
 """
 
 import shutil
@@ -14,6 +15,7 @@ from fastapi.testclient import TestClient
 from reboxitory.api import app as app_module
 from reboxitory.api.db import Database
 from reboxitory.config import Settings
+from reboxitory.hydrogens import reduce_version
 from reboxitory.ingest import build_release, mkdssp_version, process_entries
 from reboxitory.sets import parse_id_list, parse_pisces
 
@@ -34,14 +36,16 @@ def release(tmp_path_factory):
         shutil.copy(source, target)
     settings = Settings(data_dir=root / 'data', archive=root / 'archive')
     use_dssp = bool(settings.ccd) and mkdssp_version(settings.mkdssp) is not None
+    use_reduce = reduce_version(settings.reduce) is not None
 
     chains = parse_pisces(PISCES, 'test-pisces') + parse_id_list('1L2Y\n9ZZZ  # not in the archive\n', 'ids.txt', 'nmr')
     pdb_ids = list(dict.fromkeys(chain.pdb_id for chain in chains))
-    results = process_entries(settings, pdb_ids, use_dssp=use_dssp)
-    path = build_release(settings, results, chains, {'test-pisces': PISCES}, use_dssp=use_dssp)
+    results = process_entries(settings, pdb_ids, use_dssp=use_dssp, use_reduce=use_reduce)
+    path = build_release(settings, results, chains, {'test-pisces': PISCES}, use_dssp=use_dssp,
+                         use_reduce=use_reduce)
 
     # Processing again reuses every processed entry from the work cache (missing ones are looked for again)
-    again = process_entries(settings, pdb_ids, use_dssp=use_dssp)
+    again = process_entries(settings, pdb_ids, use_dssp=use_dssp, use_reduce=use_reduce)
     processed = [pdb_id for pdb_id, entry in results.items() if entry['status'] == 'ok']
     assert [again[p]['processed_at'] for p in processed] == [results[p]['processed_at'] for p in processed]
     return settings, path, use_dssp
@@ -69,6 +73,26 @@ def test_release_contents(release, client):
 
     failed = client.post('/v1/sql', json={'sql': "SELECT pdb_id, status, error FROM entries WHERE status <> 'ok'"}).json()
     assert failed['rows'] == [['9ZZZ', 'error', 'Not found in the archive']]
+
+
+def test_ring_protons(client):
+    # Trp-cage (1L2Y): Tyr3 (4 protons) and Trp6 (5), in each of its 38 models. Tyr3's protons see
+    #  both of Trp6's rings, and Trp6's see Tyr3's: a residue's own rings never count
+    rows = client.post('/v1/sql', json={'sql': "SELECT comp_id, count(*), count(DISTINCT model), min(n_rings), "
+                                               "max(n_rings) FROM ring_protons WHERE pdb_id = '1L2Y' GROUP BY 1 "
+                                               "ORDER BY 1"}).json()['rows']
+    assert rows == [['TRP', 38 * 5, 38, 1, 1], ['TYR', 38 * 4, 38, 2, 2]]
+
+    body = client.get('/v1/entries/1UBQ', params={'include': ['ring_protons']}).json()
+    protons = {(p['auth_seq_id'], p['atom']): p for p in body['ring_protons']}
+    # Phe4, Phe45, Tyr59 and His68 of ubiquitin (His has HD2 and HE1, no HD1 C-H)
+    assert {k for k in protons if k[1] in ('HD1', 'HD2')} == {(4, 'HD1'), (4, 'HD2'), (45, 'HD1'), (45, 'HD2'),
+                                                             (59, 'HD1'), (59, 'HD2'), (68, 'HD2')}
+    # The two sides of a ring sit in different places, so their factors differ
+    assert protons[(45, 'HD1')]['g_tyr_assembly'] != protons[(45, 'HD2')]['g_tyr_assembly']
+    assert all(not (p['nearest_ring'] or '').startswith('A:%d:' % p['label_seq_id']) for p in body['ring_protons'])
+    # ubiquitin is a monomer: its own chain is its whole assembly
+    assert all(p['g_phe_chain'] == p['g_phe_assembly'] for p in body['ring_protons'])
 
 
 def test_entry(client):
@@ -169,3 +193,19 @@ def test_slow_queries_are_stopped(release, client):
     assert response.status_code == 400 and 'longer than' in response.json()['error']
     # The connection still works afterwards
     assert database.query('SELECT 1').rows == [[1]]
+
+
+def test_reduce(release, client):
+    settings, _, _ = release
+    if reduce_version(settings.reduce) is None:
+        pytest.skip('Reduce is not available')
+    hydrogens = client.post('/v1/sql', json={'sql': "SELECT DISTINCT hydrogens FROM entries WHERE status = 'ok'"}).json()
+    assert hydrogens['rows'] == [['reduce']]
+    # Reduce decided about every Asn, Gln and His of ubiquitin
+    rows = client.post('/v1/sql', json={'sql': "SELECT comp_id, reduce_flip_category FROM residues WHERE pdb_id = '1UBQ' "
+                                               "AND comp_id IN ('ASN', 'GLN', 'HIS')"}).json()['rows']
+    assert rows and all(category in ('K', 'F', 'X', 'C') for _, category in rows)
+    # Its backbone amide hydrogens sit where geometry puts them (N-H 1.0-1.02 Å, on the bisector)
+    rows = client.post('/v1/sql', json={'sql': "SELECT max(abs(sqrt((hx-nx)^2 + (hy-ny)^2 + (hz-nz)^2) - 1.01)) "
+                                               "FROM donors WHERE donor_kind = 'backbone'"}).json()['rows']
+    assert rows[0][0] < 0.05

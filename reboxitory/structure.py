@@ -1,7 +1,10 @@
 """ Processing one PDB entry into rows of the tables in schema.py.
 
-What is used: model 1; the first alternate conformation of each residue; the polymer chains
-(ligands and water are left out). Hydrogens in the file are dropped and N-H hydrogens built.
+What is used: the first alternate conformation of each residue, and the polymer chains (ligands
+and water are left out). Hydrogens in the file are dropped; Reduce adds hydrogens to every model
+(hydrogens.py), or without it N-H and aromatic C-H hydrogens are placed on the heavy atoms.
+Everything is reported for model 1, except ring_protons, which has every model (NMR ensembles).
+The full sequence of each protein entity, modeled or not, is kept for mapping BMRB residues.
 The context of each protein chain is the first biological assembly in the file that contains it,
 built from the assembly's operators; the chain's own copy (the identity operator, if the assembly
 has one) is the reference copy that its residues, donors and contacts are reported for.
@@ -17,10 +20,13 @@ import gemmi
 import numpy as np
 from scipy.spatial import cKDTree
 
-from reboxitory.chemistry import (HEAVY_ATOMS, MAX_ASA, NH_BOND_LENGTH, PEPTIDE_BOND_MAX, RINGS, SIDECHAIN_NH)
-from reboxitory.config import CONTACT_CUTOFF, SASA_CONTEXT, SASA_PROBE
+from reboxitory.chemistry import (AMBIGUITY_AMIDE_FLIP, AMBIGUITY_HIS, AROMATIC_CH, CH_BOND_LENGTH, HEAVY_ATOMS,
+                                   MAX_ASA, NH_BOND_LENGTH, PEPTIDE_BOND_MAX, RING_CYCLES, RING_NAMES, RINGS,
+                                   SIDECHAIN_NH)
+from reboxitory.config import CONTACT_CUTOFF, RING_CURRENT_CUTOFF, SASA_CONTEXT, SASA_PROBE
 from reboxitory.dssp import DsspError, run_dssp
 from reboxitory.geometry import contact_measures, dihedral, place_bisector, place_dihedral, ring_plane
+from reboxitory.hydrogens import Flip, add_reduce_hydrogens, haigh_mallion_g
 
 logger = logging.getLogger(__name__)
 
@@ -39,6 +45,13 @@ def _classifier() -> freesasa.Classifier:
 
 
 @dataclass
+class ReduceSettings:
+    reduce: str
+    het_dict: Optional[str]
+    timeout: float
+
+
+@dataclass
 class Residue:
     subchain: str
     label_seq: int
@@ -46,7 +59,7 @@ class Residue:
     auth_seq: int
     ins_code: str
     name: str
-    atoms: dict  # atom name -> coordinates (asymmetric unit frame)
+    atoms: dict  # atom name -> coordinates (asymmetric unit frame), hydrogens included
     mean_b: float
     previous: Optional['Residue'] = None
     next: Optional['Residue'] = None
@@ -115,9 +128,9 @@ def read_entry(path: Path) -> tuple[gemmi.Structure, dict]:
         'title': _first(block, '_struct.title'),
         'deposition_date': _first(block, '_pdbx_database_status.recvd_initial_deposition_date'),
         'n_models': len(structure),
+        'entity_descriptions': {row.str(0): (row.str(1) or None) if row.has(1) else None
+                                for row in block.find('_entity.', ['id', '?pdbx_description'])},
     }
-    while len(structure) > 1:
-        del structure[len(structure) - 1]
     structure.remove_alternative_conformations()
     structure.remove_hydrogens()
     structure.remove_ligands_and_waters()
@@ -131,10 +144,13 @@ def _one_letter(name: str) -> str:
     return code if code.isalpha() else 'X'
 
 
-def collect_chains(structure: gemmi.Structure) -> list[Chain]:
+def collect_chains(structure: gemmi.Structure, model: int = 0) -> list[Chain]:
+    """ The polymer chains of one model (0 is model 1). Residue atoms include hydrogens; the
+    coordinates and radii for solvent accessibility are of the heavy atoms only. """
+
     classifier = _classifier()
     chains = []
-    for gemmi_chain in structure[0]:
+    for gemmi_chain in structure[model]:
         for span in gemmi_chain.subchains():
             entity = structure.get_entity_of(span)
             if entity is None or entity.entity_type != gemmi.EntityType.Polymer:
@@ -146,6 +162,8 @@ def collect_chains(structure: gemmi.Structure) -> list[Chain]:
                 b_values = []
                 for atom in res:
                     atoms.setdefault(atom.name, np.array(atom.pos.tolist()))
+                    if atom.is_hydrogen():
+                        continue
                     b_values.append(atom.b_iso)
                     radius = classifier.radius(res.name, atom.name)
                     if radius <= 0:
@@ -272,19 +290,58 @@ def residue_rings(residue: Residue) -> list[dict]:
         centroid, normal, rmsd = ring_plane(coords)
         padded = np.full((6, 3), np.nan)
         padded[:len(coords)] = coords
+        cycle = np.array([residue.atoms[name] for name in RING_CYCLES[ring_name]])
         rings.append({'ring_name': ring_name, 'centroid': centroid, 'normal': normal, 'planarity_rmsd': rmsd,
-                      'atoms': padded})
+                      'atoms': padded, 'cycle': cycle})
     return rings
 
 
-def residue_donors(residue: Residue) -> list[dict]:
+def ring_hydrogens(residue: Residue, built: bool = True) -> list[dict]:
+    """ The aromatic C-H hydrogens of a residue: placed on the ring (built), or Reduce's. """
+
+    protons = []
+    for carbon, h_name, (a, b), ring_name in AROMATIC_CH.get(residue.name, []):
+        if built:
+            if not residue.has(carbon, a, b):
+                continue
+            h = place_bisector(residue.atoms[carbon], residue.atoms[a], residue.atoms[b], CH_BOND_LENGTH)
+        elif residue.has(carbon, h_name):
+            h = residue.atoms[h_name]
+        else:
+            continue
+        protons.append({'atom': h_name, 'carbon': carbon, 'ring_name': ring_name, 'h': h})
+    return protons
+
+
+def _reduce_ambiguity(name: str, ambiguity: Optional[str], flip: Optional[Flip]) -> Optional[str]:
+    """ With Reduce, Asn/Gln/His are ambiguous only where its flip decision was uncertain (X) or both
+    orientations clash (C), or it made none; Lys NH3+ stays a rotor. """
+
+    if ambiguity in (AMBIGUITY_AMIDE_FLIP, AMBIGUITY_HIS):
+        return ambiguity if flip is None or flip.category in ('X', 'C') else None
+    return ambiguity
+
+
+def residue_donors(residue: Residue, built: bool = True, flip: Optional[Flip] = None) -> list[dict]:
+    """ The N-H of a residue. built: place the hydrogens on the heavy atoms; otherwise use the
+    hydrogens in the structure (from Reduce), and leave out any N-H it has none for (such as the
+    His ring N that Reduce left unprotonated). """
+
     donors = []
     previous = residue.previous
     if residue.name != 'PRO' and previous is not None and residue.has('N', 'CA'):
-        h = place_bisector(residue.atoms['N'], previous.atoms['C'], residue.atoms['CA'], NH_BOND_LENGTH)
-        donors.append({'donor_atom': 'N', 'h_atom': 'H', 'donor_kind': 'backbone', 'ambiguity': None,
-                       'n': residue.atoms['N'], 'h': h})
+        h = place_bisector(residue.atoms['N'], previous.atoms['C'], residue.atoms['CA'], NH_BOND_LENGTH) \
+            if built else residue.atoms.get('H')
+        if h is not None:
+            donors.append({'donor_atom': 'N', 'h_atom': 'H', 'donor_kind': 'backbone', 'ambiguity': None,
+                           'n': residue.atoms['N'], 'h': h})
     for donor, h_name, placement, ambiguity in SIDECHAIN_NH.get(residue.name, []):
+        if not built:
+            if residue.has(donor, h_name):
+                donors.append({'donor_atom': donor, 'h_atom': h_name, 'donor_kind': 'sidechain',
+                               'ambiguity': _reduce_ambiguity(residue.name, ambiguity, flip),
+                               'n': residue.atoms[donor], 'h': residue.atoms[h_name]})
+            continue
         if placement[0] == 'bisector':
             a, b = placement[1]
             if not residue.has(donor, a, b):
@@ -319,9 +376,12 @@ def _id(residue: Residue, name: str) -> str:
 # ----------------------------------------------------------------------------------------------------------
 
 def _dssp_structure(structure: gemmi.Structure, protein: set) -> gemmi.Structure:
-    """ A copy with only the protein chains, for mkdssp. """
+    """ A copy of model 1 with only the protein chains, without hydrogens, for mkdssp. """
 
     copy = structure.clone()
+    while len(copy) > 1:
+        del copy[len(copy) - 1]
+    copy.remove_hydrogens()
     for chain in copy[0]:
         for index in reversed(range(len(chain))):
             if chain[index].subchain not in protein:
@@ -330,10 +390,34 @@ def _dssp_structure(structure: gemmi.Structure, protein: set) -> gemmi.Structure
     return copy
 
 
-def process_entry(pdb_id: str, path: Path, mkdssp: Optional[str], dssp_data_dir: Optional[Path]) -> dict:
-    """ All the rows for one entry: {'entry': {...}, 'chains': [...], 'residues': [...], ...}. """
+def entity_rows(pdb_id: str, structure: gemmi.Structure, protein_chains: list[Chain], descriptions: dict) -> list[dict]:
+    """ The full sequence of every protein entity with a modeled chain. """
+
+    n_chains = {}
+    for chain in protein_chains:
+        n_chains[chain.entity_id] = n_chains.get(chain.entity_id, 0) + 1
+    rows = []
+    for entity in structure.entities:
+        if entity.name not in n_chains:
+            continue
+        # Microheterogeneity: several residues deposited at one position, as "ALA,GLY"
+        comp_ids = [name.split(',')[0] for name in entity.full_sequence]
+        rows.append({'pdb_id': pdb_id, 'entity_id': entity.name, 'description': descriptions.get(entity.name),
+                     'length': len(comp_ids), 'sequence': ''.join(_one_letter(name) for name in comp_ids),
+                     'comp_ids': comp_ids, 'n_chains': n_chains[entity.name]})
+    return rows
+
+
+def process_entry(pdb_id: str, path: Path, mkdssp: Optional[str], dssp_data_dir: Optional[Path],
+                  reduce: Optional[ReduceSettings] = None) -> dict:
+    """ All the rows for one entry: {'entry': {...}, 'chains': [...], 'residues': [...], ...}.
+    With reduce, Reduce adds the hydrogens (an entry it fails on is an error); without, they are
+    placed on the heavy atoms. """
 
     structure, meta = read_entry(path)
+    flips, built = {}, reduce is None
+    if reduce is not None:
+        flips = add_reduce_hydrogens(structure, reduce.reduce, reduce.het_dict, reduce.timeout)
     chains = collect_chains(structure)
     polymer = {chain.subchain: chain for chain in chains}
     protein_chains = [chain for chain in chains if chain.is_protein]
@@ -357,7 +441,9 @@ def process_entry(pdb_id: str, path: Path, mkdssp: Optional[str], dssp_data_dir:
     for context in contexts:
         sasa_assembly.update(assembly_sasa(context, polymer))
 
-    rows = {'chains': [], 'residues': [], 'rings': [], 'donors': [], 'contacts': []}
+    descriptions = meta.pop('entity_descriptions')
+    rows = {'entities': entity_rows(pdb_id, structure, protein_chains, descriptions),
+            'chains': [], 'residues': [], 'rings': [], 'donors': [], 'contacts': []}
     # Per chain: rings and donors with the residue they belong to, in the asymmetric unit frame
     chain_rings, chain_donors = {}, {}
     for chain in protein_chains:
@@ -375,8 +461,10 @@ def process_entry(pdb_id: str, path: Path, mkdssp: Optional[str], dssp_data_dir:
             alone = float(sasa_chain[chain.subchain][index])
             in_assembly = float(sasa_assembly[chain.subchain][index])
             expected = HEAVY_ATOMS.get(residue.name)
+            flip = flips.get((residue.auth_chain, residue.auth_seq, residue.ins_code))
             rows['residues'].append(dict(
                 pdb_id=pdb_id, **residue.key(),
+                reduce_flipped=flip.flipped if flip else None, reduce_flip_category=flip.category if flip else None,
                 complete=None if expected is None else all(name in residue.atoms for name in expected),
                 dssp=ss, phi=phi, psi=psi, sasa_chain=alone, sasa_assembly=in_assembly,
                 rsa_chain=alone / max_asa if max_asa else None, rsa_assembly=in_assembly / max_asa if max_asa else None,
@@ -390,7 +478,7 @@ def process_entry(pdb_id: str, path: Path, mkdssp: Optional[str], dssp_data_dir:
                     cx=ring['centroid'][0], cy=ring['centroid'][1], cz=ring['centroid'][2],
                     nx=ring['normal'][0], ny=ring['normal'][1], nz=ring['normal'][2],
                     planarity_rmsd=ring['planarity_rmsd'], dssp=ss))
-            for donor in residue_donors(residue):
+            for donor in residue_donors(residue, built, flip):
                 donor['residue'], donor['dssp'] = residue, ss
                 chain_donors[chain.subchain].append(donor)
                 rows['donors'].append(dict(
@@ -402,8 +490,14 @@ def process_entry(pdb_id: str, path: Path, mkdssp: Optional[str], dssp_data_dir:
     for context in contexts:
         rows['contacts'].extend(_contacts(pdb_id, context, chain_rings, chain_donors))
 
+    rows['ring_protons'] = []
+    for model in range(len(structure)):
+        model_chains = chains if model == 0 else collect_chains(structure, model)
+        rows['ring_protons'].extend(_ring_protons(pdb_id, model + 1, structure, model_chains, built))
+
     entry = dict(pdb_id=pdb_id, status='ok', error=meta.pop('dssp_error', None), dssp_ok=dssp_ok,
-                 n_protein_chains=len(protein_chains), **meta)
+                 n_protein_chains=len(protein_chains), hydrogens='built' if built else 'reduce',
+                 n_models_used=len(structure), **meta)
     return {'entry': entry, **rows}
 
 
@@ -451,4 +545,60 @@ def _contacts(pdb_id: str, context: Context, chain_rings: dict, chain_donors: di
                       seq_sep=r_res.label_seq - d_res.label_seq if same_copy else None)
         record.update({name: float(values[row]) for name, values in measures.items()})
         rows.append(record)
+    return rows
+
+
+def _ring_protons(pdb_id: str, model: int, structure: gemmi.Structure, chains: list[Chain], built: bool) -> list[dict]:
+    """ The aromatic C-H protons of one model's protein chains, each with the Haigh-Mallion factor
+    (hydrogens.haigh_mallion_g) summed over the rings of each type within RING_CURRENT_CUTOFF of it:
+    the rings of its own chain copy ("chain"), and those of every chain copy of its assembly
+    ("assembly"). The proton's own residue's rings are left out. """
+
+    polymer = {chain.subchain: chain for chain in chains}
+    rows = []
+    for context in build_contexts(structure, chains):
+        ring_copies, protons = [], []
+        for copy in context.copies:
+            for residue in polymer[copy.subchain].residues:
+                for ring in residue_rings(residue):
+                    ring_copies.append((copy, residue, ring['ring_name'], copy.apply(ring['cycle'])))
+        for subchain, home in context.home.items():
+            for residue in polymer[subchain].residues:
+                for proton in ring_hydrogens(residue, built):
+                    protons.append((home, residue, proton, home.apply(proton['h'][None])[0]))
+        if not protons:
+            continue
+
+        points = np.array([p[3] for p in protons])
+        sums = {(kind, scope): np.zeros(len(protons)) for kind in RING_NAMES for scope in ('chain', 'assembly')}
+        count = np.zeros(len(protons), dtype=int)
+        nearest = np.full(len(protons), np.inf)
+        nearest_id = [None] * len(protons)
+        tree = cKDTree(points)
+        for ring_copy, ring_residue, ring_name, cycle in ring_copies:
+            indices = tree.query_ball_point(cycle.mean(axis=0), RING_CURRENT_CUTOFF)
+            same_copy = [protons[i][0].subchain == ring_copy.subchain and protons[i][0].operator == ring_copy.operator
+                         for i in indices]
+            keep = [i for i, same in zip(indices, same_copy) if not (same and protons[i][1] is ring_residue)]
+            if not keep:
+                continue
+            keep = np.array(keep)
+            g = haigh_mallion_g(points[keep], cycle)
+            distance = np.linalg.norm(points[keep] - cycle.mean(axis=0), axis=-1)
+            for i, value, d in zip(keep, g, distance):
+                sums[(ring_name, 'assembly')][i] += value
+                if protons[i][0].subchain == ring_copy.subchain and protons[i][0].operator == ring_copy.operator:
+                    sums[(ring_name, 'chain')][i] += value
+                count[i] += 1
+                if d < nearest[i]:
+                    nearest[i], nearest_id[i] = d, '%s:%s' % (_id(ring_residue, ring_name), ring_copy.operator)
+
+        for i, (home, residue, proton, h) in enumerate(protons):
+            row = dict(pdb_id=pdb_id, model=model, **residue.key(), atom=proton['atom'], carbon=proton['carbon'],
+                       ring_name=proton['ring_name'], assembly_id=context.assembly_id,
+                       hx=float(h[0]), hy=float(h[1]), hz=float(h[2]), n_rings=int(count[i]),
+                       nearest_ring=nearest_id[i], d_nearest_ring=float(nearest[i]) if nearest_id[i] else None)
+            for (kind, scope), values in sums.items():
+                row['g_%s_%s' % (kind.lower(), scope)] = float(values[i])
+            rows.append(row)
     return rows

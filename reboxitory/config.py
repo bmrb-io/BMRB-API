@@ -17,7 +17,14 @@ class Settings:
     #  Default: <data_dir>/pisces
     pisces_dir: Optional[Path] = field(default_factory=lambda: Path(os.environ['REBOXITORY_PISCES_DIR'])
                              if os.environ.get('REBOXITORY_PISCES_DIR') else None)
+    # BMRB-PDB links with BMRB entity sequences (a URL or file) to process along with any other sets
+    bmrb_links: str = field(default_factory=lambda: os.environ.get('REBOXITORY_BMRB_LINKS', ''))
     mkdssp: str = field(default_factory=lambda: os.environ.get('REBOXITORY_MKDSSP', 'mkdssp'))
+    # Reduce, which adds the hydrogens, and its het dictionary (empty: the one it was built with)
+    reduce: str = field(default_factory=lambda: os.environ.get('REBOXITORY_REDUCE', 'reduce'))
+    reduce_het_dict: str = field(default_factory=lambda: os.environ.get('REBOXITORY_REDUCE_HET_DICT', ''))
+    # Seconds Reduce may take for one entry (all its models); an entry it doesn't finish is an error
+    reduce_timeout: float = field(default_factory=lambda: float(os.environ.get('REBOXITORY_REDUCE_TIMEOUT', '900')))
     # The dictionaries that ship with libcifpp (mmcif_pdbx.dic and friends)
     libcifpp_share: Path = field(default_factory=lambda: Path(os.environ.get('LIBCIFPP_SHARE', '/usr/share/libcifpp')))
     # The PDB Chemical Component Dictionary; found in the archive when not set
@@ -59,3 +66,6 @@ SASA_PROBE = 1.4  # Å
 # Atoms farther than this from a chain can't touch its solvent accessible surface: twice the
 #  largest ProtOr radius plus the probe diameter is under 7 Å
 SASA_CONTEXT = 8.0  # Å
+# Rings whose centroid is within this distance of a proton count towards its ring-current factors.
+#  The Haigh-Mallion factor falls off as 1/r^3: at 15 Å it is under 1 % of its value at 3 Å.
+RING_CURRENT_CUTOFF = 15.0  # Å
