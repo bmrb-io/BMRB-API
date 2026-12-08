@@ -53,6 +53,8 @@ get_entity_sequences gives its molecules.
 - The same protein under different conditions: find_related_entries, which also lists each \
 entry's shift lists with their conditions.
 - Statistics over the archive: aggregate_shifts. Individual shifts: get_shift_records.
+- Phe/Tyr ring flips (slow exchange: the two sides of a ring with different shifts), with the \
+criteria as parameters: aromatic_ring_flip_stats.
 - Anything else in NMR-STAR, across all entries: query_nmrstar.
 - Structures: get_pdb_links.
 """

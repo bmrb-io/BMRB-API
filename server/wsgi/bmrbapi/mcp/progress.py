@@ -6,7 +6,7 @@ as available automatically once it is registered in bmrbapi.mcp.TOOLS; when one 
 line to CHANGES and bump LAST_UPDATED.
 """
 
-LAST_UPDATED = '2026-12-07'
+LAST_UPDATED = '2026-12-08'
 
 # 'development': nothing to connect to yet. 'preview': tools work, but may change without notice.
 # 'live': announced, and changes are made with care. Moving to 'live' is a decision, not automatic.
@@ -39,6 +39,9 @@ TOOLS = [
      'summary': 'Find the PDB structures that go with BMRB entries, and the other way around.'},
     {'name': 'find_related_entries', 'status': 'next',
      'summary': 'Find other entries for the same protein, for example studied under different conditions.'},
+    {'name': 'aromatic_ring_flip_stats', 'status': 'next',
+     'summary': 'Count Phe and Tyr rings whose two sides have different shifts (slow ring flips), with the '
+                'criteria you choose, for example split by temperature.'},
     {'name': 'get_structure_geometry', 'status': 'next',
      'summary': 'Get the secondary structure, solvent exposure, aromatic rings and N-H to ring contacts of a PDB '
                 'structure, or of the structures that go with a BMRB entry.'},
@@ -60,6 +63,7 @@ TOOLS = [
 ]
 
 CHANGES = [
+    ('2026-12-08', 'aromatic_ring_flip_stats: how many Phe and Tyr rings flip slowly, under criteria you choose.'),
     ('2026-12-07', 'Four structure geometry tools: get_structure_geometry, count_nh_pi_contacts, '
                    'residue_exposure_stats and query_structure_geometry.'),
     ('2026-12-02', 'All eight planned tools are available: get_entry, query_nmrstar, get_entity_sequences, '

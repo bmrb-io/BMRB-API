@@ -13,7 +13,7 @@ from unittest import mock
 import psycopg
 
 from bmrbapi import application
-from bmrbapi.mcp.tests.build_test_database import CHEM_SHIFTS, CONVERT_TO_NUMERIC, MAPPING_TABLES
+from bmrbapi.mcp.tests.build_test_database import AROMATIC_RING_PAIRS, CHEM_SHIFTS, CONVERT_TO_NUMERIC, MAPPING_TABLES
 from bmrbapi.utils import connections
 from bmrbapi.utils.configuration import configuration
 
@@ -22,6 +22,7 @@ from bmrbapi.utils.configuration import configuration
 class FixtureTestCase(unittest.TestCase):
     """ Subclasses set DATABASE, and TABLES ({table: [columns]}) and ROWS ({table: [tuples]}) for the
     macromolecules schema. Every column is text, as dbloader loads that archive. web.chem_shifts,
+    web.aromatic_ring_pairs (when the shift list and sample condition tables are there too),
     web.pdb_link and web.uniprot_mappings are built too; WEB_ROWS fills the last two. """
 
     DATABASE = None
@@ -47,6 +48,8 @@ class FixtureTestCase(unittest.TestCase):
             conn.execute('CREATE EXTENSION IF NOT EXISTS pg_trgm SCHEMA public')
             if 'Atom_chem_shift' in cls.TABLES:
                 conn.execute(CHEM_SHIFTS)
+                if {'Assigned_chem_shift_list', 'Sample_condition_variable'} <= set(cls.TABLES):
+                    conn.execute(AROMATIC_RING_PAIRS)
             conn.execute(MAPPING_TABLES)
             with conn.cursor() as cur:
                 cur.executemany('INSERT INTO web.pdb_link (bmrb_id, pdb_id) VALUES (%s, %s)',

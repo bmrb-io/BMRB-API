@@ -108,6 +108,91 @@ CREATE INDEX cluster_index ON web.chem_shifts (database, "Atom_chem_shift.Atom_t
 '''
 
 
+# From dbloader's webapi.sql: web.aromatic_ring_pairs (the two sides of each Phe/Tyr ring, per shift
+#  list), and its indexes. Needs web.temperature_k (CHEM_SHIFTS) first. Keep in step with webapi.sql.
+AROMATIC_RING_PAIRS = r'''
+CREATE MATERIALIZED VIEW web.aromatic_ring_pairs AS
+WITH ring_residue_shifts AS (
+    SELECT cs."Entry_ID", cs."Assigned_chem_shift_list_ID", cs."Entity_assembly_ID", cs."Entity_ID",
+           cs."Comp_index_ID", cs."Comp_ID", cs."Atom_ID",
+           web.convert_to_numeric(cs."Val")                     AS val,
+           web.convert_to_numeric(cs."Val_err")                 AS val_err,
+           web.convert_to_numeric(cs."Ambiguity_code")::integer AS ambiguity_code
+    FROM macromolecules."Atom_chem_shift" AS cs
+    WHERE cs."Comp_ID" IN ('PHE', 'TYR')
+),
+ring_residues AS (
+    SELECT DISTINCT "Entry_ID", "Assigned_chem_shift_list_ID", "Entity_assembly_ID", "Entity_ID",
+                    "Comp_index_ID", "Comp_ID"
+    FROM ring_residue_shifts
+),
+ring_atoms AS (
+    SELECT "Entry_ID", "Assigned_chem_shift_list_ID", "Entity_assembly_ID", "Comp_index_ID", "Atom_ID",
+           min(val) AS val, count(DISTINCT val) AS distinct_values, min(val_err) AS val_err,
+           min(ambiguity_code) AS ambiguity_code
+    FROM ring_residue_shifts
+    WHERE "Atom_ID" IN ('HD1', 'HD2', 'CD1', 'CD2', 'HE1', 'HE2', 'CE1', 'CE2') AND val IS NOT NULL
+    GROUP BY "Entry_ID", "Assigned_chem_shift_list_ID", "Entity_assembly_ID", "Comp_index_ID", "Atom_ID"
+),
+side_pairs (position, nucleus, atom1, atom2) AS (
+    VALUES ('delta', 'H', 'HD1', 'HD2'), ('delta', 'C', 'CD1', 'CD2'),
+           ('epsilon', 'H', 'HE1', 'HE2'), ('epsilon', 'C', 'CE1', 'CE2')
+),
+list_conditions AS (
+    SELECT acl."Entry_ID", acl."ID",
+           max(web.convert_to_numeric(scv."Val")) FILTER (WHERE scv."Type" = 'pH') AS ph,
+           max(web.temperature_k(scv."Val", scv."Val_units")) FILTER (WHERE scv."Type" = 'temperature')
+               AS temperature_k
+    FROM macromolecules."Assigned_chem_shift_list" AS acl
+             LEFT JOIN macromolecules."Sample_condition_variable" AS scv
+                       ON scv."Entry_ID" = acl."Entry_ID" AND
+                          scv."Sample_condition_list_ID" = acl."Sample_condition_list_ID"
+    GROUP BY acl."Entry_ID", acl."ID"
+),
+pairs AS (
+    SELECT r."Entry_ID"                                       AS entry_id,
+           r."Assigned_chem_shift_list_ID"::integer           AS assigned_chem_shift_list_id,
+           r."Entity_assembly_ID"::integer                    AS entity_assembly_id,
+           r."Entity_ID"::integer                             AS entity_id,
+           r."Comp_index_ID"::integer                         AS comp_index_id,
+           r."Comp_ID"                                        AS comp_id,
+           p.position, p.nucleus, p.atom1, p.atom2,
+           CASE WHEN a1.distinct_values = 1 THEN a1.val END  AS val1,
+           CASE WHEN a2.distinct_values = 1 THEN a2.val END  AS val2,
+           a1.val_err AS val_err1, a2.val_err AS val_err2,
+           a1.ambiguity_code AS ambiguity_code1, a2.ambiguity_code AS ambiguity_code2,
+           coalesce((a1.distinct_values = 1)::integer, 0) + coalesce((a2.distinct_values = 1)::integer, 0)
+                                                              AS n_reported,
+           CASE WHEN a1.distinct_values = 1 AND a2.distinct_values = 1 THEN abs(a1.val - a2.val) END
+                                                              AS difference,
+           coalesce(a1.distinct_values > 1 OR a2.distinct_values > 1, false) AS conflicting_values,
+           c.ph, c.temperature_k
+    FROM ring_residues AS r
+             CROSS JOIN side_pairs AS p
+             LEFT JOIN ring_atoms AS a1
+                       ON a1."Entry_ID" = r."Entry_ID" AND
+                          a1."Assigned_chem_shift_list_ID" = r."Assigned_chem_shift_list_ID" AND
+                          a1."Entity_assembly_ID" IS NOT DISTINCT FROM r."Entity_assembly_ID" AND
+                          a1."Comp_index_ID" = r."Comp_index_ID" AND a1."Atom_ID" = p.atom1
+             LEFT JOIN ring_atoms AS a2
+                       ON a2."Entry_ID" = r."Entry_ID" AND
+                          a2."Assigned_chem_shift_list_ID" = r."Assigned_chem_shift_list_ID" AND
+                          a2."Entity_assembly_ID" IS NOT DISTINCT FROM r."Entity_assembly_ID" AND
+                          a2."Comp_index_ID" = r."Comp_index_ID" AND a2."Atom_ID" = p.atom2
+             LEFT JOIN list_conditions AS c
+                       ON c."Entry_ID" = r."Entry_ID" AND c."ID" = r."Assigned_chem_shift_list_ID"
+)
+SELECT pairs.*,
+       bool_or(n_reported > 0 OR conflicting_values)
+           OVER (PARTITION BY entry_id, assigned_chem_shift_list_id, nucleus)
+           AS list_assigns_nucleus
+FROM pairs;
+CREATE INDEX ON web.aromatic_ring_pairs (comp_id, position, nucleus);
+CREATE INDEX ON web.aromatic_ring_pairs (temperature_k);
+CREATE INDEX ON web.aromatic_ring_pairs (entry_id);
+'''
+
+
 # The tables as dbloader creates them (webschema.sql, loader/uniprot.py)
 MAPPING_TABLES = '''
 CREATE TABLE web.pdb_link (bmrb_id text NOT NULL, pdb_id text NOT NULL);
@@ -215,8 +300,10 @@ def main():
             cur.execute('CREATE EXTENSION IF NOT EXISTS pg_trgm SCHEMA public')
             cur.execute('DROP MATERIALIZED VIEW IF EXISTS web.chem_shifts')
             cur.execute(CHEM_SHIFTS)
+            cur.execute('DROP MATERIALIZED VIEW IF EXISTS web.aromatic_ring_pairs')
+            cur.execute(AROMATIC_RING_PAIRS)
         conn.commit()
-        print('Built web.chem_shifts in %.0fs' % (time.time() - started), flush=True)
+        print('Built web.chem_shifts and web.aromatic_ring_pairs in %.0fs' % (time.time() - started), flush=True)
         if args.mappings_from_api:
             load_mappings(conn)
 
