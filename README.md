@@ -73,14 +73,17 @@ reboxitory ingest --limit 50
 ```
 
 The statistics endpoints count chains in one set at a time (`scope.set_name`, default `pisces`).
-NMR entries are fine to include; only model 1 is used.
+NMR entries are fine to include: model 1 is used, and every model for `ring_protons`.
 
 ### BMRB entries
 
 `--bmrb` (or `REBOXITORY_BMRB_LINKS`, which the compose file passes through) takes the BMRB API's
 `/mappings/bmrb/pdb/sequences`, or a file saved from it: every link between a BMRB entry and a
 PDB entry, and the sequence of every protein entity of the linked BMRB entries. That endpoint
-answers only local addresses (the API's `local-ips` setting) for now. Links are `exact`
+isn't public yet: it answers local addresses (the API's `local-ips` setting), and requests that
+carry Reboxitory's key. Set `REBOXITORY_BMRB_API_KEY` to the key in the API's configuration
+(`"internal-api-keys": {"reboxitory": "..."}`), and it is sent (header `X-BMRB-API-Key`) with
+that one request, over https only (or plain http to this machine). Links are `exact`
 (deposited together) or `author` (named by the depositors); BMRB's BLAST links are not used, as
 that search hasn't been rerun in years. Every linked PDB entry is processed. With `REBOXITORY_BMRB_LINKS` set, a
 plain `reboxitory ingest` processes both the PISCES list and the BMRB-linked entries.

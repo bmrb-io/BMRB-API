@@ -19,6 +19,7 @@ Comp_index_ID that chemical shifts are given for).
 import functools
 import json
 import logging
+import urllib.parse
 from dataclasses import dataclass, field
 from typing import Optional
 
@@ -63,6 +64,23 @@ class BmrbLinks:
 
 def _text(value) -> Optional[str]:
     return None if value is None or str(value).strip() == '' else str(value).strip()
+
+
+API_KEY_HEADER = 'X-BMRB-API-Key'
+LOOPBACK = ('localhost', '127.0.0.1', '::1')
+
+
+def bmrb_request_headers(source: str, api_key: str) -> dict:
+    """ The headers to request the links with: the BMRB API key, if there is one and the source is
+    a URL. Over plain http the key could be read on the way, so it is sent that way only to this
+    machine. """
+
+    if not api_key or not source.startswith(('http://', 'https://')):
+        return {}
+    if not source.startswith('https://') and urllib.parse.urlsplit(source).hostname not in LOOPBACK:
+        raise ValueError('REBOXITORY_BMRB_API_KEY is sent only over https (or to this machine); %s is http.'
+                         % source)
+    return {API_KEY_HEADER: api_key}
 
 
 def parse_bmrb_links(text: str, source: str) -> BmrbLinks:

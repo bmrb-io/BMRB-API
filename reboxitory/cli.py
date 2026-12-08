@@ -5,7 +5,7 @@ import json
 import logging
 import sys
 
-from reboxitory.bmrb import SET_NAME as BMRB_SET, parse_bmrb_links
+from reboxitory.bmrb import SET_NAME as BMRB_SET, bmrb_request_headers, parse_bmrb_links
 from reboxitory.config import Settings
 from reboxitory.sets import DEFAULT_PISCES_PATTERN, parse_id_list, parse_pisces, read_source, resolve_pisces
 
@@ -43,7 +43,7 @@ def _ingest(args, settings: Settings) -> int:
         set_texts['%s-%s' % (set_name, name)] = text
 
     if bmrb_source:
-        text, name = read_source(bmrb_source)
+        text, name = read_source(bmrb_source, bmrb_request_headers(bmrb_source, settings.bmrb_api_key))
         bmrb = parse_bmrb_links(text, source=name)
         set_texts['bmrb-links.json'] = text
         logging.info('BMRB links: %d links to %d PDB entries', len(bmrb.links), len(bmrb.pdb_ids()))

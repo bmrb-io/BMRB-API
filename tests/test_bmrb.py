@@ -16,9 +16,10 @@ from fastapi.testclient import TestClient
 
 from reboxitory.api import app as app_module
 from reboxitory.api.db import Database
-from reboxitory.bmrb import align, parse_bmrb_links
+from reboxitory.bmrb import align, bmrb_request_headers, parse_bmrb_links
 from reboxitory.config import Settings
 from reboxitory.ingest import build_release, process_entries
+from reboxitory.sets import read_source
 
 DATA = Path(__file__).parent / 'data'
 TAG = ['MET', 'GLY', 'SER', 'SER'] + ['HIS'] * 6
@@ -173,3 +174,33 @@ def test_bmrb_endpoint(client):
     assert [(m['entry_id'], m['match_types']) for m in entry['bmrb_entity_map']] == [('5387', ['exact']),
                                                                                     ('90001', ['author'])]
     assert entry['chains'][0]['sets'] == ['bmrb']
+
+
+def test_api_key_goes_with_the_links_request_only(monkeypatch):
+    url = 'https://api.example.org/v2/mappings/bmrb/pdb/sequences'
+    assert bmrb_request_headers(url, 'secret') == {'X-BMRB-API-Key': 'secret'}
+    assert bmrb_request_headers(url, '') == {}
+    assert bmrb_request_headers('/data/bmrb-links.json', 'secret') == {}
+    assert bmrb_request_headers('http://localhost:9001/v2/mappings/bmrb/pdb/sequences', 'secret')
+    with pytest.raises(ValueError):
+        bmrb_request_headers('http://api.example.org/v2/mappings/bmrb/pdb/sequences', 'secret')
+
+    sent = {}
+
+    class Response:
+        def __enter__(self):
+            return self
+
+        def __exit__(self, *exc):
+            return False
+
+        def read(self):
+            return b'{}'
+
+    def urlopen(request, timeout):
+        sent.update(request.header_items())
+        return Response()
+
+    monkeypatch.setattr('urllib.request.urlopen', urlopen)
+    assert read_source(url, bmrb_request_headers(url, 'secret')) == ('{}', url)
+    assert sent['X-bmrb-api-key'] == 'secret' and sent['User-agent'] == 'reboxitory'

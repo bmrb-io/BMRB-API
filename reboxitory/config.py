@@ -19,6 +19,9 @@ class Settings:
                              if os.environ.get('REBOXITORY_PISCES_DIR') else None)
     # BMRB-PDB links with BMRB entity sequences (a URL or file) to process along with any other sets
     bmrb_links: str = field(default_factory=lambda: os.environ.get('REBOXITORY_BMRB_LINKS', ''))
+    # The BMRB API's key for Reboxitory (its configuration's "internal-api-keys"), sent with the
+    #  request for those links: the endpoint isn't public, and answers only local addresses otherwise
+    bmrb_api_key: str = field(default_factory=lambda: os.environ.get('REBOXITORY_BMRB_API_KEY', ''))
     mkdssp: str = field(default_factory=lambda: os.environ.get('REBOXITORY_MKDSSP', 'mkdssp'))
     # Reduce, which adds the hydrogens, and its het dictionary (empty: the one it was built with)
     reduce: str = field(default_factory=lambda: os.environ.get('REBOXITORY_REDUCE', 'reduce'))
