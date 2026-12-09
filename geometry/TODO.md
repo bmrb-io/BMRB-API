@@ -198,8 +198,68 @@ a tool per question joining across two databases (decided 2026-12-09).
 
 ## G. Ensembles, cross-entry comparisons
 
-**Status:** stubbed: `stages/ensembles.py`, `stages/structure_pairs.py`.
+**Status:** paused at a checkpoint (2026-12-09, branch `geometry-g-ensembles`): design decided and
+citations verified (below); no code written yet, both stubs still `ENABLED = False`.
 **Serves:** 4 (NMR vs X-ray RMSD), 15 (order parameters, in part).
+
+Resume note (2026-12-09). Done: read the framework, core and fixtures; baseline 48 pass, 2 skip;
+verified the two literature sources below. Nothing half-written. Next steps, in order:
+
+1. `stages/ensembles.py`: a numpy Kabsch helper batched over models (`np.linalg.svd` on
+   (models, 3, 3), reflection fixed by the determinant's sign), shared with structure_pairs.
+2. `ensemble_residues` (entries with `n_models > 1`; every protein chain fitted separately, so
+   motion between chains of a complex is removed; document it). Columns planned: `n_models`,
+   `s_phi`, `s_psi` (dihedral angle order parameters), `in_core`, `rmsf_ca` (fit on the core),
+   `rmsf_ca_all` (fit on every CA present in all models: no choice involved), `rmsf_backbone`
+   (N, CA, C), `rmsf_sidechain` and `n_sidechain_atoms` (side-chain heavy atoms in all models).
+   Fit: superpose every model on model 1, then iterate (3 cycles) onto the mean structure.
+   Core = residues with S(φ) + S(ψ) ≥ 1.8, a `PARAMETERS` entry with its citation; this is
+   independent of any superposition, so it avoids the circular "fit, then drop outliers" rule,
+   which fails when disordered tails are most of the chain. Fewer than 3 core residues: fit on
+   all CA, `in_core` false everywhere (say so in the description). Termini have no φ or ψ, so
+   are never core.
+3. `bond_order` (same entries, core fit): vectors derived from heavy atoms in every model, so
+   the rows are the same with Reduce or built hydrogens (Reduce places these H geometrically
+   anyway): N-H on the C(i-1)-N-CA bisector (`geometry.place_bisector`, as `residue_donors`
+   does when built); CA-HA along -(u(N-CA)+u(C-CA)+u(CB-CA)) (not Gly); CA-CB; methyl symmetry
+   axes (Ala CA-CB, Val CB-CG1/CG2, Leu CG-CD1/CD2, Ile CB-CG2 and CG1-CD1, Thr CB-CG2, Met
+   SD-CE); perhaps aromatic C-H (`structure.ring_hydrogens(residue, built=True)`). Columns:
+   vector, atoms, `n_models`, `s2`. S² = (3/2) Σ_ij ⟨u_i u_j⟩² − 1/2, which is the same as the
+   verified spherical-harmonic form (below) by the addition theorem; a test checks the two agree
+   numerically.
+4. `backbone`: per protein residue, N, CA and C coordinates (nullable), with a `model` column:
+   every model of multi-model entries, model 1 otherwise (all-model NMR rows are ~3·10⁷; model 1
+   of the whole PDB ~10⁸ rows; O left out to save ~1 GB). structure_pairs needs every NMR model
+   to give a mean over models.
+5. `stages/structure_pairs.py` (ReleaseStep): skip with an empty table when `entity_clusters` is
+   missing or empty (record that in `context.info`). Identity level a parameter (95). NMR side:
+   entries whose `entries.method` contains "NMR"; partners: entries without "NMR" (X-ray, EM,
+   neutron, ...). Per NMR entity, partner entries ranked within each method by resolution (null
+   last), then pdb_id: keep the best `MAX_PARTNERS` (10) per method, plus every partner sharing a
+   BMRB entry (`bmrb_links` join on entry_id). Chains: up to 4 per entity on each side (lowest
+   label_asym_id). Align `entities.sequence` with `bmrb.align` (cached); pairs need CA in both.
+   Superpose on aligned CA; columns planned: methods, `resolution_b`, `identity_level`,
+   `cluster_id`, `shared_bmrb_entries` (list), `partner_rank`, `n_partners_total` (before the cap,
+   so "how many NMR structures have an X-ray counterpart" stays countable), `n_aligned`,
+   `n_identical`, `n_models_a`, `n_core`; `rmsd_ca` (model 1), `rmsd_ca_mean` (over models),
+   `rmsd_ca_core`, `rmsd_ca_core_mean`, and the same four for backbone N, CA, C (`rmsd_bb*`).
+   Core = the NMR chain's `ensemble_residues.in_core` (null RMSDs for single-model NMR entries).
+6. Tests (`tests/test_ensembles.py`, `tests/test_structure_pairs.py`): 1L2Y (38 models), 4HHB
+   (single model: no ensemble rows, backbone rows), an NMR ubiquitin (1D3Z, trimmed to a few
+   models, gzipped, under `tests/data/g-ensembles/`) against 1UBQ, with a hand-made
+   `entity_clusters`; a Reduce test that skips without Reduce. Measure per-entry cost. Then
+   `ENABLED = True`, full suite, update this section and the question table rows 4 and 15.
+
+Sources verified this session:
+- S² of an ensemble of unit vectors: Lange OF et al. (2008) Science 320:1471, Supporting Online
+  Material: "S² = 4π/5 Σ_{M=-2..2} ⟨Y2M(θ,ϕ)⟩⟨Y*2M(θ,ϕ)⟩", NH vectors "after superimposing the
+  backbone atoms of residues 1-70" (ubiquitin; a core fit, as planned here).
+- Dihedral angle order parameter and the core threshold: Tejero R, Snyder D, Mao B, Aramini JM,
+  Montelione GT (2013) PDBStat. J Biomol NMR 56:337-351 (PMC3932191), Eqn 1:
+  S = (1/N) sqrt((Σ sin ϕ)² + (Σ cos ϕ)²), after Hyberts et al. (1992) Protein Sci 1:736-751;
+  "PDBStat uses the default convention that if the sum of backbone DAOPs S(ϕ) + S(ψ) ≥ 1.8, then
+  the entire residue is taken to be 'well defined'". Its Table 4 reports "Backbone (N, Cα, C)
+  RMSD", the backbone definition planned here.
 
 - [ ] `ensemble_residues`: per-residue spread across the models of an ensemble, after
       superposition.
