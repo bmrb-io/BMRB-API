@@ -103,7 +103,10 @@ def tables():
             'notes': ['Rows describe model 1 of each entry (ring_protons: every model), first alternate conformation, '
                       'ligands and water left out. Hydrogens come from Reduce (entries.hydrogens).',
                       'Join residues, rings, donors and contacts to chain_sets on (pdb_id, auth_asym_id) to restrict '
-                      'to a non-redundant set such as "pisces".',
+                      'to a non-redundant set: "pisces" (X-ray only), "cluster95" or "cluster30" (one chain per '
+                      'sequence cluster, X-ray, EM or NMR); "bmrb" is the chains linked to BMRB entries.',
+                      'To count proteins rather than entries, count distinct entity_clusters.cluster_id at one '
+                      'identity level.',
                       'contacts.donor_id and contacts.ring_id match donors.donor_id and rings.ring_id within an entry.',
                       'BMRB residues (entry_id, entity_id, comp_index_id) map to PDB residues through '
                       'bmrb_residue_map: join chains on pdb_id and chains.entity_id = pdb_entity_id, then residues, '

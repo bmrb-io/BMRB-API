@@ -173,7 +173,7 @@ def test_bmrb_endpoint(client):
     entry = client.get('/v1/entries/1UBQ', params={'include': ['rings']}).json()
     assert [(m['entry_id'], m['match_types']) for m in entry['bmrb_entity_map']] == [('5387', ['exact']),
                                                                                     ('90001', ['author'])]
-    assert entry['chains'][0]['sets'] == ['bmrb']
+    assert entry['chains'][0]['sets'] == ['bmrb', 'cluster30', 'cluster95']
 
 
 def test_api_key_goes_with_the_links_request_only(monkeypatch):

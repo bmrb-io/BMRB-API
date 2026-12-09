@@ -20,7 +20,8 @@ def _ingest(args, settings: Settings) -> int:
 
     set_chains, set_texts, bmrb = [], {}, None
     pisces = args.pisces
-    if not pisces and not args.ids and not args.bmrb and not args.all:
+    # The statistics count chains of the PISCES set by default, so --all keeps it
+    if not pisces and not args.ids and not args.bmrb:
         pisces = 'latest'
     if pisces:
         path = resolve_pisces(pisces, settings.pisces_dir, args.pisces_pattern)
@@ -117,7 +118,9 @@ def main(argv=None) -> int:
                              'onto PDB residues, and the "bmrb" set is made. Default: REBOXITORY_BMRB_LINKS, if set. '
                              'Given here, it replaces the default PISCES list unless --pisces is given too.')
     ingest.add_argument('--all', action='store_true',
-                        help='Process every entry in the archive, besides those of the sets (TODO.md: A).')
+                        help='Process every entry in the archive (its divided mmCIF directory), as well as the '
+                             'sets\' (which are still made: PISCES by default, the BMRB links if given). Entries '
+                             'without protein are recorded as skipped.')
     ingest.add_argument('--limit', type=int, help='Only the first N entries (for trying things out).')
     ingest.add_argument('--workers', type=int, help='Parallel processes (default: REBOXITORY_WORKERS or all CPUs).')
     ingest.add_argument('--force', action='store_true', help='Process every entry again, ignoring the work cache.')
