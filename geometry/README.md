@@ -1,4 +1,9 @@
-# Reboxitory
+# Structure geometry (Reboxitory)
+
+Part of the BMRB API: the structure tools of its MCP server and the `/beta` structure endpoints
+are answered from here. It runs as its own containers (`geometry`, `geometry-ingest`) in the BMRB
+API's compose file, `../server/docker-compose.yml`, and is kept apart from the API's code: the
+Python package is still `reboxitory`. Work in progress and planned work: [TODO.md](TODO.md).
 
 Geometric surveys of the PDB. Each structure is processed once into tables, and questions become
 queries over those tables:
@@ -26,12 +31,12 @@ bond" is `POST /v1/stats/nh-pi`, and "how many aromatic residues are on protein 
 
 ## Running it
 
+From `../server` (the BMRB API's compose file):
+
 ```sh
-cp .env.example .env            # set PDB_ARCHIVE to your wwPDB mirror (the directory holding pub/)
-mkdir -p data data/pisces       # or wherever REBOXITORY_DATA_DIR and PISCES_DIR point
-docker compose build
-docker compose run --rm ingest  # process the newest PISCES list and build a release
-docker compose up -d api        # http://localhost:8100/docs
+cp .env.example .env                     # set PDB_ARCHIVE, GEOMETRY_DATA_DIR, GEOMETRY_PISCES_DIR
+docker compose up --build -d             # the API, and the geometry service on 127.0.0.1:8100/docs
+docker compose run --rm geometry-ingest  # process entries and build a release
 ```
 
 The ingest reads `pub/pdb/data/structures/divided/mmCIF/` and
@@ -58,7 +63,7 @@ old one. The last three releases are kept. The work cache is kept per pipeline v
 (`data/work/v<N>/`): a new version processes every entry again, and once it has built a release the
 caches of earlier versions are removed.
 
-Other ingest options (`docker compose run --rm ingest reboxitory ingest --help`):
+Other ingest options (`docker compose run --rm geometry-ingest reboxitory ingest --help`):
 
 ```sh
 # a specific PISCES list: a file (PISCES_DIR is /pisces in the container), or a URL, which is
@@ -79,13 +84,11 @@ NMR entries are fine to include: model 1 is used, and every model for `ring_prot
 
 ### BMRB entries
 
-`--bmrb` (or `REBOXITORY_BMRB_LINKS`, which the compose file passes through) takes the BMRB API's
-`/mappings/bmrb/pdb/sequences`, or a file saved from it: every link between a BMRB entry and a
-PDB entry, and the sequence of every protein entity of the linked BMRB entries. That endpoint
-isn't public yet: it answers local addresses (the API's `local-ips` setting), and requests that
-carry Reboxitory's key. Set `REBOXITORY_BMRB_API_KEY` to the key in the API's configuration
-(`"internal-api-keys": {"reboxitory": "..."}`), and it is sent (header `X-BMRB-API-Key`) with
-that one request, over https only (or plain http to this machine). Links are `exact`
+`--bmrb` (or `REBOXITORY_BMRB_LINKS`; the compose file sets `postgres` by default) gives every
+link between a BMRB entry and a PDB entry, and the sequence of every protein entity of the linked
+BMRB entries. `postgres` reads them from BMRB's database with the API's configuration file
+(`BMRB_API_CONFIG`); a URL of the API's `/mappings/bmrb/pdb/sequences`, or a file saved from it,
+also works until that endpoint is removed (TODO.md, F). Links are `exact`
 (deposited together) or `author` (named by the depositors); BMRB's BLAST links are not used, as
 that search hasn't been rerun in years. Every linked PDB entry is processed. With `REBOXITORY_BMRB_LINKS` set, a
 plain `reboxitory ingest` processes both the PISCES list and the BMRB-linked entries.
@@ -190,7 +193,7 @@ The DSSP test runs when `mkdssp` works locally: set `REBOXITORY_MKDSSP`, `REBOXI
 `components.cif.gz`) and `LIBCIFPP_SHARE` (the directory with `mmcif_pdbx.dic`). In the image:
 
 ```sh
-docker compose run --rm --no-deps api python -m pytest
+docker compose run --rm --no-deps geometry python -m pytest   # from ../server
 ```
 
 The Reduce tests run where `reduce` works (`REBOXITORY_REDUCE`); elsewhere hydrogens are placed

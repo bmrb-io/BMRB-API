@@ -62,6 +62,11 @@ class Archive:
         path = self.mmcif_dir / lower[1:3] / ('%s.cif.gz' % lower)
         return path if path.exists() else None
 
+    def all_entry_ids(self) -> list[str]:
+        """ Every entry in the archive (TODO.md: A). For "process the whole PDB": list the divided
+        directory (about 230,000 files; fine on local storage). """
+        raise NotImplementedError
+
     def relative(self, path: Path) -> str:
         try:
             return path.relative_to(self.root).as_posix()

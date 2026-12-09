@@ -1,9 +1,11 @@
 """ Processing one PDB entry into rows of the tables in schema.py.
 
 What is used: the first alternate conformation of each residue, and the polymer chains (ligands
-and water are left out). Hydrogens in the file are dropped; Reduce adds hydrogens to every model
-(hydrogens.py), or without it N-H and aromatic C-H hydrogens are placed on the heavy atoms.
-Everything is reported for model 1, except ring_protons, which has every model (NMR ensembles).
+and water are left out of the core tables, but kept in EntryData.hetero for the stages). Hydrogens
+in the file are dropped (which ones there were is kept in EntryData.deposited_hydrogens); Reduce
+adds hydrogens to every model (hydrogens.py), or without it N-H and aromatic C-H hydrogens are
+placed on the heavy atoms. The core tables are for model 1, except ring_protons, which has every
+model (NMR ensembles). After the core, the enabled stages (reboxitory/stages/) add their tables.
 The full sequence of each protein entity, modeled or not, is kept for mapping BMRB residues.
 The context of each protein chain is the first biological assembly in the file that contains it,
 built from the assembly's operators; the chain's own copy (the identity operator, if the assembly
@@ -27,6 +29,7 @@ from reboxitory.config import CONTACT_CUTOFF, RING_CURRENT_CUTOFF, SASA_CONTEXT,
 from reboxitory.dssp import DsspError, run_dssp
 from reboxitory.geometry import contact_measures, dihedral, place_bisector, place_dihedral, ring_plane
 from reboxitory.hydrogens import Flip, add_reduce_hydrogens, haigh_mallion_g
+from reboxitory.stages import entry_stages
 
 logger = logging.getLogger(__name__)
 
@@ -127,6 +130,57 @@ class Chain:
     coords: np.ndarray = None
     radii: np.ndarray = None
     atom_residue: np.ndarray = None  # index into residues for each atom
+    atom_names: list = None  # the name of each of those atoms
+
+
+@dataclass
+class EntryFile:
+    """ An entry as read: the polymer structure (all models, first alternate conformation, no
+    hydrogens), its metadata, and what was taken out of it. """
+    structure: gemmi.Structure
+    meta: dict
+    block: gemmi.cif.Block  # the whole mmCIF block, for categories the structure doesn't keep (struct_conn, ...)
+    # Everything that is not polymer, all models, first alternate conformation, without hydrogens:
+    #  ligands, metal ions and waters, with their entities (EntityType NonPolymer, Branched, Water)
+    hetero: gemmi.Structure
+    # The hydrogens the file had on polymer residues: (model number, label_asym_id, label_seq_id) ->
+    #  sorted atom names. Empty when the file has none (most X-ray entries).
+    deposited_hydrogens: dict
+
+
+@dataclass
+class EntryData:
+    """ Everything process_entry read and computed for an entry, for the stages (reboxitory/stages/).
+    Coordinates are in the asymmetric unit frame; Copy.apply moves them into an assembly. """
+    pdb_id: str
+    file: EntryFile
+    structure: gemmi.Structure  # polymer, all models, with hydrogens (Reduce's, or none if built)
+    built: bool  # True: no Reduce; N-H and aromatic C-H hydrogens are placed by residue_donors/ring_hydrogens
+    flips: dict  # (auth_asym_id, auth_seq_id, ins_code) -> hydrogens.Flip, Reduce's Asn/Gln/His decisions
+    chains: list  # [Chain] of model 1: every polymer chain (protein or not)
+    polymer: dict  # label_asym_id -> Chain
+    protein_chains: list  # [Chain], the protein ones
+    contexts: list  # [Context]: assemblies, each protein chain at home in exactly one
+    context_of: dict  # protein label_asym_id -> its Context
+    dssp: dict  # (label_asym_id, label_seq_id) -> DSSP code; empty if DSSP didn't run
+    dssp_ok: bool
+    # Per heavy atom of each protein chain (aligned with Chain.coords/atom_names/atom_residue), Å²:
+    #  the chain alone, and in its assembly context
+    atom_sasa_chain: dict
+    atom_sasa_assembly: dict
+    _models: dict = field(default_factory=dict)
+
+    def model_chains(self, model: int) -> list:
+        """ The chains of model `model` (1 is the first), as collect_chains gives them; cached. """
+        if model == 1:
+            return self.chains
+        if model not in self._models:
+            self._models[model] = collect_chains(self.structure, model - 1)
+        return self._models[model]
+
+    @property
+    def n_models(self) -> int:
+        return len(self.structure)
 
 
 def _first(block: gemmi.cif.Block, tag: str) -> Optional[str]:
@@ -137,6 +191,40 @@ def _first(block: gemmi.cif.Block, tag: str) -> Optional[str]:
 
 def read_entry(path: Path) -> tuple[gemmi.Structure, dict]:
     """ The structure, reduced to what is used, and the entry metadata. """
+
+    entry = read_entry_file(path)
+    return entry.structure, entry.meta
+
+
+def _deposited_hydrogens(structure: gemmi.Structure) -> dict:
+    found = {}
+    for number, model in enumerate(structure, start=1):
+        for chain in model:
+            for residue in chain:
+                if residue.entity_type != gemmi.EntityType.Polymer:
+                    continue
+                names = sorted({atom.name for atom in residue if atom.is_hydrogen()})
+                if names:
+                    found[(number, residue.subchain, residue.label_seq)] = tuple(names)
+    return found
+
+
+def _hetero(structure: gemmi.Structure) -> gemmi.Structure:
+    """ A copy with only the non-polymer residues (ligands, ions, water), without hydrogens. """
+
+    copy = structure.clone()
+    copy.remove_hydrogens()
+    for model in copy:
+        for chain in model:
+            for index in reversed(range(len(chain))):
+                if chain[index].entity_type == gemmi.EntityType.Polymer:
+                    del chain[index]
+    copy.remove_empty_chains()
+    return copy
+
+
+def read_entry_file(path: Path) -> EntryFile:
+    """ The entry, split into the polymer structure that is used and what was taken out of it. """
 
     block = gemmi.cif.read(str(path)).sole_block()
     structure = gemmi.make_structure_from_block(block)
@@ -152,10 +240,12 @@ def read_entry(path: Path) -> tuple[gemmi.Structure, dict]:
                                 for row in block.find('_entity.', ['id', '?pdbx_description'])},
     }
     structure.remove_alternative_conformations()
+    deposited = _deposited_hydrogens(structure)
+    hetero = _hetero(structure)
     structure.remove_hydrogens()
     structure.remove_ligands_and_waters()
     structure.remove_empty_chains()
-    return structure, meta
+    return EntryFile(structure=structure, meta=meta, block=block, hetero=hetero, deposited_hydrogens=deposited)
 
 
 def _one_letter(name: str) -> str:
@@ -176,7 +266,7 @@ def collect_chains(structure: gemmi.Structure, model: int = 0) -> list[Chain]:
             if entity is None or entity.entity_type != gemmi.EntityType.Polymer:
                 continue
             is_protein = entity.polymer_type in PROTEIN
-            residues, coords, radii, owners = [], [], [], []
+            residues, coords, radii, owners, names = [], [], [], [], []
             for res in span:
                 atoms = {}
                 b_values = []
@@ -191,6 +281,7 @@ def collect_chains(structure: gemmi.Structure, model: int = 0) -> list[Chain]:
                     coords.append(atom.pos.tolist())
                     radii.append(radius)
                     owners.append(len(residues))
+                    names.append(atom.name)
                 residues.append(Residue(subchain=res.subchain, label_seq=res.label_seq, auth_chain=gemmi_chain.name,
                                         auth_seq=res.seqid.num, ins_code=res.seqid.icode.strip(), name=res.name,
                                         atoms=atoms, mean_b=float(np.mean(b_values)) if b_values else None))
@@ -203,7 +294,7 @@ def collect_chains(structure: gemmi.Structure, model: int = 0) -> list[Chain]:
             chains.append(Chain(subchain=span.subchain_id(), auth_chain=gemmi_chain.name, entity_id=entity.name,
                                 is_protein=is_protein, residues=residues,
                                 coords=np.array(coords, dtype=float).reshape(-1, 3), radii=np.array(radii, dtype=float),
-                                atom_residue=np.array(owners, dtype=int)))
+                                atom_residue=np.array(owners, dtype=int), atom_names=names))
     return chains
 
 
@@ -269,6 +360,13 @@ def assembly_sasa(context: Context, polymer: dict) -> dict[str, np.ndarray]:
     """ Per-residue SASA of each home chain in its assembly context. Only atoms close enough to touch
     a home chain's surface are included. """
 
+    return {subchain: residue_sums(polymer[subchain], areas)
+            for subchain, areas in assembly_atom_sasa(context, polymer).items()}
+
+
+def assembly_atom_sasa(context: Context, polymer: dict) -> dict[str, np.ndarray]:
+    """ Per-atom SASA (heavy atoms, as in Chain.coords) of each home chain in its assembly context. """
+
     home_chains = list(context.home)
     home_coords = [context.home[s].apply(polymer[s].coords) for s in home_chains]
     home_all = np.concatenate(home_coords)
@@ -292,7 +390,7 @@ def assembly_sasa(context: Context, polymer: dict) -> dict[str, np.ndarray]:
     areas = atom_areas(coords, radii)
     result, start = {}, 0
     for subchain, chain_coords in zip(home_chains, home_coords):
-        result[subchain] = residue_sums(polymer[subchain], areas[start:start + len(chain_coords)])
+        result[subchain] = areas[start:start + len(chain_coords)]
         start += len(chain_coords)
     return result
 
@@ -434,7 +532,8 @@ def process_entry(pdb_id: str, path: Path, mkdssp: Optional[str], dssp_data_dir:
     With reduce, Reduce adds the hydrogens (an entry it fails on is an error); without, they are
     placed on the heavy atoms. """
 
-    structure, meta = read_entry(path)
+    entry_file = read_entry_file(path)
+    structure, meta = entry_file.structure, dict(entry_file.meta)
     if not has_protein(structure):
         raise NoProteinChains()
     flips, built = {}, reduce is None
@@ -458,10 +557,12 @@ def process_entry(pdb_id: str, path: Path, mkdssp: Optional[str], dssp_data_dir:
     contexts = build_contexts(structure, chains)
     context_of = {subchain: context for context in contexts for subchain in context.home}
 
-    sasa_chain = {c.subchain: residue_sums(c, atom_areas(c.coords, c.radii)) for c in protein_chains}
-    sasa_assembly = {}
+    atom_sasa_chain = {c.subchain: atom_areas(c.coords, c.radii) for c in protein_chains}
+    atom_sasa_assembly = {}
     for context in contexts:
-        sasa_assembly.update(assembly_sasa(context, polymer))
+        atom_sasa_assembly.update(assembly_atom_sasa(context, polymer))
+    sasa_chain = {s: residue_sums(polymer[s], areas) for s, areas in atom_sasa_chain.items()}
+    sasa_assembly = {s: residue_sums(polymer[s], areas) for s, areas in atom_sasa_assembly.items()}
 
     descriptions = meta.pop('entity_descriptions')
     rows = {'entities': entity_rows(pdb_id, structure, protein_chains, descriptions),
@@ -512,10 +613,23 @@ def process_entry(pdb_id: str, path: Path, mkdssp: Optional[str], dssp_data_dir:
     for context in contexts:
         rows['contacts'].extend(_contacts(pdb_id, context, chain_rings, chain_donors))
 
-    rows['ring_protons'] = []
+    rows['ring_protons'], _ring_models = [], []
     for model in range(len(structure)):
         model_chains = chains if model == 0 else collect_chains(structure, model)
+        _ring_models.append(None if model == 0 else model_chains)
         rows['ring_protons'].extend(_ring_protons(pdb_id, model + 1, structure, model_chains, built))
+
+    data = EntryData(pdb_id=pdb_id, file=entry_file, structure=structure, built=built, flips=flips, chains=chains,
+                     polymer=polymer, protein_chains=protein_chains, contexts=contexts, context_of=context_of,
+                     dssp=dssp, dssp_ok=dssp_ok, atom_sasa_chain=atom_sasa_chain,
+                     atom_sasa_assembly=atom_sasa_assembly)
+    data._models.update({model + 1: c for model, c in enumerate(_ring_models) if c is not None})
+    for stage in entry_stages():
+        stage_rows = stage.run(data)
+        missing = set(stage.tables) - set(stage_rows)
+        if missing:
+            raise ValueError('Stage %s returned no rows for %s' % (stage.name, ', '.join(sorted(missing))))
+        rows.update({table: stage_rows[table] for table in stage.tables})
 
     entry = dict(pdb_id=pdb_id, status='ok', error=meta.pop('dssp_error', None), dssp_ok=dssp_ok,
                  n_protein_chains=len(protein_chains), hydrogens='built' if built else 'reduce',

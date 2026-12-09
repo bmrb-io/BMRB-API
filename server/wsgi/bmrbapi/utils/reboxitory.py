@@ -11,6 +11,7 @@ service can't be reached or fails, ReboxitoryUnavailable (a ServerException, sta
 """
 
 import logging
+import os
 from typing import Optional
 
 import requests
@@ -30,7 +31,13 @@ class ReboxitoryUnavailable(ServerException):
 
 
 def settings() -> dict:
-    return configuration.get('reboxitory') or {}
+    """ The configuration's "reboxitory" block; the GEOMETRY_URL environment variable (which docker
+    compose sets to the geometry service on its own network) overrides its url. """
+
+    block = dict(configuration.get('reboxitory') or {})
+    if os.environ.get('GEOMETRY_URL'):
+        block['url'] = os.environ['GEOMETRY_URL']
+    return block
 
 
 def configured() -> bool:

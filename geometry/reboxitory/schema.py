@@ -2,31 +2,24 @@
 
 The ingest writes these columns, the release database is built from them, and the API serves
 these descriptions at /v1/tables, so a column documented here is a column that exists.
+
+The core tables are here; each stage in reboxitory/stages/ defines its own, which are added to
+TABLES when the stage is enabled. A table definition has:
+  description  what one row is
+  columns      [(name, pyarrow type, description), ...]
+  order        the ORDER BY of the release table (optional)
+  per_entry    for tables the ingest writes per entry: whether GET /v1/entries/{pdb_id} includes the
+               table when the caller doesn't choose (optional; default False)
 """
 
 import pyarrow as pa
 
-S, I, F, B = pa.string(), pa.int32(), pa.float32(), pa.bool_()
-TS = pa.timestamp('s', tz='UTC')
-LS = pa.list_(pa.string())
-
-RESIDUE_KEY = [
-    ('pdb_id', S, 'PDB ID, upper case, such as "1UBQ".'),
-    ('label_asym_id', S, 'mmCIF label_asym_id of the polymer chain (unique per chain in the entry).'),
-    ('label_seq_id', I, 'mmCIF label_seq_id: position in the entity sequence, from 1.'),
-    ('auth_asym_id', S, 'Author chain ID, as used by PISCES and most viewers.'),
-    ('auth_seq_id', I, 'Author residue number.'),
-    ('ins_code', S, 'Insertion code, or empty.'),
-    ('comp_id', S, 'Residue (chemical component) code, such as "PHE".'),
-]
-
-
-def _prefixed(prefix: str, columns: list, what: str) -> list:
-    return [(prefix + name, kind, '%s: %s' % (what, text)) for name, kind, text in columns]
+from reboxitory.columns import B, F, I, LS, RESIDUE_KEY, S, TS, prefixed as _prefixed
 
 
 TABLES = {
     'entries': {
+        'order': 'pdb_id',
         'description': 'One row per PDB entry that was processed, whether or not it succeeded.',
         'columns': [
             ('pdb_id', S, 'PDB ID.'),
@@ -50,6 +43,7 @@ TABLES = {
         ],
     },
     'chains': {
+        'order': 'pdb_id, label_asym_id',
         'description': 'One row per protein polymer chain of every processed entry (model 1).',
         'columns': [
             ('pdb_id', S, 'PDB ID.'),
@@ -64,6 +58,7 @@ TABLES = {
         ],
     },
     'entities': {
+        'order': 'pdb_id, entity_id',
         'description': 'One row per protein entity (distinct polymer molecule) of every processed entry that has a '
                        'modeled chain, with its full sequence as deposited, modeled or not. label_seq_id is the '
                        'position in this sequence, the same in every chain of the entity.',
@@ -80,6 +75,7 @@ TABLES = {
         ],
     },
     'chain_sets': {
+        'order': 'set_name, pdb_id, auth_asym_id',
         'description': 'Which chains belong to which named set (such as the PISCES list). Statistics are taken '
                        'over a set, so join to it to restrict to non-redundant chains.',
         'columns': [
@@ -95,6 +91,8 @@ TABLES = {
         ],
     },
     'residues': {
+        'per_entry': True,
+        'order': 'pdb_id, label_asym_id, label_seq_id',
         'description': 'One row per amino acid residue of every protein chain (model 1, first alternate '
                        'conformation): secondary structure, backbone dihedrals, solvent exposure, and Reduce\'s '
                        'Asn/Gln/His flip decision.',
@@ -121,6 +119,8 @@ TABLES = {
         ],
     },
     'rings': {
+        'per_entry': True,
+        'order': 'pdb_id, label_asym_id, label_seq_id, ring_name',
         'description': 'One row per aromatic ring (PHE, TYR, HIS, and TRP as TRP5 and TRP6) with all its atoms modeled.',
         'columns': RESIDUE_KEY + [
             ('ring_name', S, 'PHE, TYR, HIS, TRP5 (pyrrole) or TRP6 (benzene ring of the indole).'),
@@ -136,6 +136,8 @@ TABLES = {
         ],
     },
     'donors': {
+        'per_entry': True,
+        'order': 'pdb_id, label_asym_id, label_seq_id, donor_atom, h_atom',
         'description': 'One row per N-H: backbone amides (not Pro, not the first residue of a chain or after a '
                        'break) and side chain N-H of Trp, His, Asn, Gln, Arg and Lys. Hydrogens from Reduce (which '
                        'protonates His on one ring N or both), or placed on the heavy atoms (entries.hydrogens).',
@@ -159,6 +161,8 @@ TABLES = {
         ],
     },
     'contacts': {
+        'per_entry': True,
+        'order': 'pdb_id, donor_label_asym_id, donor_label_seq_id, h_atom, d_hm',
         'description': 'One row per N-H and aromatic ring whose H is within the cutoff (6 Å) of the ring centroid, '
                        'in the biological assembly. The N-H is taken in its own chain\'s reference copy, and rings '
                        'in every copy of every chain of the assembly, so each symmetry-equivalent pair is stored '
@@ -194,6 +198,7 @@ TABLES = {
         ],
     },
     'ring_protons': {
+        'order': 'pdb_id, model, label_asym_id, label_seq_id, atom',
         'description': 'One row per aromatic C-H proton (Phe HD1/HD2/HE1/HE2/HZ, Tyr HD1/HD2/HE1/HE2, Trp HD1/HE3/HZ2/'
                        'HZ3/HH2, His HD2/HE1) of every model, with the Haigh-Mallion ring-current geometric factor G '
                        'from the other aromatic rings, summed by ring type. G (Å^-1) is the sum over ring bonds of the '
@@ -220,6 +225,7 @@ TABLES = {
              for kind in ('PHE', 'TYR', 'TRP5', 'TRP6', 'HIS') for scope in ('chain', 'assembly')],
     },
     'bmrb_links': {
+        'order': 'entry_id, entity_id, pdb_id, match_type',
         'description': 'Links from BMRB entries to PDB entries, as BMRB lists them. They decide which entries are in '
                        'the "bmrb" set; bmrb_entity_map says which molecules they pair up.',
         'columns': [
@@ -232,6 +238,7 @@ TABLES = {
         ],
     },
     'bmrb_entity_map': {
+        'order': 'entry_id, entity_id, pdb_id, pdb_entity_id',
         'description': 'Which PDB protein entity each linked BMRB protein entity corresponds to, by aligning their '
                        'sequences. Every BMRB entity a link covers (all of the entry\'s, for an entry-level link) is '
                        'aligned to every protein entity of the PDB entry, and the pairs that align well are kept. '
@@ -272,6 +279,23 @@ TABLES = {
         ],
     },
 }
+
+
+CORE_TABLES = dict(TABLES)
+
+
+def _with_stages() -> None:
+    """ Adds the tables of the enabled stages (reboxitory/stages/) to TABLES. """
+
+    from reboxitory.stages import stage_tables
+
+    for name, table in stage_tables().items():
+        if name in TABLES:
+            raise ValueError('Table %s is defined twice' % name)
+        TABLES[name] = table
+
+
+_with_stages()
 
 
 def arrow_schema(table: str) -> pa.Schema:

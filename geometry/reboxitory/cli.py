@@ -20,7 +20,7 @@ def _ingest(args, settings: Settings) -> int:
 
     set_chains, set_texts, bmrb = [], {}, None
     pisces = args.pisces
-    if not pisces and not args.ids and not args.bmrb:
+    if not pisces and not args.ids and not args.bmrb and not args.all:
         pisces = 'latest'
     if pisces:
         path = resolve_pisces(pisces, settings.pisces_dir, args.pisces_pattern)
@@ -42,13 +42,26 @@ def _ingest(args, settings: Settings) -> int:
         set_chains += parse_id_list(text, source=name, set_name=set_name)
         set_texts['%s-%s' % (set_name, name)] = text
 
-    if bmrb_source:
+    if bmrb_source == 'postgres':
+        from reboxitory.bmrb_db import read_links
+
+        bmrb = read_links(settings)
+        set_texts['bmrb-links.json'] = json.dumps({'links': bmrb.links}, default=str)
+        logging.info('BMRB links: %d links to %d PDB entries', len(bmrb.links), len(bmrb.pdb_ids()))
+    elif bmrb_source:
         text, name = read_source(bmrb_source, bmrb_request_headers(bmrb_source, settings.bmrb_api_key))
         bmrb = parse_bmrb_links(text, source=name)
         set_texts['bmrb-links.json'] = text
         logging.info('BMRB links: %d links to %d PDB entries', len(bmrb.links), len(bmrb.pdb_ids()))
 
-    pdb_ids = list(dict.fromkeys([chain.pdb_id for chain in set_chains] + (bmrb.pdb_ids() if bmrb else [])))
+    everything = []
+    if args.all:
+        from reboxitory.archive import Archive
+
+        everything = Archive(settings).all_entry_ids()
+        logging.info('The whole archive: %d entries', len(everything))
+    pdb_ids = list(dict.fromkeys([chain.pdb_id for chain in set_chains] + (bmrb.pdb_ids() if bmrb else [])
+                                 + everything))
     if args.limit:
         pdb_ids = pdb_ids[:args.limit]
         keep = set(pdb_ids)
@@ -98,10 +111,13 @@ def main(argv=None) -> int:
                         help='An extra set: a file or URL of PDB IDs, one per line, optionally with an author '
                              'chain ("1ABC" or "1ABC A"). Repeatable.')
     ingest.add_argument('--bmrb', metavar='FILE_OR_URL',
-                        help='BMRB-PDB links with BMRB entity sequences (the BMRB API\'s /mappings/bmrb/pdb/sequences, '
-                             'or a file saved from it): every linked PDB entry is processed, BMRB residues are mapped '
+                        help='BMRB-PDB links with BMRB entity sequences: "postgres" to read them from BMRB\'s '
+                             'database (BMRB_API_CONFIG), or the BMRB API\'s /mappings/bmrb/pdb/sequences, '
+                             'or a file saved from it. Every linked PDB entry is processed, BMRB residues are mapped '
                              'onto PDB residues, and the "bmrb" set is made. Default: REBOXITORY_BMRB_LINKS, if set. '
                              'Given here, it replaces the default PISCES list unless --pisces is given too.')
+    ingest.add_argument('--all', action='store_true',
+                        help='Process every entry in the archive, besides those of the sets (TODO.md: A).')
     ingest.add_argument('--limit', type=int, help='Only the first N entries (for trying things out).')
     ingest.add_argument('--workers', type=int, help='Parallel processes (default: REBOXITORY_WORKERS or all CPUs).')
     ingest.add_argument('--force', action='store_true', help='Process every entry again, ignoring the work cache.')

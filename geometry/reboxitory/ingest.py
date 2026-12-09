@@ -37,14 +37,19 @@ from reboxitory.hydrogens import REDUCE_FLAGS, reduce_version
 from reboxitory.dssp import prepare_data_dir
 from reboxitory.schema import TABLES, arrow_schema
 from reboxitory.sets import SetChain
+from reboxitory.stages import ReleaseContext, entry_stage_tables, release_steps, stage_parameters
 
 logger = logging.getLogger(__name__)
 
-ENTRY_TABLES = ('entities', 'chains', 'residues', 'rings', 'donors', 'contacts', 'ring_protons')
+CORE_ENTRY_TABLES = ('entities', 'chains', 'residues', 'rings', 'donors', 'contacts', 'ring_protons')
+# The tables written per entry: the core's, then the enabled stages'
+ENTRY_TABLES = CORE_ENTRY_TABLES + entry_stage_tables()
 PARAMETERS = {'contact_cutoff': CONTACT_CUTOFF, 'sasa_probe': SASA_PROBE, 'sasa_context': SASA_CONTEXT,
               'ring_current_cutoff': RING_CURRENT_CUTOFF, 'reduce_flags': list(REDUCE_FLAGS),
               # Only for hydrogens placed without Reduce
-              'built_nh_bond_length': NH_BOND_LENGTH, 'built_ch_bond_length': CH_BOND_LENGTH}
+              'built_nh_bond_length': NH_BOND_LENGTH, 'built_ch_bond_length': CH_BOND_LENGTH,
+              # The enabled stages, with their own parameters
+              'stages': stage_parameters()}
 
 
 def utc_now() -> datetime.datetime:
@@ -208,16 +213,11 @@ def _sql_list(paths: list[Path]) -> str:
     return '[%s]' % ', '.join("'%s'" % str(p).replace("'", "''") for p in paths)
 
 
-_ORDER = {
-    'entries': 'pdb_id', 'entities': 'pdb_id, entity_id', 'chains': 'pdb_id, label_asym_id',
-    'chain_sets': 'set_name, pdb_id, auth_asym_id',
-    'residues': 'pdb_id, label_asym_id, label_seq_id', 'rings': 'pdb_id, label_asym_id, label_seq_id, ring_name',
-    'donors': 'pdb_id, label_asym_id, label_seq_id, donor_atom, h_atom',
-    'contacts': 'pdb_id, donor_label_asym_id, donor_label_seq_id, h_atom, d_hm',
-    'ring_protons': 'pdb_id, model, label_asym_id, label_seq_id, atom',
-    'bmrb_links': 'entry_id, entity_id, pdb_id, match_type',
-    'bmrb_entity_map': 'entry_id, entity_id, pdb_id, pdb_entity_id',
-}
+def _order_by(table: str) -> str:
+    """ The table's ORDER BY clause, from its definition, or nothing. """
+
+    order = TABLES[table].get('order')
+    return ' ORDER BY %s' % order if order else ''
 
 
 def _entries_table(results: dict) -> pa.Table:
@@ -244,8 +244,7 @@ def _chain_sets_table(set_chains: list[SetChain]) -> pa.Table:
 
 def _create(con: duckdb.DuckDBPyConnection, table: str, data: pa.Table) -> None:
     con.register('arrow_data', data)
-    con.execute('CREATE TABLE %s AS SELECT * FROM arrow_data%s' % (table, ' ORDER BY %s' % _ORDER[table]
-                                                                    if table in _ORDER else ''))
+    con.execute('CREATE TABLE %s AS SELECT * FROM arrow_data%s' % (table, _order_by(table)))
     con.unregister('arrow_data')
 
 
@@ -297,8 +296,8 @@ def build_release(settings: Settings, results: dict, set_chains: list[SetChain],
             files = [entry_work_dir(settings, pdb_id) / ('%s.parquet' % table) for pdb_id in ok]
             if files:
                 started = time.time()
-                con.execute('CREATE TABLE %s AS SELECT * FROM read_parquet(%s) ORDER BY %s'
-                            % (table, _sql_list(files), _ORDER[table]))
+                con.execute('CREATE TABLE %s AS SELECT * FROM read_parquet(%s)%s'
+                            % (table, _sql_list(files), _order_by(table)))
                 logger.info('Loaded %s: %d rows from %d entries in %.0f s', table,
                             con.execute('SELECT count(*) FROM %s' % table).fetchall()[0][0], len(files),
                             time.time() - started)
@@ -321,9 +320,21 @@ SELECT * FROM (
   SELECT s.set_name, s.pdb_id, c.auth_asym_id, s.source, s.length, s.method, s.resolution, s.r_factor, s.r_free
     FROM sets_arrow AS s JOIN chains AS c ON c.pdb_id = s.pdb_id
    WHERE s.auth_asym_id IS NULL
-) ORDER BY %s""" % _ORDER['chain_sets'])
+)%s""" % _order_by('chain_sets'))
         con.unregister('sets_arrow')
         _bmrb_tables(con, bmrb)
+
+        context = ReleaseContext(con=con, settings=settings, results=results, bmrb=bmrb, building=building)
+        for step in release_steps():
+            started = time.time()
+            step.run(context)
+            missing = [t for t in step.tables
+                       if not con.execute('SELECT count(*) FROM duckdb_tables() WHERE table_name = ?', [t]).fetchall()[0][0]]
+            if missing:
+                raise RuntimeError('Release step %s did not create %s' % (step.name, ', '.join(missing)))
+            logger.info('Release step %s: %s, in %.0f s', step.name,
+                        ', '.join('%s %d' % (t, con.execute('SELECT count(*) FROM %s' % t).fetchall()[0][0])
+                                  for t in step.tables), time.time() - started)
 
         counts = {table: con.execute('SELECT count(*) FROM %s' % table).fetchone()[0] for table in TABLES}
         sets = {}
@@ -345,6 +356,8 @@ SELECT * FROM (
             'archive': str(settings.archive), 'sets': sets, 'counts': counts,
             'bmrb_links': {'source': bmrb.source, 'links': len(bmrb.links), 'entities': len(bmrb.entities)}
             if bmrb else None,
+            'release_steps': {step.name: {'parameters': step.parameters, **context.info.get(step.name, {})}
+                              for step in release_steps()},
             'entries_ok': len(ok),
             'entries_failed': sum(1 for e in results.values() if e['status'] == 'error'),
             'entries_skipped': sum(1 for e in results.values() if e['status'] == 'skipped'),

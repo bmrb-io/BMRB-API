@@ -14,7 +14,8 @@ from reboxitory.api.db import Busy, Database, NoRelease, QueryError, check_selec
 from reboxitory.api.stats import ExposureRequest, NhPiRequest, exposure, nh_pi
 from reboxitory.bmrb import MATCH_TYPES
 from reboxitory.config import Settings
-from reboxitory.schema import describe
+from reboxitory.ingest import ENTRY_TABLES as INGEST_ENTRY_TABLES
+from reboxitory.schema import TABLES, column_names, describe
 
 DESCRIPTION = """\
 Geometric surveys of the PDB. Structures are processed once into tables (residues with secondary
@@ -30,7 +31,15 @@ settings = Settings()
 database = Database(settings)
 app = FastAPI(title='Reboxitory', version=__version__, description=DESCRIPTION)
 
-ENTRY_TABLES = ('residues', 'rings', 'donors', 'contacts', 'ring_protons')
+# The per-entry tables GET /v1/entries/{pdb_id} can include (entities and chains always are), and
+#  those it includes by default (the table definition's "per_entry")
+ENTRY_TABLES = tuple(t for t in INGEST_ENTRY_TABLES if t not in ('entities', 'chains'))
+DEFAULT_ENTRY_TABLES = [t for t in ENTRY_TABLES if TABLES[t].get('per_entry')]
+
+
+def _entry_order(table: str) -> str:
+    order = [c.strip() for c in (TABLES[table].get('order') or 'pdb_id').split(',')]
+    return ', '.join(c for c in order if c != 'pdb_id') or 'pdb_id'
 
 
 @app.exception_handler(StarletteHTTPException)
@@ -139,9 +148,9 @@ def stats_exposure(request: ExposureRequest):
 
 @app.get('/v1/entries/{pdb_id}', summary='Everything computed for one PDB entry')
 def entry(pdb_id: str,
-          include: list[str] = Query(list(ENTRY_TABLES[:4]), description='Tables to include: residues, rings, '
-                                                                         'donors, contacts, ring_protons (every '
-                                                                         'model; not included by default).'),
+          include: list[str] = Query(DEFAULT_ENTRY_TABLES,
+                                     description='Tables to include: %s. Default: %s.'
+                                                 % (', '.join(ENTRY_TABLES), ', '.join(DEFAULT_ENTRY_TABLES))),
           max_h_centroid: float = Query(6.0, gt=0, le=6.0, description='Only contacts with H this close to the ring '
                                                                        'centroid, Å.'),
           chain: Optional[str] = Query(None, description='Only this author chain ID.')):
@@ -168,9 +177,6 @@ def entry(pdb_id: str,
                   'WHERE s.pdb_id = c.pdb_id AND s.auth_asym_id = c.auth_asym_id) AS sets '
                   'FROM chains AS c WHERE pdb_id = ?%s ORDER BY label_asym_id' % chain_filter,
                   [pdb_id] + chain_params)}
-    order = {'residues': 'label_asym_id, label_seq_id', 'rings': 'label_asym_id, label_seq_id, ring_name',
-             'donors': 'label_asym_id, label_seq_id, donor_atom, h_atom',
-             'ring_protons': 'model, label_asym_id, label_seq_id, atom'}
     for table in ENTRY_TABLES:
         if table not in include:
             continue
@@ -181,9 +187,10 @@ def entry(pdb_id: str,
                 'donor_label_seq_id, h_atom, d_hm' % contact_chain, [pdb_id, max_h_centroid] + chain_params,
                 max_rows=100000)
         else:
+            by_chain = chain is not None and 'auth_asym_id' in column_names(table)
             result[table] = database.records('SELECT * FROM %s WHERE pdb_id = ?%s ORDER BY %s'
-                                             % (table, chain_filter, order[table]), [pdb_id] + chain_params,
-                                             max_rows=100000)
+                                             % (table, chain_filter if by_chain else '', _entry_order(table)),
+                                             [pdb_id] + (chain_params if by_chain else []), max_rows=100000)
     result['release'] = _release_block()
     return result
 

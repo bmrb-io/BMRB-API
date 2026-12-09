@@ -30,9 +30,67 @@ services:
     user: "17473:10144"
     sysctls:
       net.core.somaxconn: 1024
+    environment:
+      # The structure geometry service below, on this compose network (the MCP structure tools and
+      #  the /beta structure endpoints call it)
+      GEOMETRY_URL: "http://geometry:8100"
     volumes:
       - /projects/BMRB/public/api/configuration.json:/opt/wsgi/bmrbapi/configuration.json
       - /projects/BMRB/depositions/timedomain_upload:/projects/BMRB/depositions/timedomain_upload
+    networks:
+      - bmrbapi_network
+
+  # Structure geometry (../geometry, formerly Reboxitory): PDB structures surveyed into DuckDB, served
+  #  to webapi over this network only (published on the host's loopback, for checking by hand).
+  #  Settings come from .env next to this file; see .env.example.
+  geometry:
+    build:
+      context: ../geometry
+    image: bmrb-geometry
+    container_name: geometry
+    restart: always
+    user: "${GEOMETRY_UID:-17473}:${GEOMETRY_GID:-10144}"
+    command: ["reboxitory", "serve", "--port", "8100", "--workers", "${GEOMETRY_API_WORKERS:-4}"]
+    ports:
+      - "127.0.0.1:${GEOMETRY_PORT:-8100}:8100"
+    environment:
+      REBOXITORY_QUERY_TIMEOUT: "${GEOMETRY_QUERY_TIMEOUT:-60}"
+      REBOXITORY_MAX_ROWS: "${GEOMETRY_MAX_ROWS:-10000}"
+      REBOXITORY_DUCKDB_THREADS: "${GEOMETRY_DUCKDB_THREADS:-8}"
+      REBOXITORY_DUCKDB_MEMORY: "${GEOMETRY_DUCKDB_MEMORY:-32GB}"
+    volumes:
+      - "${GEOMETRY_DATA_DIR:?Set GEOMETRY_DATA_DIR in server/.env (see .env.example)}:/data"
+    networks:
+      - bmrbapi_network
+
+  # The geometry ingest: a one-off job that processes PDB entries and builds a new release, which
+  #  the geometry service picks up by itself. Run it with
+  #    docker compose run --rm geometry-ingest
+  #  or with arguments of your own, such as
+  #    docker compose run --rm geometry-ingest reboxitory ingest --limit 100
+  #  It reads BMRB's database with the API's own configuration file (read-only).
+  geometry-ingest:
+    build:
+      context: ../geometry
+    image: bmrb-geometry
+    profiles: ["ingest"]
+    user: "${GEOMETRY_UID:-17473}:${GEOMETRY_GID:-10144}"
+    command: ["reboxitory", "ingest"]
+    extra_hosts:
+      - "host.docker.internal:172.17.0.1"
+    environment:
+      REBOXITORY_WORKERS: "${GEOMETRY_WORKERS:-0}"
+      REBOXITORY_KEEP_RELEASES: "${GEOMETRY_KEEP_RELEASES:-3}"
+      REBOXITORY_PISCES_DIR: /pisces
+      REBOXITORY_CCD: "${GEOMETRY_CCD:-}"
+      REBOXITORY_BMRB_LINKS: "${GEOMETRY_BMRB_LINKS:-postgres}"
+      REBOXITORY_REDUCE_TIMEOUT: "${GEOMETRY_REDUCE_TIMEOUT:-900}"
+      BMRB_API_CONFIG: /config/configuration.json
+    volumes:
+      - "${GEOMETRY_DATA_DIR:?Set GEOMETRY_DATA_DIR in server/.env (see .env.example)}:/data"
+      - "${PDB_ARCHIVE:?Set PDB_ARCHIVE in server/.env (see .env.example)}:/archive:ro"
+      - "${GEOMETRY_PISCES_DIR:-./geometry-pisces}:/pisces"
+      - /projects/BMRB/public/api/configuration.json:/config/configuration.json:ro
     networks:
       - bmrbapi_network
 

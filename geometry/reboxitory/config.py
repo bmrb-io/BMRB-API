@@ -22,6 +22,10 @@ class Settings:
     # The BMRB API's key for Reboxitory (its configuration's "internal-api-keys"), sent with the
     #  request for those links: the endpoint isn't public, and answers only local addresses otherwise
     bmrb_api_key: str = field(default_factory=lambda: os.environ.get('REBOXITORY_BMRB_API_KEY', ''))
+    # The BMRB API's configuration file (its "postgres" settings), for reading BMRB's database
+    #  directly: the BMRB links ("--bmrb postgres") and the shifts (reboxitory.bmrb_db)
+    bmrb_api_config: Path = field(default_factory=lambda: Path(os.environ.get('BMRB_API_CONFIG',
+                                                                              '/config/configuration.json')))
     mkdssp: str = field(default_factory=lambda: os.environ.get('REBOXITORY_MKDSSP', 'mkdssp'))
     # Reduce, which adds the hydrogens, and its het dictionary (empty: the one it was built with)
     reduce: str = field(default_factory=lambda: os.environ.get('REBOXITORY_REDUCE', 'reduce'))
