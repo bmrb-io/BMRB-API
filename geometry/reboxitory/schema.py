@@ -25,7 +25,9 @@ TABLES = {
             ('pdb_id', S, 'PDB ID.'),
             ('status', S, '"ok"; "error" (see error); or "skipped": no protein chains (only nucleic acids, say), '
                           'nothing to process. Entries not "ok" have no rows in the other tables.'),
-            ('error', S, 'Why processing failed, or why the entry was skipped.'),
+            ('error', S, 'Why processing failed, or why the entry was skipped. For "ok" entries, what went '
+                         'partly wrong: DSSP failed, or the entry was too large for Reduce, so its hydrogens were '
+                         'placed without it (hydrogens "built").'),
             ('method', S, 'Experimental method(s) (_exptl.method), such as "X-RAY DIFFRACTION" or "SOLUTION NMR".'),
             ('resolution', F, 'Resolution in Å, for diffraction and EM entries.'),
             ('title', S, 'Entry title (_struct.title).'),

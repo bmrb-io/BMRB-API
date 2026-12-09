@@ -34,6 +34,11 @@ class ReduceError(Exception):
     pass
 
 
+class ReduceLimitError(ReduceError):
+    """ The entry is beyond what Reduce can take: it doesn't fit PDB format, or Reduce doesn't finish
+    in time. The ingest then places the hydrogens without Reduce (ingest._process). """
+
+
 @dataclass
 class Flip:
     flipped: bool
@@ -58,7 +63,12 @@ def _pdb_input(structure: gemmi.Structure) -> tuple[str, dict]:
     copy = structure.clone()
     copy.remove_hydrogens()
     originals = [chain.name for chain in copy[0]]
-    copy.shorten_chain_names()
+    try:
+        # PDB format has two characters for the chain (Reduce reads columns 21-22): 3,844 names at most.
+        #  Atom serials and residue numbers beyond its fields are written, and read by Reduce, as hybrid-36.
+        copy.shorten_chain_names()
+    except RuntimeError as error:  # "run out of 1- and 2-letter chain names"
+        raise ReduceLimitError('%d chains do not fit PDB format for Reduce (%s)' % (len(originals), error))
     names = dict(zip([chain.name for chain in copy[0]], originals))
     options = gemmi.PdbWriteOptions(minimal=True)
     options.ter_records = True
@@ -78,7 +88,7 @@ def run_reduce(structure: gemmi.Structure, reduce: str, het_dict: Optional[str],
     try:
         result = subprocess.run(command, input=text, capture_output=True, text=True, timeout=timeout)
     except subprocess.TimeoutExpired:
-        raise ReduceError('Reduce took longer than %g seconds' % timeout)
+        raise ReduceLimitError('Reduce took longer than %g seconds' % timeout)
     except OSError as error:
         raise ReduceError('Reduce (%s) could not be run: %s' % (reduce, error))
     if result.returncode < 0 or not any(line.startswith(('ATOM', 'HETATM')) for line in result.stdout.splitlines()):

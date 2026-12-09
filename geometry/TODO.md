@@ -72,7 +72,22 @@ Principles:
 
 ## A. Whole-PDB scale, sequence clusters, sets
 
-**Status:** stubbed: `Archive.all_entry_ids()`, `ingest --all`, `stages/clusters.py`.
+**Status:** WIP on `geometry-a-scale` (2026-12-09). Resume note:
+- Done (committed, untested by new tests yet): `Archive.all_entry_ids()` and `obsolete_path()`;
+  `--all` keeps the default PISCES set; ingest: entries not in the archive say "(obsolete ...)"
+  when the mirror's obsolete/ has them; `hydrogens.ReduceLimitError` (too many chains for PDB
+  format, Reduce timeout) makes `_process` redo the entry with built hydrogens (status ok,
+  `entries.error` says why); `run_jobs`/`_run_pool` survive a worker dying (bounded submission,
+  suspects rerun alone, the one that dies again is an error); cache_key dropped from in-memory
+  results. `stages/clusters.py` written and ENABLED (RCSB files now DIAMOND, 7 levels incl. 40,
+  include computed models AF_/MA_ which are dropped; cluster_id = line number; members are
+  alphabetical so no rank), sets cluster95/cluster30. Fixtures in `tests/data/a-scale/`.
+- Next, in order: `tests/conftest.py` autouse fixture serving `tests/data/a-scale/*.txt.gz`
+  through `clusters._open` (so no test hits the network); `tests/test_clusters.py` (download,
+  reuse, offline fallback, parse, representatives rule), tests for all_entry_ids, obsolete,
+  run_jobs with a dying worker, ReduceLimitError fallback; run full suite; benchmark release
+  build read of many per-entry Parquet files; README ingest section, `set_name` descriptions
+  (api/stats.py, api/app.py, schema chain_sets); final TODO update.
 **Serves:** every question about "the PDB"; 4 and 7 (counting proteins, not entries).
 
 The PDB is ~230,000 entries (12× the current release), with much larger X-ray and EM
