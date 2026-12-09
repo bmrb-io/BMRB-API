@@ -1,0 +1,53 @@
+# Reboxitory: one image, two services.
+#
+#   api     the HTTP API (always on). Serves the current release from the data directory.
+#   ingest  a one-off job: processes entries from the wwPDB archive and builds a new release,
+#           which the running API picks up within seconds. Run it with
+#             docker compose run --rm ingest
+#           (latest PISCES list, downloaded into PISCES_DIR), or with arguments of your own, such as
+#             docker compose run --rm ingest reboxitory ingest --limit 100
+#
+# DuckDB is a library inside the image, not a server, so there is no database container: each API
+# process opens the release's database file read-only.
+#
+# Settings come from .env (see .env.example). The data and PISCES directories must exist and be
+# writable by REBOXITORY_UID:REBOXITORY_GID before the first run. The wwPDB archive is mounted
+# read-only; the PISCES directory is the only place anything downloaded is written.
+
+name: reboxitory
+
+services:
+  api:
+    build: .
+    image: reboxitory:latest
+    user: "${REBOXITORY_UID:-1000}:${REBOXITORY_GID:-1000}"
+    command: ["reboxitory", "serve", "--port", "8100", "--workers", "${REBOXITORY_API_WORKERS:-2}"]
+    ports:
+      - "${REBOXITORY_PORT:-8100}:8100"
+    environment:
+      REBOXITORY_QUERY_TIMEOUT: "${REBOXITORY_QUERY_TIMEOUT:-30}"
+      REBOXITORY_MAX_ROWS: "${REBOXITORY_MAX_ROWS:-10000}"
+      REBOXITORY_DUCKDB_THREADS: "${REBOXITORY_DUCKDB_THREADS:-4}"
+      REBOXITORY_DUCKDB_MEMORY: "${REBOXITORY_DUCKDB_MEMORY:-4GB}"
+    volumes:
+      - "${REBOXITORY_DATA_DIR:-./data}:/data"
+    restart: unless-stopped
+
+  ingest:
+    image: reboxitory:latest
+    build: .
+    profiles: ["ingest"]
+    user: "${REBOXITORY_UID:-1000}:${REBOXITORY_GID:-1000}"
+    command: ["reboxitory", "ingest"]
+    environment:
+      REBOXITORY_WORKERS: "${REBOXITORY_WORKERS:-0}"
+      REBOXITORY_KEEP_RELEASES: "${REBOXITORY_KEEP_RELEASES:-3}"
+      REBOXITORY_PISCES_DIR: /pisces
+      REBOXITORY_CCD: "${REBOXITORY_CCD:-}"
+      REBOXITORY_BMRB_LINKS: "${REBOXITORY_BMRB_LINKS:-}"
+      REBOXITORY_BMRB_API_KEY: "${REBOXITORY_BMRB_API_KEY:-}"
+      REBOXITORY_REDUCE_TIMEOUT: "${REBOXITORY_REDUCE_TIMEOUT:-900}"
+    volumes:
+      - "${REBOXITORY_DATA_DIR:-./data}:/data"
+      - "${PDB_ARCHIVE:-./archive}:/archive:ro"
+      - "${PISCES_DIR:-./data/pisces}:/pisces"
