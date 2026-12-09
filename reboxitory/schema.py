@@ -111,9 +111,13 @@ TABLES = {
             ('rsa_assembly', F, 'sasa_assembly relative to the maximum. Use this for "on the surface".'),
             ('mean_b', F, 'Mean B-factor of the residue\'s heavy atoms.'),
             ('reduce_flipped', B, 'Asn, Gln, His: Reduce flipped the side chain from its deposited orientation (the '
-                                  'coordinates here are the flipped ones). Null for other residues, or without Reduce.'),
+                                  'coordinates here are the flipped ones). Null for other residues, without Reduce, '
+                                  'or where Reduce made no decision (see reduce_flip_category).'),
             ('reduce_flip_category', S, 'Reduce\'s category for that decision: K (keep), F (flip), X (uncertain: the '
-                                        'orientations score within 0.5 of each other), C (both clash).'),
+                                        'orientations score within 0.5 of each other), C (both clash). Null where '
+                                        'Reduce made none: the side chain is incomplete (amide or ring atoms missing), '
+                                        'or its N is bonded to or overlapping another atom (a crosslink such as a '
+                                        'lactam or lasso peptide, a covalent ligand, or a severe clash).'),
         ],
     },
     'rings': {
@@ -143,8 +147,8 @@ TABLES = {
             ('ambiguity', S, 'Null when the H position is settled. "amide_flip" (Asn/Gln: the side chain amide may be '
                              'flipped in the model), "his_tautomer" (His: which ring N is protonated is uncertain), '
                              '"rotor" (Lys NH3+: rotation not fixed by the heavy atoms). With Reduce, amide_flip and '
-                             'his_tautomer mark only the residues whose flip it called uncertain (X) or clashing (C); '
-                             'without it, every Asn/Gln, and both His ring N-H.'),
+                             'his_tautomer mark only the residues whose flip it called uncertain (X) or clashing (C), '
+                             'or made no decision on; without it, every Asn/Gln, and both His ring N-H.'),
             ('nx', F, 'N x, Å (asymmetric unit frame).'),
             ('ny', F, 'N y.'),
             ('nz', F, 'N z.'),
