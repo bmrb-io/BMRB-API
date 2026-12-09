@@ -54,7 +54,9 @@ Run the same command weekly, after the archive updates. Entries whose files have
 reused from `data/work/`, so only new and updated entries are processed. Each run builds a new
 release in `data/releases/<timestamp>/` and then switches `data/releases/current` to it. The API
 picks up the new release within seconds, with no restart; queries already running finish on the
-old one. The last three releases are kept.
+old one. The last three releases are kept. The work cache is kept per pipeline version
+(`data/work/v<N>/`): a new version processes every entry again, and once it has built a release the
+caches of earlier versions are removed.
 
 Other ingest options (`docker compose run --rm ingest reboxitory ingest --help`):
 

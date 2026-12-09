@@ -2,7 +2,8 @@
 
 Work cache: <data>/work/v<PIPELINE_VERSION>/<mid>/<PDB_ID>/{entry.json, <table>.parquet}. An entry is
 reused when its source file, the pipeline version and the processing parameters are unchanged, so
-a weekly run only processes new and updated entries. Failed entries are retried on every run.
+a weekly run only processes new and updated entries. Failed entries are retried on every run. Once
+a release is built, the caches of earlier pipeline versions are removed.
 
 Release: <data>/releases/<release_id>/ holds reboxitory.duckdb (every table), parquet/ (the same
 tables as Parquet files), release.json and the set lists used. <data>/releases/current is a
@@ -364,6 +365,7 @@ SELECT * FROM (
     os.replace(building, final)
     switch_current(settings, final)
     prune_releases(settings)
+    prune_work(settings)
     logger.info('Release %s: %s', release_id, ', '.join('%s %d' % item for item in counts.items()))
     return final
 
@@ -384,4 +386,18 @@ def prune_releases(settings: Settings) -> None:
     for old in releases[:-settings.keep_releases] if settings.keep_releases > 0 else []:
         if old.resolve() != current:
             logger.info('Removing old release %s', old.name)
+            shutil.rmtree(old)
+
+
+def prune_work(settings: Settings) -> None:
+    """ Removes the work caches of earlier pipeline versions, which no ingest reads again. Releases
+    hold copies of their tables, so none needs them. Later versions are left alone, in case an
+    older image is run against a newer data directory. """
+
+    if not settings.work_dir.is_dir():
+        return
+    for old in settings.work_dir.iterdir():
+        match = re.fullmatch(r'v(\d+)', old.name)
+        if match and int(match.group(1)) < PIPELINE_VERSION and old.is_dir() and not old.is_symlink():
+            logger.info('Removing the work cache of pipeline version %s', match.group(1))
             shutil.rmtree(old)
