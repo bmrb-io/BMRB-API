@@ -1,7 +1,10 @@
 """ Hydrogens from Reduce (Word et al. 1999, J Mol Biol 285:1735), added to every model of an entry.
 
-Reduce is run once per entry on the protein and other polymer chains of every model (ligands and
-water are left out, as everywhere else), with
+Reduce is run once per entry on every model: the polymer chains, and with them the entry's
+ligands, metal ions and waters (the context), so that it sees what each residue coordinates or
+hydrogen-bonds to: a His bound to a zinc or to a heme iron is not protonated on that nitrogen, and
+flips and rotations account for waters and ligands. Only the polymer chains' hydrogens are kept;
+the context is left out of everything else, as before. Reduce runs with
     -NUClear  hydrogens at their nuclear positions (X-H 1.0-1.1 Å), as NMR sees them, not at the
               shorter electron-cloud positions X-ray refinement uses
     -FLIP     Asn/Gln amides and His rings flipped where that makes better hydrogen bonds and fewer
@@ -52,10 +55,31 @@ def reduce_version(reduce: str) -> Optional[str]:
     return text.splitlines()[0].strip() if text else None
 
 
-def _pdb_input(structure: gemmi.Structure) -> tuple[str, dict]:
-    """ PDB text of every model, with chain names that fit PDB format, and {PDB chain name: original}. """
+def _add_context(copy: gemmi.Structure, context: gemmi.Structure) -> None:
+    """ Adds the context's residues (ligands, ions, water) to the copy, model by model, in the chains
+    of the same name. """
+
+    if len(context) != len(copy):
+        logger.warning('%s: the ligands have %d models and the polymer %d; Reduce runs without the ligands',
+                       copy.name, len(context), len(copy))
+        return
+    for model, context_model in zip(copy, context):
+        for context_chain in context_model:
+            chain = model.find_chain(context_chain.name)
+            if chain is None:
+                model.add_chain(context_chain)
+            else:
+                for residue in context_chain:
+                    chain.add_residue(residue)
+
+
+def _pdb_input(structure: gemmi.Structure, context: Optional[gemmi.Structure] = None) -> tuple[str, dict]:
+    """ PDB text of every model (with the context's residues, if given), with chain names that fit
+    PDB format, and {PDB chain name: original}. """
 
     copy = structure.clone()
+    if context is not None:
+        _add_context(copy, context)
     copy.remove_hydrogens()
     originals = [chain.name for chain in copy[0]]
     copy.shorten_chain_names()
@@ -65,12 +89,13 @@ def _pdb_input(structure: gemmi.Structure) -> tuple[str, dict]:
     return copy.make_pdb_string(options), names
 
 
-def run_reduce(structure: gemmi.Structure, reduce: str, het_dict: Optional[str], timeout: float) -> tuple[str, dict]:
+def run_reduce(structure: gemmi.Structure, reduce: str, het_dict: Optional[str], timeout: float,
+               context: Optional[gemmi.Structure] = None) -> tuple[str, dict]:
     """ Reduce's output for the structure, and the chain name map. Reduce's exit status reports
     how its optimization went, not whether it worked (MolProbity ignores it too), so the output
     is checked instead. """
 
-    text, names = _pdb_input(structure)
+    text, names = _pdb_input(structure, context)
     command = [reduce, *REDUCE_FLAGS]
     if het_dict:
         command += ['-DB', het_dict]
@@ -160,11 +185,12 @@ def merge_reduce_output(structure: gemmi.Structure, text: str, names: dict) -> d
 
 
 def add_reduce_hydrogens(structure: gemmi.Structure, reduce: str, het_dict: Optional[str],
-                         timeout: float) -> dict:
+                         timeout: float, context: Optional[gemmi.Structure] = None) -> dict:
     """ Runs Reduce and adds its hydrogens to every model of the structure (modified in place).
-    Returns {(chain, residue number, insertion code): Flip}. """
+    context: the entry's ligands, ions and water (EntryFile.hetero), which Reduce sees but whose
+    hydrogens are not kept. Returns {(chain, residue number, insertion code): Flip}. """
 
-    text, names = run_reduce(structure, reduce, het_dict, timeout)
+    text, names = run_reduce(structure, reduce, het_dict, timeout, context)
     return merge_reduce_output(structure, text, names)
 
 

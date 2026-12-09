@@ -255,6 +255,10 @@ kept; `stages/protonation.py` is stubbed.
 - [x] Compose: `geometry` and `geometry-ingest` services in `server/docker-compose.yml`;
       `GEOMETRY_URL` for webapi; `server/.env.example`.
 - [x] Stage framework (`reboxitory/stages/`), `EntryData`, stubs, `tests/test_stages.py`.
+- [x] Reduce sees the entry's ligands, metal ions and waters (`hydrogens._add_context`), so metal-
+      and heme-bound His/Cys aren't protonated on the bound atom; only polymer hydrogens are kept.
+      Not yet run with Reduce itself: check on the server (a zinc finger, 4HHB's proximal His) and
+      bump `PIPELINE_VERSION` at the merge.
 - [ ] Merge each workstream branch; resolve schema/description conflicts; bump
       `PIPELINE_VERSION` once per merge that changes per-entry output.
 - [ ] Deploy on the server; first `--all` ingest; check counts and timings here.
@@ -299,13 +303,21 @@ What each needs, by workstream. "Now" means answerable with what is deployed.
 - 2026-12-09: Every MCP tool also gets a REST endpoint under `/beta`, documented on a separate page
   linked from the bottom of the main README.
 - 2026-12-09: Question 9 is redirected to the RCSB's structure motif search.
+- 2026-12-09 (user): Reduce gets the metals, waters (and, by extension, ligands: heme irons) as
+  context. NMR restraint distances are stored for every model. The server's wwPDB mirror should
+  include `divided/nmr_data` and `divided/nmr_restraints_v2`. Group exposure/surroundings (D) for
+  model 1 only, for now. The ff14SB charges (OpenMM's MIT-licensed XML, from AmberTools) may be kept
+  in this GPL-3 repository with attribution.
 - Earlier (Reboxitory): Reduce adds hydrogens; exact BMRB links by default, author links on
   request; no BLAST links; slow exchange is defined by the caller's parameters.
 
 ## Open questions
 
-- Ring-current calibration to offer as the default (Case 1995? Giessner-Prettre & Pullman?), and
-  whether to fit our own (with cross-validation). For the PI.
-- Partial charges for the electric-field term: which force field.
-- Rotamer naming: simple chi bins, or a library with a licence that allows it.
-- NMR restraints: coverage of the archive's restraint files (H, first task).
+- Ring-current calibration default: store SHIFTX (checked against its code), Case 1995 and
+  Christensen's DFT set (both second-hand from Christensen's 2010 thesis, Table 11) and report
+  under each; default to Case once someone reads Table 1 of Case 1995 (J. Biomol. NMR 6:341;
+  paywalled), SHIFTX until then. Awaiting the user/PI.
+- Buckingham electric-field coefficients (linear and E², C-H and N-H): need Buckingham 1960 or
+  Ösapay & Case 1991 / Sitkoff & Case 1997. For the PI.
+- Rotamer naming: plain p/t/m chi bins (D's plan), or a named library (licence unclear). Awaiting
+  the user.
