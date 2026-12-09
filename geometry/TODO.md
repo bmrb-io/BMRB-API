@@ -61,7 +61,7 @@ Principles:
 | C | Interactions | `geometry-bc-interactions` | stubbed |
 | D | Side-chain groups, chi angles, rotamers | `geometry-di-sidechains` | stubbed |
 | E | Shift terms per proton, calibrations | `geometry-e-shift-terms` | stubbed |
-| F | BMRB shifts in the geometry database, reference shifts | `geometry-f-shifts` | stubbed |
+| F | BMRB shifts in the geometry database, reference shifts | `geometry-f-shifts` | in progress |
 | G | Ensembles, cross-entry comparisons | `geometry-g-ensembles` | stubbed |
 | H | NMR restraints | `geometry-h-restraints` | stubbed |
 | I | Deposited protonation states | `geometry-di-sidechains` | stubbed |
@@ -170,21 +170,23 @@ live.
 
 ## F. BMRB shifts in the geometry database, reference shifts
 
-**Status:** stubbed: `reboxitory/bmrb_db.py`, `stages/bmrb_shifts.py`,
-`stages/reference_shifts.py`; `ingest --bmrb postgres` calls `bmrb_db.read_links`.
+**Status:** in progress on `geometry-f-shifts` (WIP). `bmrb_db.connect/read_links` written (port of
+the API's SQL; not yet tested against Postgres); geometry-side key/header code removed. Stages not
+yet written.
 **Serves:** the shift side of nearly every question: 1, 2, 5, 6, 10-18.
 
 Shifts are copied into the geometry database at release time (BMRB releases weekly anyway), so
 any shift can be joined to any geometry in one SQL query through `bmrb_residue_map`, instead of
 a tool per question joining across two databases (decided 2026-12-09).
 
-- [ ] `bmrb_db.connect/read_links`: read the BMRB-PDB links and entity sequences straight from
+- [~] `bmrb_db.connect/read_links`: read the BMRB-PDB links and entity sequences straight from
       BMRB's PostgreSQL with the API's `configuration.json` (`BMRB_API_CONFIG`), read-only; the
-      same rows the API's `/mappings/bmrb/pdb/sequences` gives.
-- [ ] Then remove that endpoint and the service-key mechanism (`require_local_or_key`,
+      same rows the API's `/mappings/bmrb/pdb/sequences` gives. Written; test pending.
+- [~] Then remove that endpoint and the service-key mechanism (`require_local_or_key`,
       `has_service_key`, `internal-api-keys`, `X-BMRB-API-Key`) from the API, and the key and
       header code from `reboxitory` (`bmrb_request_headers`, `bmrb_api_key`), with their tests
-      and documentation.
+      and documentation. Geometry side done (bmrb.py, config.py, cli.py, sets.py, test_bmrb.py);
+      API side and geometry README not yet.
 - [ ] `bmrb_shifts` and `bmrb_shift_lists`: every assigned shift of protein entities, and each
       shift list's conditions (temperature, pH, pressure, ionic strength; spectrometer fields if
       cheap), keeping list identity and ambiguity codes.
@@ -195,6 +197,33 @@ a tool per question joining across two databases (decided 2026-12-09).
 - [ ] Views for comparing paired protons: geminal pairs (CH2, NH2, Val/Leu methyls) and the two
       sides of aromatic rings, with both ambiguity codes, so stereo-assignment is a visible
       choice.
+
+Resume note (2026-12-09, checkpoint 1):
+- Done: `bmrb_db.py` (PDB_LINKS ported from the API, `read_links_document`, `read_links`,
+  `connect` read-only + REPEATABLE READ); `bmrb.links_from_document` split out of
+  `parse_bmrb_links`; cli `--bmrb postgres` saves the full links document as sets/bmrb-links.json
+  (re-readable with `--bmrb FILE`); key/header code and its test removed on the geometry side.
+- Next, in order: (1) test `read_links` against a Postgres fixture (same rows as the API test
+  `test_bmrb_pdb_sequences` expects); (2) API removal: `bmrb_pdb_sequences_internal` + route,
+  `REBOXITORY_LINKS`/`bmrb_pdb_sequence_*` SQL (keep `PDB_LINKS`, used by MCP tools),
+  `require_local_or_key`/`has_service_key`/`API_KEY_HEADER` (keep `require_local`, 2019),
+  `mcp/tests/test_access.py`, the endpoint test in `test_molecule_entry_tools.py`; geometry
+  README text; (3) `stages/bmrb_shifts.py`; (4) `stages/reference_shifts.py`.
+- Decisions so far: shifts of all BMRB protein entities (not only linked ones); raw text is
+  COPYed out of Postgres and converted in DuckDB with TRY_CAST (web.convert_to_numeric is plpgsql
+  with an exception block: slow over 10^7 rows); temperature/field-strength SQL ported from the
+  API's `mcp/semantics.py`; keep Entity_assembly_ID, Atom_chem_shift.ID, isotope, ambiguity set.
+  Without a readable BMRB_API_CONFIG the shift tables are created empty (tests, offline runs).
+- Random coil source found and checked: Kjaergaard & Poulsen 2011 (J Biomol NMR 50:157, values
+  and neighbour corrections) + Kjaergaard, Brander & Poulsen 2011 (49:139, temperature
+  coefficients, Gly-specific corrections, pH), as tabulated in the authors' JavaScript calculator:
+  https://www1.bio.ku.dk/english/research/bms/sbinlab/randomchemicalshifts1/ (University of
+  Copenhagen) and the identical copy at https://spin.niddk.nih.gov/bax/nmrserver/Poulsen_rc_CS/
+  (every array identical except the perdeuteration corrections, which are not used). Index order
+  A C D E F G H I K L M N P Q R S T V W Y (+ "no residue"); suffix a = i+2, b = i+1, c = i-1,
+  d = i-2; reference 5 °C, pH 6.5; temperature coefficients in ppb/K.
+- Real-data test bed (scratchpad, not committed): relational CSVs of 2026-12-04 loaded with the
+  API's build_test_database.py into a private Postgres (socket in the scratchpad, port 5439).
 
 ## G. Ensembles, cross-entry comparisons
 
