@@ -59,12 +59,12 @@ Principles:
 | A | Whole-PDB scale, sequence clusters, sets | `geometry-a-scale` | stubbed |
 | B | Non-polymer atoms and recorded links | `geometry-bc-interactions` | stubbed (data kept in `EntryData`) |
 | C | Interactions | `geometry-bc-interactions` | stubbed |
-| D | Side-chain groups, chi angles, rotamers | `geometry-di-sidechains` | stubbed |
+| D | Side-chain groups, chi angles, rotamers | `geometry-di-sidechains` | WIP: designed, paused |
 | E | Shift terms per proton, calibrations | `geometry-e-shift-terms` | stubbed |
 | F | BMRB shifts in the geometry database, reference shifts | `geometry-f-shifts` | stubbed |
 | G | Ensembles, cross-entry comparisons | `geometry-g-ensembles` | stubbed |
 | H | NMR restraints | `geometry-h-restraints` | stubbed |
-| I | Deposited protonation states | `geometry-di-sidechains` | stubbed |
+| I | Deposited protonation states | `geometry-di-sidechains` | WIP: designed, paused |
 | J | MCP and `/beta` REST endpoints, documentation | `geometry-j-beta-api` | stubbed |
 | K | Integration, deployment, first full ingest | `geometry` | in progress |
 
@@ -138,9 +138,9 @@ struct_conn records only some of these; interactions (C) should find the rest by
 
 ## D. Side-chain groups, chi angles, rotamers
 
-**Status:** stubbed: `stages/groups.py`, `stages/sidechains.py`. Per-atom solvent
-accessibility is now kept (`EntryData.atom_sasa_chain/assembly`, aligned with
-`Chain.atom_names`).
+**Status:** WIP, paused at a checkpoint (2026-12-09) on `geometry-di-sidechains`: research and
+design done, **no code written yet**; `groups.py`/`sidechains.py` are still the stubs
+(`ENABLED = False`). Fixture added: `tests/data/di-sidechains/1FB9.cif.gz` (see I).
 **Serves:** 6 (SG exposure), 8 (methyls), 12 (NH2), 16 (rotamers).
 
 - [ ] `groups`: each side-chain functional group (methyls, hydroxyls, thiol, amides, amine,
@@ -149,6 +149,83 @@ accessibility is now kept (`EntryData.atom_sasa_chain/assembly`, aligned with
 - [ ] `sidechains`: chi1-chi5, and a rotamer name from a published, citable scheme (chi bins named
       as the penultimate rotamer library does). Not MolProbity's contours unless their licence
       allows it.
+
+**Resume here (D).** Next steps, in order:
+1. `stages/groups.py`: write `attached_hydrogens(residue, heavy_names)` (each H to the nearest
+   heavy atom of its own residue within ~1.35 Å; geometry, not names, so Reduce's naming doesn't
+   matter; heavy names come from `Chain.atom_names`/`atom_residue`, not from "starts with H").
+   `protonation.py` will import it. Then `run()` (design below); tests; `ENABLED = True`.
+2. `stages/sidechains.py`: chi table + rotamer letters (design below); tests; `ENABLED = True`.
+3. Then I (protonation). Then measure per-entry cost on the fixtures (baseline `process_entry`
+   without stages: 1L2Y 0.14 s, 1UBQ 0.05 s, 4HHB 0.39 s, 1FB9 0.05 s), full suite, TODO update.
+
+Design decided for `groups` (model 1 only; SASA exists only for model 1):
+- Groups (standard residues; a group is reported only if all its heavy atoms are present):
+  methyl Ala CB, Val CG1/CG2, Leu CD1/CD2, Ile CG2/CD1, Thr CG2, Met CE; hydroxyl Ser OG, Thr OG1,
+  Tyr OH; thiol Cys SG; thioether Met SD (added: oxidation questions); amide NH2 Asn ND2, Gln NE2;
+  amine Lys NZ; guanidinium Arg (NE, CZ, NH1, NH2; group_name CZ); carboxylate Asp (CG, OD1, OD2;
+  name CG), Glu (CD, OE1, OE2; name CD); imidazole His ring (5 atoms; group_name CE1, the carbon
+  between the two N); indole N-H Trp NE1. group_name = the central heavy atom.
+- Columns: RESIDUE_KEY, group_name, group_kind, atoms (LS heavy atoms), hydrogens (LS, the
+  group's H in the structure: Reduce's; null when built), sasa_chain/sasa_assembly (sum of
+  `atom_sasa_*` over the heavy atoms; hydrogens are not in the SASA calculation, ProtOr united-atom
+  radii, so a methyl's SASA is its carbon's), assembly_id, and surroundings in the assembly context
+  (all protein chain copies of `data.context_of[subchain]`; ligands, water, nucleic acids left out):
+  d_sc_h / n_sc_h_5 / nearest_sc_h (distance from any of the group's H to the nearest side-chain H
+  of another residue, count of distinct such H within 5 Å, its id `asym:seq:atom:operator` as in
+  ring_protons), the same for backbone H (d_bb_h, n_bb_h_5, nearest_bb_h), and heavy-atom
+  versions d_sc_heavy / d_bb_heavy (always available; the fallback without Reduce).
+  Backbone H = H on N, CA or OXT (so Gly HA2/HA3 and N-terminal H1-3 are backbone); backbone heavy
+  = N, CA, C, O, OXT. "Another residue" includes i±1 and other chains/copies.
+- Without Reduce (built) the structure has no hydrogens at all (N-H/aromatic C-H are built only
+  inside the core's functions), so every H column is null; do not mix built and partial H sets.
+- PARAMETERS: search radius 10 Å (null distance = nothing within 10 Å), count cutoff 5 Å.
+- Vectorize: `cKDTree(group_points).sparse_distance_matrix(neighbour_tree, r,
+  output_type='ndarray')`, mask same-residue pairs, `np.minimum.at` for nearest, `np.unique` on
+  (group, neighbour) for distinct counts. Filter assembly copies to those within reach of the
+  home chains first (as `structure.assembly_atom_sasa` does).
+
+Design decided for `sidechains`:
+- **Every model** (cheap: dihedrals only): column `model` (1-based, file order, as ring_protons).
+- Chi from the **deposited heavy-atom coordinates**, not Reduce's: Reduce moves the atoms of the
+  Asn/Gln/His it flips (`hydrogens.merge_reduce_output`), and its flips are only known for model 1.
+  When `data.built`, `data.structure` is the deposited structure; otherwise rebuild it from
+  `data.file.block` exactly as `structure.read_entry_file` does (make_structure_from_block,
+  setup_entities, remove_alternative_conformations, remove_hydrogens, remove_ligands_and_waters,
+  remove_empty_chains). Measured: 0.4-4 ms per entry (~1-3 % of process_entry). Iterate gemmi
+  residues of protein subchains directly (no need for collect_chains). Add `reduce_flipped`
+  (model 1, Asn/Gln/His, from `data.flips`) so users can see Reduce's view (flip = terminal chi
+  +180°).
+- Atom definitions, checked this session: IUPAC-IUB 1970 tentative rules ("Abbreviations and
+  Symbols for the Description of the Conformation of Polypeptide Chains", Biochemistry 9:3471;
+  web version https://iupac.qmul.ac.uk/misc/ppep1.html and ppep4.html): chi_n is about bond n from
+  CA outwards, measured to the branch of highest priority by the sequence rule (atomic number;
+  Rule 2.2.1/2.3.1); identical sp3 branches (Val CG1/CG2, Leu CD1/CD2) are numbered clockwise
+  (Rule 2.2.2), so use the file's CG1/CD1; **identical planar branches (Rule 2.3.2): branch 1 is
+  the one with the smaller |torsion|**, so Phe/Tyr chi2 (CD1/CD2), Asp chi2 (OD1/OD2), Glu chi3
+  (OE1/OE2) and Arg chi5 (NH1/NH2) are folded into [-90°, 90°] whatever the file's naming. Cross
+  checked with Biopython's `Bio/PDB/ic_data.py` (in the venv): chi1 N-CA-CB-X with X = CG (CG1 for
+  Val/Ile, OG Ser, OG1 Thr, SG Cys); chi2 CA-CB-CG-Y with Y = CD1 (Leu, Phe, Tyr, Trp), CD1 via CG1
+  (Ile), OD1 (Asp, Asn), ND1 (His), SD (Met), CD (Lys, Arg, Glu, Gln, Pro); chi3 CB-CG-SD-CE (Met),
+  CB-CG-CD-OE1 (Glu, Gln), CB-CG-CD-CE (Lys), CB-CG-CD-NE (Arg); chi4 CG-CD-CE-NZ (Lys),
+  CG-CD-NE-CZ (Arg); chi5 CD-NE-CZ-NH1 (Arg). Pro chi1/chi2 only. MSE like MET with SE.
+- Rotamer label: one letter per chi between two sp3 atoms, Lovell et al.'s letters: p (near
+  +60°), t (180°), m (-60°). Verified in Hintze et al. 2016 Proteins 84:1177 (PMC4983197: "p
+  (plus, centered near +60°), t (trans, centered near 180°), and m (minus, centered near −60°), as
+  named in [Lovell et al. 2000]"; "Values for χs between sp3 hybridized atoms are named m, p, or
+  t"). Bin boundaries are **ours**: midpoints between the peaks (p [0, 120), t [120, 180] ∪
+  [-180, -120), m [-120, 0)); the peaks at ~60/180/300° are confirmed in Shapovalov & Dunbrack
+  2011 Structure 19:844 (PMC3118414, read via NCBI efetch). Lettered chis: chi1 of all except
+  Gly/Ala/Pro; chi2 of Ile, Leu, Met, Lys, Arg, Gln, Glu; chi3 of Met, Lys, Arg; chi4 of Lys.
+  Not lettered (sp3-sp2, left numeric): terminal chi of Asn, Asp, Gln, Glu, His, Phe, Tyr, Trp,
+  and Arg chi4 (CD-NE, NE planar; Lovell names it with a number, e.g. "ppp-140"; Dunbrack 2011
+  treats it as rotameric). Pro: rotamer null. Document: not MolProbity's rotalyze (no outliers,
+  no named sp2 terminal values; those need its contour data, licence unclear). Lovell 2000 itself
+  is paywalled and was not read.
+
+Open questions for the user (D): a full named-rotamer library (Lovell/Top8000 names need
+MolProbity's contours); per-model SASA/surroundings for NMR ensembles (would need freesasa per
+model).
 
 ## E. Shift terms per proton, calibrations
 
@@ -224,12 +301,48 @@ a tool per question joining across two databases (decided 2026-12-09).
 
 ## I. Deposited protonation states
 
-**Status:** `EntryData.file.deposited_hydrogens` (the file's hydrogens per model and residue) is
-kept; `stages/protonation.py` is stubbed.
+**Status:** WIP, paused at a checkpoint (2026-12-09) on `geometry-di-sidechains`: design done,
+no code yet; `stages/protonation.py` is still the stub (`ENABLED = False`). Resume after D's
+`groups` (it imports `groups.attached_hydrogens`).
 **Serves:** 18 (His tautomers, consistency across models, metal sites).
 
 - [ ] `protonation`: each titratable group, each model: the depositors' protonation (from their
       hydrogens) and Reduce's.
+
+**What the deposited files actually use** (surveyed 2026-12-09: 400 small NMR entries, ≤45
+residues, ≤20 models, one protein entity, no ligands; 394 have hydrogens): only remediated
+(IUPAC/PDB v3) names. His HD1/HE2 (plus HD2/HE1 on carbon), Asp HD2 (never HD1), Glu HE2 (never
+HE1), Lys HZ1-3 (HZ3 sometimes missing: a neutral NH2 Lys in some models), Cys HG, Tyr HH, Arg
+HE/HH11/HH12/HH21/HH22, N terminus H1/H2/H3 (some files: H + H2), C terminus HXT on OXT (rare;
+1L2Y's Ser20 has OXT but no HXT, i.e. COO-). No old names (1HD2, HN) seen. His tautomer patterns
+per residue across models: mostly constant (HID, HIP or HIE in all models); **1FB9 His17 is HID in 9
+models and HIP in 1**, so 1FB9 (salmon calcitonin, 10 models, 107 KB) is the new fixture in
+`tests/data/di-sidechains/` (also: N terminus on a modified residue CSU1 with H1-3, NH2 C-terminal
+cap so no C_TERM, Glu15 without HE2, Lys, Tyr, Arg). Survey script and files (scratch, may be gone):
+`/tmp/claude-1000/s/618322661849/scratchpad/di/`.
+
+**Resume here (I).** Design decided:
+- One row per group per model (model 1-based, file order, matching `deposited_hydrogens` and
+  ring_protons). Residue identity from `data.model_chains(model)` (cached for every model by the
+  core). Skip a row only when there is nothing to report: the residue has no deposited hydrogens in
+  that model and there are no Reduce hydrogens (built). So built X-ray entries give no rows.
+- Groups: HIS_RING (ND1: HD1, NE2: HE2), ASP_CARBOXYL (HD1/HD2), GLU_CARBOXYL (HE1/HE2),
+  LYS_AMINE (HZ1-3), CYS_THIOL (HG), TYR_HYDROXYL (HH), ARG_GUANIDINIUM (HE, HH11, HH12, HH21,
+  HH22; added), N_TERM (any amino acid at label_seq_id 1 with N; H, H1, H2, H3), C_TERM (last
+  residue of the entity sequence with OXT; HXT). Standard residues only for the side-chain groups.
+- Deposited: by name (only names are kept). Reduce: by geometry (H within ~1.35 Å of the group's
+  heavy atom, `groups.attached_hydrogens`), names reported as Reduce gave them (not verified: no
+  Reduce here).
+- Columns: key + model + group_name, deposited_hydrogens (LS; null = no hydrogens on this residue
+  in the file for this model; [] = hydrogens but none on the group), deposited_state,
+  reduce_hydrogens (LS; null when built), reduce_state, and perhaps n_* counts.
+- States: His HID / HIE / HIP / none. Others "protonated" (the extra proton: COOH, NH3+, SH, OH,
+  Arg 5 H, N-terminal NH3+ (NH2+ for Pro), C-terminal COOH) / "unprotonated" (COO-, NH2, no HG:
+  thiolate *or disulfide/metal-bound*, say so) / "other" for counts that fit neither (e.g. Lys with
+  1 HZ). Neutral wording "unprotonated" on purpose (a disulfide Cys is not deprotonated).
+- Tests: 1FB9 His17 HID×9 + HIP×1; 1L2Y Lys8 protonated in all 38 models, Asp9 unprotonated, N_TERM
+  protonated, C_TERM Ser20 unprotonated; built X-ray (1UBQ) gives no rows; Reduce-only test skipped
+  without Reduce (as `test_reduce`).
 
 ## J. MCP and `/beta` REST endpoints, documentation
 
