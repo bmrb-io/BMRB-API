@@ -64,7 +64,8 @@ def _pdb_input(structure: gemmi.Structure) -> tuple[str, dict]:
     copy.remove_hydrogens()
     originals = [chain.name for chain in copy[0]]
     try:
-        # PDB format has two characters for the chain (Reduce reads columns 21-22): 3,844 names at most.
+        # PDB format has two characters for the chain (Reduce reads columns 21-22): gemmi finds 3,906 names
+        #  (62 + 62 * 62), slowly (~25 s for that many chains).
         #  Atom serials and residue numbers beyond its fields are written, and read by Reduce, as hybrid-36.
         copy.shorten_chain_names()
     except RuntimeError as error:  # "run out of 1- and 2-letter chain names"
