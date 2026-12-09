@@ -159,9 +159,9 @@ def test_no_files_no_failure(tmp_path, monkeypatch):
     monkeypatch.setattr(clusters, '_open', offline)
     context = _release(tmp_path)
     clusters.run(context)
-    assert context.con.execute('SELECT count(*) FROM entity_clusters').fetchone() == (0,)
-    assert context.con.execute('SELECT count(*) FROM chain_sets').fetchone() == (0,)
+    assert context.con.execute('SELECT count(*) FROM entity_clusters').fetchall() == [(0,)]
+    assert context.con.execute('SELECT count(*) FROM chain_sets').fetchall() == [(0,)]
     assert set(context.info['clusters']['errors']) == {str(i) for i in clusters.IDENTITIES}
     # Typed as the table definition says
-    schema = context.con.execute('SELECT * FROM entity_clusters').to_arrow_table().schema
+    schema = context.con.sql('SELECT * FROM entity_clusters').to_arrow_table().schema
     assert [f.type for f in schema] == [pa.int32(), pa.int32(), pa.string(), pa.string(), pa.int32()]

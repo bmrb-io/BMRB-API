@@ -78,16 +78,20 @@ TABLES = {
     },
     'chain_sets': {
         'order': 'set_name, pdb_id, auth_asym_id',
-        'description': 'Which chains belong to which named set (such as the PISCES list). Statistics are taken '
-                       'over a set, so join to it to restrict to non-redundant chains.',
+        'description': 'Which chains belong to which named set. Statistics are taken over a set, so join to it '
+                       '(on pdb_id, auth_asym_id) to restrict to non-redundant chains. The release\'s sets are '
+                       'listed in /v1/status.',
         'columns': [
-            ('set_name', S, 'The set, such as "pisces".'),
+            ('set_name', S, 'The set: "pisces" (the PISCES list: X-ray, non-redundant), "cluster95" and '
+                            '"cluster30" (one representative chain per RCSB sequence cluster at 95 or 30 % identity, '
+                            'X-ray, EM or NMR; the rule is in entity_clusters\' description), "bmrb" (the chains of PDB '
+                            'entities that BMRB entities map to), or one given to the ingest with --ids.'),
             ('pdb_id', S, 'PDB ID.'),
             ('auth_asym_id', S, 'Author chain ID.'),
             ('source', S, 'Where the set came from (file name or URL).'),
-            ('length', I, 'Chain length, as the set lists it (PISCES).'),
-            ('method', S, 'Method, as the set lists it (PISCES).'),
-            ('resolution', F, 'Resolution, as the set lists it (PISCES).'),
+            ('length', I, 'Chain length, as the set lists it (PISCES); for cluster sets, chains.n_residues.'),
+            ('method', S, 'Method, as the set lists it (PISCES); for cluster sets, entries.method.'),
+            ('resolution', F, 'Resolution, as the set lists it (PISCES); for cluster sets, entries.resolution.'),
             ('r_factor', F, 'R-factor, as the set lists it (PISCES).'),
             ('r_free', F, 'Free R-factor, as the set lists it (PISCES).'),
         ],

@@ -72,22 +72,10 @@ Principles:
 
 ## A. Whole-PDB scale, sequence clusters, sets
 
-**Status:** WIP on `geometry-a-scale` (2026-12-09). Resume note:
-- Done (committed, untested by new tests yet): `Archive.all_entry_ids()` and `obsolete_path()`;
-  `--all` keeps the default PISCES set; ingest: entries not in the archive say "(obsolete ...)"
-  when the mirror's obsolete/ has them; `hydrogens.ReduceLimitError` (too many chains for PDB
-  format, Reduce timeout) makes `_process` redo the entry with built hydrogens (status ok,
-  `entries.error` says why); `run_jobs`/`_run_pool` survive a worker dying (bounded submission,
-  suspects rerun alone, the one that dies again is an error); cache_key dropped from in-memory
-  results. `stages/clusters.py` written and ENABLED (RCSB files now DIAMOND, 7 levels incl. 40,
-  include computed models AF_/MA_ which are dropped; cluster_id = line number; members are
-  alphabetical so no rank), sets cluster95/cluster30. Fixtures in `tests/data/a-scale/`.
-- Next, in order: `tests/conftest.py` autouse fixture serving `tests/data/a-scale/*.txt.gz`
-  through `clusters._open` (so no test hits the network); `tests/test_clusters.py` (download,
-  reuse, offline fallback, parse, representatives rule), tests for all_entry_ids, obsolete,
-  run_jobs with a dying worker, ReduceLimitError fallback; run full suite; benchmark release
-  build read of many per-entry Parquet files; README ingest section, `set_name` descriptions
-  (api/stats.py, api/app.py, schema chain_sets); final TODO update.
+**Status:** done on `geometry-a-scale` except what needs the server (a full run, Reduce on the
+largest entries) and query cost at full scale. `ingest --all`, `entity_clusters`, the
+`cluster95`/`cluster30` sets, obsolete entries, the Reduce fallback and dying workers work and are
+tested (built hydrogens; no Reduce or DSSP here).
 **Serves:** every question about "the PDB"; 4 and 7 (counting proteins, not entries).
 
 The PDB is ~230,000 entries (12× the current release), with much larger X-ray and EM
@@ -95,27 +83,63 @@ structures: ~10⁸ residues, ~10⁹ atoms. The server has 400 GB of memory and f
 On it, the current 19,829-entry run processed 934 entries in 205 s and built the release
 (7 tables) in ~90 s (2026-12-09).
 
-- [ ] `Archive.all_entry_ids()` and `reboxitory ingest --all`: every entry in the archive.
-      Entries with no protein are "skipped", as now.
-- [ ] Measure a full run (time per entry by size, memory per worker, release build time per
-      table). If the release build's per-file reads are slow at 230,000 entries × N tables, write
-      per-batch Parquet files instead of per-entry ones.
-- [ ] Very large entries: Reduce reads PDB format (99,999 atoms; chain IDs), so check what
-      happens on the largest entries (ribosomes, capsids); assembly expansion is already capped
-      (`MAX_ASSEMBLY_ATOMS`). Decide the fallback (skip Reduce and build hydrogens? split?) and
-      record it in `entries.error`/`hydrogens`.
-- [ ] Obsolete entries: an entry that leaves the archive must leave the release.
-- [ ] Sequence clusters (`stages/clusters.py`): load the RCSB's weekly MMseqs2 clusters of
-      protein entities at each identity level into `entity_clusters`; download into the PISCES
-      directory, reuse the newest on failure.
-- [ ] Non-redundant sets from clusters: one representative chain per cluster at 95 % (and
-      perhaps 30 %), chosen by a documented rule (such as best resolution, NMR when no X-ray),
-      as `chain_sets` rows (`cluster95`, ...). PISCES is X-ray only, so this is the
-      non-redundant set that includes NMR.
-- [ ] The MCP/statistics `set_name` parameter: document "all" (null), "bmrb", "pisces" and the
-      cluster sets everywhere it appears.
+- [x] `Archive.all_entry_ids()` and `reboxitory ingest --all`: every `<id>.cif.gz` of the divided
+      directory, sorted; other names are logged and left out. `--all` still makes the default
+      PISCES set (the statistics default to it) and the BMRB set.
+- [ ] Measure a full run on the server (time per entry by size, memory per worker, release build
+      time per table). Estimate: here, `read_parquet` of N per-entry files grows linearly at ~0.1 ms
+      per file (60,000 files of 250 rows: 6 s, warm cache); the server's 18,901 entries in 9-17 s per
+      table is ~0.5-0.9 ms per file, so ~2-3.5 min per table at 230,000, perhaps 15-60 min for all
+      tables. Acceptable weekly, so not restructured; if it isn't, write per-batch Parquet files.
+- [~] Very large entries. What was checked (2026-12-09, from Reduce's source,
+      github.com/rlabduke/reduce `libpdb/read_format.i`, `pdb++.h`, and gemmi 0.7.5's PDB writer):
+      Reduce reads atom serials (`%5s`) and residue numbers (`%4s`) as hybrid-36 and chains as two
+      characters (columns 21-22), which is what gemmi writes, so 99,999+ atoms and >62 chains are
+      fine. gemmi's `shorten_chain_names` gives up beyond 3,906 chains (62 + 62²), and takes ~25 s
+      at that many; the largest entry has 2,888 polymer chains (36ZA, 11.2 M atoms; RCSB search,
+      2026-12-09). Coordinates beyond ±9999 Å lose decimals in PDB format; residue names longer
+      than 3 characters are cut, so Reduce's hydrogens for them are not merged (no crash).
+      Decision: `hydrogens.ReduceLimitError` (too many chains, or `REBOXITORY_REDUCE_TIMEOUT`
+      exceeded) makes the ingest process the entry again without Reduce: status `ok`,
+      `entries.hydrogens` = `built`, `entries.error` = "Hydrogens placed without Reduce: ...". Other
+      Reduce failures stay errors. The fallback is cached like any `ok` entry.
+  - [ ] On the server: time Reduce on the largest entries (47 have >1 M atoms, 1,165 >200 k);
+        if many hit the 900 s timeout, skip Reduce above an atom count instead of waiting for it.
+  - [ ] On the server: worker memory on 36ZA, 9AAV (8 M atoms), 9FQR; nothing bounds a worker's
+        time outside Reduce (a hang in Python code holds the run at its end).
+- [x] A worker process that dies (OOM killer) used to break the whole pool and abort the run:
+      `ingest.run_jobs` now submits at most 2 × workers at a time, reruns the jobs of a broken pool
+      one at a time, and records the one that kills its worker again as an error.
+- [x] Obsolete entries: every run looks each entry up in the archive, so one that left it gets no
+      rows (whatever the work cache holds); if it's still listed in a set its error says
+      "Not found in the archive (obsolete: ...)" when the mirror has it in `obsolete/`. Its work
+      cache directory stays on disk (harmless; a few hundred a year).
+- [x] Sequence clusters (`stages/clusters.py`): the RCSB's files are now made with **DIAMOND**
+      (not MMseqs2), at 100, 95, 90, 70, 50, **40** and 30 %, at
+      `https://cdn.rcsb.org/resources/sequence/clusters/clusters-by-entity-<n>.txt` (that path works
+      again, 2026-12-09; listed on rcsb.org/docs/programmatic-access/file-download-services). One
+      cluster per line, largest first; members alphabetical (no representative marked, so no
+      rank column), and they include computed models (AF_..., MA_...), which are dropped.
+      `cluster_id` is the line number, so it changes weekly. Stored gzipped in
+      `PISCES_DIR/rcsb-clusters/clusters-by-entity-<n>_<Last-Modified date>.txt.gz` (6.6 MB each),
+      reused by date, newest local copy when offline, three kept per level. A level with no file at
+      all is left out and recorded in release.json (`release_steps.clusters.errors`); the release
+      doesn't fail. Rows limited to the release's protein entities, with `cluster_size` (PDB
+      entities in the whole cluster). At full scale: 3.9 M rows, 7.4 s, 0.6 GB.
+- [x] Non-redundant sets: `cluster95` (98,141 chains for the whole PDB) and `cluster30` (47,649):
+      one chain per cluster among the release's chains, by method (X-ray, EM, NMR, other), then
+      resolution, then modeled residues, then PDB ID and label_asym_id. Documented in
+      `entity_clusters`, `chain_sets.set_name`, the README and release.json.
+- [~] The `set_name` parameter documented in `api/stats.py`, `api/app.py` and `schema.py`; still to
+      do in `server/wsgi/bmrbapi/mcp/tools/structures.py` (`SCOPE_PROPERTIES.set_name`), left for J
+      to avoid a conflict there: add "cluster95"/"cluster30".
 - [ ] Query cost at full scale: sort orders that make `pdb_id` lookups cheap, query timeouts
       that fail cleanly within uwsgi's 300 s `harakiri`, DuckDB memory/threads for the server.
+
+Notes: `tests/conftest.py` serves the cluster files from `tests/data/a-scale/` for every test
+(session-wide), so no test downloads them; tests that list a chain's sets now see `cluster30` and
+`cluster95` too. Release steps should consume `fetchone()` results fully (`fetchall()`) before
+`con.sql(...)`: DuckDB 2 refuses new work on a connection with an unfinished result.
 
 ## B. Non-polymer atoms and recorded links
 
