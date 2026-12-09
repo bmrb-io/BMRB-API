@@ -63,7 +63,9 @@ GEOMETRY_INSTRUCTIONS = """\
 - Geometry of PDB structures (secondary structure, solvent exposure, aromatic rings, N-H...ring \
 contacts): get_structure_geometry for one structure or the structures of a BMRB entry; \
 count_nh_pi_contacts and residue_exposure_stats for statistics over a non-redundant set of PDB \
-chains; query_structure_geometry for anything else, in SQL.
+chains; query_structure_geometry for anything else, in SQL, including ring-current geometric \
+factors for aromatic protons (ring_protons) and the residue-level map from BMRB entities to PDB \
+chains (bmrb_residue_map).
 """
 
 
