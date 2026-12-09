@@ -104,26 +104,50 @@ On it, the current 19,829-entry run processed 934 entries in 205 s and built the
 
 ## B. Non-polymer atoms and recorded links
 
-**Status:** `EntryData.file.hetero` (ligands, metals, water; all models) and
-`EntryData.file.block` (the mmCIF block) are kept; `stages/covalent_links.py` is stubbed.
+**Status:** paused at a checkpoint (2026-12-09, branch `geometry-bc-interactions`): design settled,
+sources checked, fixtures added; **no code written yet**, `ENABLED = False`. Resume from
+"Resume here" under C (B and C are one piece of work).
 **Serves:** 6 (disulfides, metals), 10 (water, metals), 18 (metal sites).
 
-- [ ] `covalent_links`: every `_struct_conn` record (disulfides, metal coordination, covalent
-      ligands, glycosylation, crosslinks), both partners resolved, with the model-1 distance.
+- [ ] `covalent_links` (`stages/covalent_links.py`): every `_struct_conn` record (disulfides, metal
+      coordination, covalent ligands, glycosylation, crosslinks), both partners resolved, with the
+      model-1 distance.
 - [ ] Assembly copies of non-polymer atoms (the generators list non-polymer subchains too; the
-      core's `Context.copies` has only polymer chains).
-- [ ] Optionally a table of the non-polymer residues themselves (metal ions and their
-      coordination; ligand codes), if interactions doesn't cover what queries need.
+      core's `Context.copies` has only polymer chains). Planned in `stages/_hetero.py`.
+- [ ] `metal_coordination` (decided instead of a general non-polymer residue table): one row per
+      metal atom and each atom near it, any residue (protein, other polymer, ligand incl. its own
+      residue, water), so coordination number = `GROUP BY metal WHERE distance <= x`. Ligand codes
+      are visible through `interactions.b_comp_id` and `covalent_links`, so no separate ligand table.
+
+Decisions for `covalent_links`:
+- Keep **every** record (not only those touching protein): cheap, keeps options open. Partner
+  `kind`: protein, polymer (other polymer: nucleic acid), branched (glycans), ligand, metal
+  (single-atom non-polymer residue whose element is a metal, `gemmi.Element.is_metal`), water.
+  Add per-partner `element` and `alt_id`; record-level `role` (`pdbx_role`), `value_order`.
+- Resolve polymer partners by `label_asym_id` + `label_seq_id` in `data.polymer`; non-polymer by
+  `label_asym_id` + auth_seq_id + ins code in `data.file.hetero` model 1 (label_seq_id is "." for
+  them; waters share a label_asym_id).
+- Two distances: `file_distance` (`pdbx_dist_value`) and `distance` (model 1 as processed).
+  They differ where **Reduce flipped a His/Asn/Gln that the file links** (Reduce runs on the
+  polymer only, without metals or ligands; `merge_reduce_output` moves the flipped heavy atoms in
+  `data.structure`). `data.file.hetero` is cloned before Reduce, so hetero coordinates are original.
+- `distance` is null when a partner's symmetry isn't 1_555: the files (checked 4HHB, 8PAY, 1IRO,
+  5PTI) carry no `_space_group_symop` list, and gemmi's operator order is not verified to match the
+  PDB's n in `n_klm`. Also null when an atom isn't in model 1 (e.g. an alt-B atom: only the first
+  altloc is kept).
 
 Known: the 31 Asn/Gln/His residues without a Reduce flip decision (2026-12-09) are covalently
 linked (lasso and lactam peptides: 2MAI, 6OBW, 6OC2/4, 6OLD, 6V1N; covalent ligands: 2ID4, 8PAY;
 the His-Tyr crosslink of cytochrome c oxidase: 2Y69, 7COH, 1EHK, 3S8G), have incomplete rings
 (1L6U, 1L6V, 8A6M), or overlap another atom (2PE9, 1NYJ, 2BFD, 2VQP, 3KIN, 2WOL). The file's
 struct_conn records only some of these; interactions (C) should find the rest by geometry.
+Checked: 6OBW (Lys6-Asp10 lactam) has **no** struct_conn at all; 2MAI records Gly1 CA - Asn8 ND2
+(1.55 Å) and the Asn15-ILM16 link; 8PAY records His179 NE2 - LV8 CE (a covalently bound peptide,
+chain B, with non-standard ALC/LV8 residues) plus that peptide's own polymer links.
 
 ## C. Interactions
 
-**Status:** stubbed: `stages/interactions.py`.
+**Status:** paused at a checkpoint (see B). Nothing implemented yet; `ENABLED = False`.
 **Serves:** 1, 6, 10, 11, 12, 13, 18.
 
 - [ ] One neighbour search per entry (model 1, in the assembly), classifying: hydrogen bonds for
@@ -135,6 +159,88 @@ struct_conn records only some of these; interactions (C) should find the rest by
 - [ ] Ambiguity: H-bonds through Reduce-placed rotatable hydrogens (Ser/Thr/Tyr OH, Lys NH3+,
       Cys SH, water) and flipped/uncertain Asn/Gln/His carry a flag.
 - [ ] Tests with known cases (a salt bridge, a metal site, a disulfide, a water-mediated bond).
+
+### Resume here (checkpoint 2026-12-09)
+
+Done: read the framework, `structure.py`, the stubs; checked sources (below); chose fixtures and
+added them to `tests/data/bc-interactions/` (5PTI: BPTI 1.0 Å, 3 recorded disulfides, waters, the
+Arg1/Ala58 termini; 1IRO: rubredoxin 1.1 Å, Fe(Cys)4 recorded as metalc, waters; 6OBW: NMR
+lactam K6-D10 **not recorded**; 8PAY: His NE2 covalently bound to a peptide, recorded). 4HHB
+(already in tests/data) has metalc His-FE(HEM), and 1UBQ has salt bridges and waters. Baseline:
+48 passed, 2 skipped.
+
+Next steps, in order:
+1. `stages/_hetero.py`: `HetResidue` (subchain, auth_chain, auth_seq, ins_code, name, kind,
+   atom names/elements/coords; `key(prefix)` like `structure.Residue.key`, label_seq None) read
+   from `data.file.hetero[0]` (`residue.entity_type`: NonPolymer/Branched/Water); subchain→kind
+   map from `data.structure.entities`; `hetero_copies(data, context)`: for a real assembly, look
+   it up by name in `data.structure.assemblies` and make `structure.Copy`s for every generator
+   subchain that is non-polymer, per operator; for the `'asym'` context, identity copies of all;
+   `struct_conn_rows(block)` parser (`block.find_mmcif_category('_struct_conn.')`).
+2. `covalent_links.run` (decisions under B). Test on 4HHB, 1IRO, 5PTI, 8PAY.
+3. `interactions.run`. Plan:
+   - Per polymer chain and per hetero subchain, an atom "block" in the asymmetric unit frame:
+     heavy atoms from `Chain.coords/atom_names/atom_residue` (elements: re-walk gemmi model 0 in
+     `collect_chains`' order), flags donor/acceptor/fixed_h/rotor, side ambiguity, attached H
+     (Reduce: H atoms of the residue within 1.3 Å; built: `residue_donors(built=True)` N-H and
+     `ring_hydrogens` C-H), antecedent = midpoint of bonded heavy neighbours in the residue (for
+     donor/acceptor angles), and KD-trees per subset (heavy non-metal, polar, metals, rings, X-H).
+   - For each home copy h and every copy o of the context (polymer + hetero), move h's points
+     into o's frame (R = R_o^T R_h, t = R_o^T (t_h - t_o)) and query o's trees; skip pairs whose
+     bounding spheres are too far apart. No assembly-wide tree (capsids).
+   - Side a = an atom of a protein chain in its home copy; b = anything in the assembly. A
+     protein-protein interaction therefore appears from both sides; column `mirror` marks the
+     second (a is not the donor/cation/X-H; for undirected kinds, a's key > b's) so
+     `WHERE NOT mirror` counts each once. Water-mediated bonds: self-join on b's water key
+     (b_label_asym_id, b_auth_seq_id, b_ins_code, b_operator).
+   - Columns per side: residue key, atom, element, kind, operator, role (donor/acceptor/cation/
+     anion/ring/metal/bonded), h_atom, ambiguity. Plus kind, assembly_id, distance, h_distance,
+     angle, donor_angle, acceptor_angle, group_distance (salt bridge charge centres), height/
+     offset/theta (π kinds, of the heavy atom X or cation), interchain (null for non-polymer b),
+     seq_sep, mirror, recorded (covalent/disulfide/metal: struct_conn has this pair).
+   - Kinds and stored (generous) criteria, as PARAMETERS:
+     hbond: D…A ≤ 4.1 Å; donors with fixed H (backbone N, Trp NE1, Arg, Asn ND2, Gln NE2, His)
+     also H…A ≤ 3.0 Å and D-H…A ≥ 90°; rotors (Ser/Thr/Tyr O, Cys SG, Lys NZ, N-terminal N),
+     waters, ligands, non-standard residues: heavy atoms only, with the best H's measures if any.
+     One row per directed (donor heavy atom, acceptor) pair, with the H nearest the acceptor
+     (so Asn/Gln HD21/HD22 is identified). Exclude same residue, N(i)/O(i-1), covalent pairs.
+     His: with a settled Reduce decision (K/F), protonated N donor only, other N acceptor only;
+     otherwise both. Cys SG in a disulfide: acceptor only. Water and ligand N/O: both roles.
+     salt_bridge (protein groups only: Lys NZ; Arg NE/NH1/NH2; His ND1/NE2; N-terminal N of
+     label_seq_id 1; Asp, Glu, C-terminal O/OXT): min N…O ≤ 6.0 Å or centres ≤ 6.0 Å. His flagged
+     his_tautomer, or his_neutral when Reduce made it neutral.
+     metal: protein non-carbon heavy atom ≤ 3.5 Å from a metal atom (gemmi is_metal; includes FE
+     of HEM); h_atom = an H on the coordinating atom, if the structure has one (Reduce doesn't
+     see metals). metal_coordination partners: non-carbon ≤ 3.5 Å, carbon ≤ 2.4 Å (CO/CN).
+     covalent/disulfide: heavy non-metal pair ≤ r_cov(a) + r_cov(b) + 0.4 Å (gemmi covalent
+     radii), not same residue, not the C(i)-N(i+1) peptide bond; disulfide when both are Cys SG.
+     xh_pi: X…centroid ≤ 5.0 Å for N/O/S (fixed N-H also X-H…M ≥ 90°); C-H: C…M ≤ 4.5 Å and
+     C-H…M ≥ 120° (own choice, no literature check). Rings: protein aromatic rings only
+     (`residue_rings`); ligand rings need ring perception, left out. The ring side's atom is the
+     ring name (rings.ring_name).
+     cation_pi: Lys NZ or Arg CZ to ring centroid ≤ 7.0 Å.
+   - Without Reduce (built): no O-H/S-H/NH3+/C(aliphatic)-H; rows for those groups are
+     heavy-atom rows with h_atom null, so the same rows exist with and without Reduce for rotors.
+4. `metal_coordination` (in interactions.py): each metal subchain at home in the first context
+   whose assembly lists it (identity operator if present), else an identity "asym" context.
+5. Tests `tests/test_covalent_links.py`, `tests/test_interactions.py` (known cases: 1UBQ salt
+   bridge Lys27-Asp52, 5PTI disulfides and Arg1-Ala58 termini, 1IRO Fe-Cys4, 4HHB His-FE recorded,
+   6OBW lactam found but not recorded, 8PAY covalent His recorded, a water bridge); Reduce-only
+   tests skip without Reduce. Measure per-entry cost; set ENABLED = True.
+
+Sources checked this session (cite these, not memory):
+- Baker & Hubbard (1984) Prog Biophys Mol Biol 44:97: H…A < 2.5 Å and D-H…A > 120°, as MDTraj's
+  `baker_hubbard` (mdtraj/geometry/hbond.py) states and implements.
+- PLIP `plip/basic/config.py` (Schake et al. 2025 NAR; its comments cite the sources):
+  HBOND_DIST_MAX 4.1 Å = Hubbard & Haider (2001) + 0.6 Å (D…A); PICATION_DIST_MAX 6.0 Å
+  (Gallivan & Dougherty 1999, charged atom to ring centre); SALTBRIDGE_DIST_MAX 5.5 Å = Barlow &
+  Thornton (1983) + 1.5 Å, between charge centres; METAL_DIST_MAX 3.0 Å (Harding 2001);
+  WATER_BRIDGE 2.5-4.1 Å (Jiang et al. 2005, widened by -0.1/+0.5).
+- gemmi `include/gemmi/elem.hpp`: covalent radii "from Cordero et al (2008) Covalent radii
+  revisited, Dalton Trans. 2832" (C is 0.73, the sp2 value).
+
+Open questions to report: should Reduce see metals and ligands (it may protonate a metal-bound
+His N or Cys SG, or flip a metal-bound His)? This is a core (hydrogens.py) choice for the user.
 
 ## D. Side-chain groups, chi angles, rotamers
 
