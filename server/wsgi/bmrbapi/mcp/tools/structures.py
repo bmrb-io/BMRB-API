@@ -78,12 +78,13 @@ def _provenance(tool_name: str, arguments: dict, release: dict, tables: list, co
 
 def _call(method: str, path: str, json: dict = None, params=None) -> dict:
     """ Calls Reboxitory. An outage is reported to the model as a tool error it can explain, rather than
-    as a failure of BMRB's own (which would e-mail the admins on every call). """
+    as a failure of BMRB's own (which would e-mail the admins on every call). The /beta endpoints give
+    it status 503. """
 
     try:
         return reboxitory.call(method, path, json=json, params=params)
     except reboxitory.ReboxitoryUnavailable as error:
-        raise RequestException(error.message)
+        raise RequestException(error.message, status_code=503)
 
 
 def _scope(arguments: dict) -> dict:
