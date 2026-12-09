@@ -328,8 +328,10 @@ SELECT * FROM (
         for step in release_steps():
             started = time.time()
             step.run(context)
-            missing = [t for t in step.tables
-                       if not con.execute('SELECT count(*) FROM duckdb_tables() WHERE table_name = ?', [t]).fetchall()[0][0]]
+            # A definition marked 'view' is a view over other tables
+            missing = [t for t, d in step.tables.items() if not con.execute(
+                'SELECT count(*) FROM %s WHERE %s = ?' % (('duckdb_views()', 'view_name') if d.get('view')
+                                                          else ('duckdb_tables()', 'table_name')), [t]).fetchall()[0][0]]
             if missing:
                 raise RuntimeError('Release step %s did not create %s' % (step.name, ', '.join(missing)))
             logger.info('Release step %s: %s, in %.0f s', step.name,
@@ -365,7 +367,7 @@ SELECT * FROM (
         con.execute('CREATE TABLE release_info (key VARCHAR, value VARCHAR)')
         con.executemany('INSERT INTO release_info VALUES (?, ?)',
                         [[k, json.dumps(v) if not isinstance(v, str) else v] for k, v in info.items()])
-        for table in list(TABLES) + ['release_info']:
+        for table in [t for t in TABLES if not TABLES[t].get('view')] + ['release_info']:
             con.execute("COPY %s TO '%s' (FORMAT parquet, COMPRESSION zstd)"
                         % (table, building / 'parquet' / ('%s.parquet' % table)))
         con.execute('CHECKPOINT')

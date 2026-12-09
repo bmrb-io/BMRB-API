@@ -198,22 +198,19 @@ a tool per question joining across two databases (decided 2026-12-09).
       sides of aromatic rings, with both ambiguity codes, so stereo-assignment is a visible
       choice.
 
-Resume note (2026-12-09, checkpoint 1):
-- Done: `bmrb_db.py` (PDB_LINKS ported from the API, `read_links_document`, `read_links`,
-  `connect` read-only + REPEATABLE READ); `bmrb.links_from_document` split out of
-  `parse_bmrb_links`; cli `--bmrb postgres` saves the full links document as sets/bmrb-links.json
-  (re-readable with `--bmrb FILE`); key/header code and its test removed on the geometry side.
-- Next, in order: (1) test `read_links` against a Postgres fixture (same rows as the API test
-  `test_bmrb_pdb_sequences` expects); (2) API removal: `bmrb_pdb_sequences_internal` + route,
-  `REBOXITORY_LINKS`/`bmrb_pdb_sequence_*` SQL (keep `PDB_LINKS`, used by MCP tools),
-  `require_local_or_key`/`has_service_key`/`API_KEY_HEADER` (keep `require_local`, 2019),
-  `mcp/tests/test_access.py`, the endpoint test in `test_molecule_entry_tools.py`; geometry
-  README text; (3) `stages/bmrb_shifts.py`; (4) `stages/reference_shifts.py`.
-- Decisions so far: shifts of all BMRB protein entities (not only linked ones); raw text is
-  COPYed out of Postgres and converted in DuckDB with TRY_CAST (web.convert_to_numeric is plpgsql
-  with an exception block: slow over 10^7 rows); temperature/field-strength SQL ported from the
-  API's `mcp/semantics.py`; keep Entity_assembly_ID, Atom_chem_shift.ID, isotope, ambiguity set.
-  Without a readable BMRB_API_CONFIG the shift tables are created empty (tests, offline runs).
+Resume note (2026-12-09, checkpoint 2):
+- Done: `bmrb_db.py`; `read_links` checked identical to the API endpoint's SQL on the real archive
+  (relational CSVs of 2026-12-04: 14,094 link rows, 10,274 entities, same after parsing); key/header
+  code gone on the geometry side. `stages/bmrb_shifts.py` (bmrb_shifts, bmrb_shift_lists,
+  bmrb_sequences, view bmrb_shifts_mapped) and `stages/reference_shifts.py` (random_coil_shifts,
+  random_coil_corrections, shift_random_coil, shift_statistics, shift_pair_atoms, shift_pairs)
+  written and ENABLED, run on the real archive (12.3 M shifts copied and loaded in 18 s; reference
+  tables 9 s). Core change: ingest.py accepts table definitions marked 'view' (checked in
+  duckdb_views, no Parquet export).
+- Next, in order: (1) tests: tests/test_bmrb_shifts.py (Postgres fixture, skipped without PGHOST:
+  read_links rows as the API test expected, a release with 1UBQ and shifts) and a Python port of
+  the calculator's run() to check shift_random_coil; (2) API removal (see checkpoint 1 list);
+  (3) README (geometry) and API docs; (4) TODO.md final status, question table.
 - Random coil source found and checked: Kjaergaard & Poulsen 2011 (J Biomol NMR 50:157, values
   and neighbour corrections) + Kjaergaard, Brander & Poulsen 2011 (49:139, temperature
   coefficients, Gly-specific corrections, pH), as tabulated in the authors' JavaScript calculator:
