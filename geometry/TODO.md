@@ -65,7 +65,7 @@ Principles:
 | G | Ensembles, cross-entry comparisons | `geometry-g-ensembles` | stubbed |
 | H | NMR restraints | `geometry-h-restraints` | stubbed |
 | I | Deposited protonation states | `geometry-di-sidechains` | stubbed |
-| J | MCP and `/beta` REST endpoints, documentation | `geometry-j-beta-api` | endpoints done; docs to do |
+| J | MCP and `/beta` REST endpoints, documentation | `geometry-j-beta-api` | stubbed |
 | K | Integration, deployment, first full ingest | `geometry` | in progress |
 
 ---
