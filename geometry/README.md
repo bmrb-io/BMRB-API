@@ -176,14 +176,38 @@ entry's mapped PDB entities and chains, and with `residues=true` the residue map
 When `BMRB_API_CONFIG` can be read, each release also copies from BMRB's database every assigned
 chemical shift of every protein entity in BMRB (`bmrb_shifts`, about 12 million rows; linked to a
 PDB entry or not), each shift list's conditions (`bmrb_shift_lists`: pH, temperature in K, pressure,
-ionic strength, field strengths, as the API's MCP tools report them) and the protein sequences
+ionic strength, field strengths) and the protein sequences
 (`bmrb_sequences`), so a shift joins to any geometry in one query: `bmrb_shifts_mapped` (a view)
 adds the PDB residue key to each shift. Reference tables are built from them: random-coil shifts
 with neighbour, temperature and pH corrections (Kjaergaard & Poulsen 2011; `random_coil_shifts`,
 `random_coil_corrections`, and `shift_random_coil` with every backbone shift's secondary shift),
 `shift_statistics` (by residue, atom and DSSP class of the mapped residue) and `shift_pairs`
 (geminal protons, methyl groups and ring sides side by side with their ambiguity codes). Without
-the configuration these tables are empty, and `release.json` says why. `GET /v1/tables` describes
+the configuration these tables are empty, and `release.json` says why.
+
+pH is given as its H2O equivalent, so samples in H2O and in D2O can be compared (protonation
+states). A pH-meter reading in D2O (pH*) is converted with Krężel & Bal (2004), pH = 0.929 pH* +
+0.42 (`ph_conversions` holds the constants and the citation). A value counts as pH* when its type
+or unit says so, or when it says pH and every sample behind the list is at least 90 % D2O (by the
+samples' `Solvent_system` text; `ph_scale_assumed` marks these). Values recorded as pD are not
+converted yet (`ph` is null; it would need Glasoe & Long's pD = pH* + 0.40, not yet checked
+against the paper). The deposited value, its type and unit, the scale it was taken as, the
+conversion and the solvents are all columns of `bmrb_shift_lists`, so a query can apply its own
+rule. The API's MCP tools still report pH as deposited.
+
+### Random Coil Index
+
+`rci_residues` holds the Random Coil Index (Berjanskii & Wishart 2005, J Am Chem Soc
+127:14970-14971) of every BMRB protein shift list, per residue and copy of the entity, with the
+model-free S², NMR ensemble RMSD and MD RMSD that RCI predicts from it: a shift-based estimate of
+flexibility beside the spread of the deposited models (`bond_order`, `ensemble_residues`), joined
+through `bmrb_residue_map`. It is computed by the Wishart lab's own program, ported to Python 3
+(checked against the Python 2 original on 167 shift lists), with its own settings, from the
+backbone shifts in `bmrb_shifts`. RCI knows only the 20 standard residues, so any other residue
+(caps, modified or D residues) is left out of its input and has no row. `rci_lists` says whether
+RCI ran on each list and what was left out. The program is not in this repository (it has no
+licence text): set `GEOMETRY_RCI_DIR` (compose mounts it at `/rci`); without it these tables
+are empty. `GET /v1/tables` describes
 every column.
 
 ### NMR restraints

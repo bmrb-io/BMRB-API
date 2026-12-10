@@ -530,16 +530,19 @@ bond_order, backbone) and `stages/structure_pairs.py` enabled, tested on 1L2Y, 1
 - [ ] Perhaps: aromatic C-H vectors in bond_order (left out: Reduce flips and ring relabelling).
 - [ ] Both S² versions (user, 2026-12-10): add the one without self-pairs, (N·S² − 1)/(N − 1),
       as a column; Lange's stays the default.
-- [ ] RCI (Berjanskii & Wishart 2005) per residue from BMRB shifts, as another flexibility
-      estimate. The user's copy: /projects/BMRB/software/rci/ (Python 2, no licence text). Ported
-      to Python 3 (user, 2026-12-10) in ~/git/rci-python3 (local git, kept out of this repository
-      for the licence): 167 inputs from 140 random entries give the original's results to its
-      printed precision, 8 fail in both (non-standard residues, a one-shift list). Input: no
-      NMR-STAR 2.1 files (user): the service writes RCI's minimal shift table (the format its -sh
-      option writes) from the shifts it has loaded, per shift list and chain, leaving out residues
-      other than the 20 standard ones (their RCI null). Still to do: where the image gets the port
-      (a mount, like the archive), and the stage itself. TALOS-N also reports an RCI-based S²
-      (NMRPipe's licence; a binary), an alternative if the port is not wanted.
+- [x] RCI (Berjanskii & Wishart 2005) per residue from BMRB shifts, as another flexibility
+      estimate (2026-12-10, uncommitted until asked): `stages/rci.py`, tables rci_residues and
+      rci_lists, a release step after bmrb_shifts. The Wishart lab's program, ported to Python 3
+      (the user's ~/git/rci-python3, local git; on the server it is to be copied to
+      /projects/BMRB/software/rci/python3, which the box can't write). Compose mounts
+      GEOMETRY_RCI_DIR at /rci (REBOXITORY_RCI_DIR); without it the tables are empty. Input from
+      bmrb_shifts/bmrb_sequences per list and entity_assembly_id, in RCI's -sh format (no
+      NMR-STAR 2.1, the user's decision); non-standard residues left out. Port validated: 167
+      inputs from 140 random entries give the original's results to its printed precision, 8 fail
+      in both; tests/test_rci.py checks the stage against the original on ubiquitin (BMRB 6457)
+      and skips without the port. TALOS-N also reports an RCI-based S² (NMRPipe licence, a
+      binary), if the port is ever not wanted.
+- [ ] Time RCI over all of BMRB on the server (0.2-0.5 s a list, ~15k-20k lists, in parallel).
 
 Decisions (2026-12-10):
 - Coordinates are the deposited heavy atoms (`sidechains.deposited_structure`), so Reduce's
@@ -1016,6 +1019,10 @@ branch (none of it deployed yet, and nothing yet run with Reduce or at full scal
     converted. Label rules: pD if Type or Val_units says pD, pH* if either says pH*, and "pH" in a
     sample whose solvent is all D2O is taken as pH* (flagged as assumed). BMRB, 2026-12-10:
     16,624 rows pH/pH, ~350 with pH* in Type or units, ~165 with pD. Documented to endpoint users.
+    Done (2026-12-10, uncommitted until asked): bmrb_shift_lists.ph is the H2O equivalent, with
+    ph_deposited(_type/_units), ph_scale(_assumed), ph_conversion, solvent_systems,
+    solvent_source, d2o_only; table ph_conversions holds the constants and citation. The API's own
+    MCP tools (server/.../mcp/semantics.py) still report pH as deposited: bring them in step?
   - (F) Load BMRB's measured order parameters.
 - 2026-12-09 (user): Reduce gets the metals, waters (and, by extension, ligands: heme irons) as
   context. NMR restraint distances are stored for every model. The server's wwPDB mirror should

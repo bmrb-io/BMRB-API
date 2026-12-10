@@ -49,7 +49,8 @@ TABLES = {
                         'Ambiguity_code', 'Ambiguity_set_ID'],
     'Assigned_chem_shift_list': ['Entry_ID', 'ID', 'Sample_condition_list_ID'],
     'Sample_condition_variable': ['Entry_ID', 'Sample_condition_list_ID', 'Type', 'Val', 'Val_units'],
-    'Chem_shift_experiment': ['Entry_ID', 'Assigned_chem_shift_list_ID', 'Experiment_ID'],
+    'Chem_shift_experiment': ['Entry_ID', 'Assigned_chem_shift_list_ID', 'Experiment_ID', 'Sample_ID'],
+    'Sample': ['Entry_ID', 'ID', 'Solvent_system'],
     'Experiment': ['Entry_ID', 'ID', 'NMR_spectrometer_ID'],
     'NMR_spectrometer': ['Entry_ID', 'ID', 'Field_strength'],
 }
@@ -101,13 +102,25 @@ def _rows() -> dict:
         ],
         'Assembly_db_link': [('204', 'PDB', '4LYZ', 'yes', 'Lysozyme crystal structure')],
         'Atom_chem_shift': shifts,
-        'Assigned_chem_shift_list': [('201', '1', '1'), ('201', '2', '2'), ('205', '1', '1'), ('206', '1', '1')],
+        'Assigned_chem_shift_list': [('201', '1', '1'), ('201', '2', '2'), ('205', '1', '1'), ('206', '1', '1'),
+                                     ('207', '1', '1'), ('207', '2', '2'), ('207', '3', '3'), ('208', '1', '1'),
+                                     ('208', '2', '2')],
         'Sample_condition_variable': [('201', '1', 'pH', '7.0', 'pH'), ('201', '1', 'temperature', '25', 'C'),
                                       ('201', '1', 'pressure', '1', 'atm'),
                                       ('201', '1', 'ionic strength', '150', 'mM'),
                                       ('201', '2', 'temperature', '310', 'K'), ('201', '2', 'pH', '5.5', 'pH'),
-                                      ('206', '1', 'temperature', '5', 'K')],
-        'Chem_shift_experiment': [('201', '1', '1')],
+                                      ('206', '1', 'temperature', '5', 'K'),
+                                      # 207: "pH" in a D2O sample (list 1), pH* by type (list 2), pD by unit
+                                      #  (list 3, also an H2O sample); 208: no samples linked, the entry's
+                                      #  samples are H2O and D2O; list 2 a "pH" with pH*-labelled units
+                                      ('207', '1', 'pH', '6.5', 'pH'), ('207', '2', 'pH*', '7.0', 'n/a'),
+                                      ('207', '3', 'pH', '7.4', 'pD'), ('208', '1', 'pH', '6.0', 'pH'),
+                                      ('208', '2', 'pH', '5.0', 'pH*')],
+        'Chem_shift_experiment': [('201', '1', '1', '1'), ('207', '1', '1', '1'), ('207', '2', '1', '2'),
+                                  ('207', '3', '1', '3')],
+        'Sample': [('201', '1', '90% H2O/10% D2O'), ('207', '1', '100% D2O'), ('207', '2', '99.9% D2O'),
+                   ('207', '3', '90% H2O/10% D2O or 100% D2O'), ('208', '1', '95% H2O/5% D2O'),
+                   ('208', '2', 'D2O')],
         'Experiment': [('201', '1', '1')],
         'NMR_spectrometer': [('201', '1', '600'), ('201', '2', '18.8 T')],
     }
@@ -212,6 +225,35 @@ def test_shift_lists(release):
     flagged = con.execute("SELECT temperature_k, temperature_flag FROM bmrb_shift_lists WHERE entry_id = '206'").fetchone()
     assert flagged[0] == 5.0 and 'probably' in flagged[1]
     assert con.execute("SELECT n_shifts FROM bmrb_shift_lists WHERE entry_id = '205'").fetchone() == (0,)
+
+
+def test_ph_scales(release):
+    _, con = release
+    rows = {(r[0], r[1]): r[2:] for r in con.execute(
+        "SELECT entry_id, assigned_chem_shift_list_id, ph, ph_deposited, ph_deposited_type, ph_scale, "
+        "ph_scale_assumed, ph_conversion, solvent_systems, solvent_source, d2o_only FROM bmrb_shift_lists "
+        "WHERE entry_id IN ('201', '207', '208')").fetchall()}
+    # An H2O sample: as deposited
+    assert rows[('201', 1)] == (7.0, 7.0, 'pH', 'pH', False, 'as deposited', ['90% H2O/10% D2O'],
+                                'shift list experiments', False)
+    # "pH" in a D2O sample: taken as pH*, converted with Krężel & Bal
+    assert rows[('207', 1)][0] == pytest.approx(0.929 * 6.5 + 0.42)
+    assert rows[('207', 1)][1:] == (6.5, 'pH', 'pH*', True, 'krezel_bal_2004', ['100% D2O'],
+                                    'shift list experiments', True)
+    # Labelled pH*: converted, not assumed
+    assert rows[('207', 2)][0] == pytest.approx(0.929 * 7.0 + 0.42) and rows[('207', 2)][3:5] == ('pH*', False)
+    # Labelled pD by its unit: not converted; "... or 100% D2O" names two D2O fractions, so not D2O-only
+    assert rows[('207', 3)][0] is None and rows[('207', 3)][3:6] == ('pD', False, 'not converted')
+    assert rows[('207', 3)][8] is False
+    # No samples linked: the entry's, one of which is H2O, so not D2O-only; "pH*" units count
+    assert rows[('208', 1)][:6] == (6.0, 6.0, 'pH', 'pH', False, 'as deposited')
+    assert rows[('208', 1)][6:] == (['95% H2O/5% D2O', 'D2O'], 'all samples in the entry', False)
+    assert rows[('208', 2)][0] == pytest.approx(0.929 * 5.0 + 0.42) and rows[('208', 2)][3:5] == ('pH*', False)
+    # No pH deposited: every pH column empty
+    assert con.execute("SELECT ph, ph_scale, ph_scale_assumed, ph_conversion FROM bmrb_shift_lists "
+                       "WHERE entry_id = '206'").fetchone() == (None, None, False, None)
+    assert con.execute("SELECT conversion, slope, intercept FROM ph_conversions").fetchall() == \
+        [('krezel_bal_2004', 0.929, 0.42)]
 
 
 def test_shifts_with_geometry(release):

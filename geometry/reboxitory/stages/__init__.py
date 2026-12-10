@@ -52,6 +52,7 @@ RELEASE_STEP_MODULES = (
     'reference_shifts',
     'calibrations',
     'structure_pairs',
+    'rci',
 )
 
 

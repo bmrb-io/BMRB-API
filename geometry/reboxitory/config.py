@@ -31,6 +31,9 @@ class Settings:
     #  stages/bmrb_shifts.py)
     bmrb_api_config: Path = field(default_factory=lambda: Path(os.environ.get('BMRB_API_CONFIG',
                                                                               '/config/configuration.json')))
+    # The Python 3 port of the Wishart lab's RCI (stages/rci.py): a directory holding
+    #  rci_v_1n_10_6_12_A.py, stats.py, pstat.py and Total_average_coeff_all. Empty: no RCI
+    rci_dir: str = field(default_factory=lambda: os.environ.get('REBOXITORY_RCI_DIR', ''))
     mkdssp: str = field(default_factory=lambda: os.environ.get('REBOXITORY_MKDSSP', 'mkdssp'))
     # Reduce, which adds the hydrogens, and its het dictionary (empty: the one it was built with)
     reduce: str = field(default_factory=lambda: os.environ.get('REBOXITORY_REDUCE', 'reduce'))

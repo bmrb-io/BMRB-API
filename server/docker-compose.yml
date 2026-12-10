@@ -91,12 +91,16 @@ services:
       REBOXITORY_REDUCE_TIMEOUT: "${GEOMETRY_REDUCE_TIMEOUT:-900}"
       REBOXITORY_NMR_DATA: "${GEOMETRY_NMR_DATA:-}"
       REBOXITORY_NMR_RESTRAINTS_V2: "${GEOMETRY_NMR_RESTRAINTS_V2:-}"
+      REBOXITORY_RCI_DIR: /rci
       BMRB_API_CONFIG: /config/configuration.json
     volumes:
       - "${GEOMETRY_DATA_DIR:?Set GEOMETRY_DATA_DIR in server/.env (see .env.example)}:/data"
       - "${PDB_ARCHIVE:?Set PDB_ARCHIVE in server/.env (see .env.example)}:/archive:ro"
       - "${GEOMETRY_PISCES_DIR:-./geometry-pisces}:/pisces"
       - /projects/BMRB/public/api/configuration.json:/config/configuration.json:ro
+      # RCI (the Wishart lab's program, ported to Python 3; not in this repository, as it has no
+      #  licence): stages/rci.py runs it on every BMRB shift list. Without it the RCI tables are empty
+      - "${GEOMETRY_RCI_DIR:-/projects/BMRB/software/rci/python3}:/rci:ro"
       # Postgres's socket directory, as for webapi
       - "${POSTGRES_SOCKET_DIR:-/var/run/postgresql}:/var/run/postgresql"
     # The host's network, not the compose one: the ingest needs nothing on that network, and this

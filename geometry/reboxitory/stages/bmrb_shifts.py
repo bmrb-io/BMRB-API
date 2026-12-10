@@ -12,6 +12,13 @@ empty, and release.json says why.
 Conventions follow the BMRB API's MCP tools (server/wsgi/bmrbapi/mcp/semantics.py), whose SQL is
 repeated here: temperatures in K, those deposited in °C converted, those recorded in K but below
 150 K flagged and not changed; field strengths as the 1H frequency in MHz, parsed from free text.
+
+pH (user, 2026-12-10): bmrb_shift_lists.ph is the H2O-equivalent pH. A value labelled pH* (in its
+type or its unit), or labelled pH in a sample whose solvent is all D2O (at least D2O_ONLY_PERCENT
+% D2O in every sample behind the list), is a pH-meter reading in D2O, converted with Krężel & Bal
+(2004): pH = 0.929 pH* + 0.42 (PH_CONVERSIONS, checked against the paper's abstract, PMID
+14659645). A value labelled pD is not converted: undoing pD = pH* + 0.40 needs Glasoe & Long
+(1960), not yet checked. The value, its labels and the solvents are kept beside it.
 """
 
 import logging
@@ -29,6 +36,19 @@ logger = logging.getLogger(__name__)
 ENABLED = True
 
 LD = pa.list_(D)
+
+# H2O-equivalent pH from a pH-meter reading in D2O (pH*): pH = slope * pH* + intercept
+PH_CONVERSIONS = [
+    {'conversion': 'krezel_bal_2004', 'from_scale': 'pH*', 'to_scale': 'pH (H2O equivalent)', 'slope': 0.929,
+     'intercept': 0.42,
+     'citation': 'Krężel A, Bal W (2004) A formula for correlating pKa values determined in D2O and H2O. J Inorg '
+                 'Biochem 98:161-166. doi:10.1016/j.jinorgbio.2003.10.001',
+     'checked': 'Against the abstract (PubMed 14659645, 2026-12-10): "A linear correlation between pH-meter '
+                'readings in equivalent D2O and H2O solutions ... pKH=0.929pKH*+0.42".'},
+]
+KREZEL_BAL = PH_CONVERSIONS[0]
+# A sample this much D2O or more counts as D2O (a "pH" measured in it is a pH* reading); our threshold
+D2O_ONLY_PERCENT = 90
 
 LIST_KEY = 'Assigned_chem_shift_list_ID: the shift list, measured under one set of sample conditions ' \
            '(bmrb_shift_lists). Don\'t mix shifts of different lists unless that is the intent.'
@@ -76,7 +96,25 @@ SHIFT_TABLES = {
             ('entry_id', S, 'BMRB entry ID.'),
             ('assigned_chem_shift_list_id', I, 'Assigned_chem_shift_list_ID.'),
             ('sample_condition_list_id', I, 'The sample condition list the conditions come from.'),
-            ('ph', D, 'pH (sample condition of type "pH"; pD and pH* are not read).'),
+            ('ph', D, 'pH, H2O equivalent: as deposited for a pH; for a pH* (a pH-meter reading in D2O, labelled '
+                      'so or assumed: ph_scale) %s * pH* + %s (Krężel & Bal 2004, ph_conversions); null for a pD '
+                      '(not converted yet) or when none was deposited.' % (KREZEL_BAL['slope'], KREZEL_BAL['intercept'])),
+            ('ph_deposited', D, 'The pH-type value as deposited (Sample_condition_variable of type pH, pH* or pD; '
+                                'pH first if there are several).'),
+            ('ph_deposited_type', S, 'Its Type as deposited ("pH", "pH*" or "pD").'),
+            ('ph_deposited_units', S, 'Its Val_units as deposited (often "pH" whatever the type, or "n/a").'),
+            ('ph_scale', S, 'What the deposited value is taken to be: "pD" if its type or unit says pD; "pH*" if '
+                            'either says pH*, or if it says pH and every sample behind the list is at least %d %% '
+                            'D2O (ph_scale_assumed); else "pH".' % D2O_ONLY_PERCENT),
+            ('ph_scale_assumed', B, 'ph_scale is "pH*" only because the sample is D2O (the value was labelled pH).'),
+            ('ph_conversion', S, 'How ph was obtained: "as deposited", "krezel_bal_2004", or "not converted" (pD).'),
+            ('solvent_systems', LS, 'Sample.Solvent_system (free text) of the samples behind the list (see '
+                                    'solvent_source), such as "90% H2O/10% D2O".'),
+            ('solvent_source', S, '"shift list experiments" (samples of the experiments linked to the list) or "all '
+                                  'samples in the entry" when none are linked; null when there are none.'),
+            ('d2o_only', B, 'Every one of those samples is at least %d %% D2O (parsed from "N%% D2O", or "D2O" '
+                            'alone; a text naming several D2O fractions, such as "... or 100%% D2O", counts as not). '
+                            'Null without samples.' % D2O_ONLY_PERCENT),
             ('temperature_k', D, 'Temperature, K. Values deposited in °C are converted (+273.15); values with '
                                  'another unit, ranges and blanks are null.'),
             ('temperature_raw', S, 'The temperature as deposited, value and unit.'),
@@ -97,6 +135,20 @@ SHIFT_TABLES = {
             ('experiment_count', I, 'Experiments linked to the list.'),
             ('n_shifts', I, 'Rows of the list in bmrb_shifts (protein shifts only; 0 for lists of nucleic acids '
                             'or ligands only).'),
+        ],
+    },
+    'ph_conversions': {
+        'description': 'The published conversions bmrb_shift_lists.ph uses, with their citations: pH = slope * '
+                       'value + intercept.',
+        'order': 'conversion',
+        'columns': [
+            ('conversion', S, 'Its name, as in bmrb_shift_lists.ph_conversion.'),
+            ('from_scale', S, 'The scale converted from.'),
+            ('to_scale', S, 'The scale converted to.'),
+            ('slope', D, 'Slope.'),
+            ('intercept', D, 'Intercept.'),
+            ('citation', S, 'Where it is from.'),
+            ('checked', S, 'How it was checked against the source.'),
         ],
     },
     'bmrb_sequences': {
@@ -205,7 +257,8 @@ END""".format(v=value, ratio=PROTON_MHZ_PER_TESLA)
 #  strength as number and unit rather than one text, and the arrays as JSON for the CSV
 SHIFT_LISTS_SQL = """
 SELECT acl."Entry_ID", acl."ID", acl."Sample_condition_list_ID",
-       cond.ph, cond.temperature_k, cond.temperature_raw, cond.pressure, cond.pressure_units,
+       web.convert_to_numeric(cond.ph_val), cond.temperature_k, cond.temperature_raw, cond.pressure,
+       cond.pressure_units,
        cond.ionic_strength, cond.ionic_strength_units,
        array_to_json(CASE WHEN fields.field_strengths_mhz IS NOT NULL THEN fields.field_strengths_mhz
                           ELSE coalesce(entry_fields.field_strengths_mhz, '{{}}') END),
@@ -214,11 +267,17 @@ SELECT acl."Entry_ID", acl."ID", acl."Sample_condition_list_ID",
        CASE WHEN fields.field_strengths_mhz IS NOT NULL THEN 'shift list experiments'
             WHEN entry_fields.field_strengths_mhz IS NOT NULL THEN 'all spectrometers in the entry'
             END,
-       coalesce(fields.experiment_count, 0)
+       coalesce(fields.experiment_count, 0),
+       cond.ph_val, cond.ph_type, cond.ph_units,
+       array_to_json(coalesce(solvents.solvents, entry_solvents.solvents, '{{}}')),
+       CASE WHEN solvents.solvents IS NOT NULL THEN 'shift list experiments'
+            WHEN entry_solvents.solvents IS NOT NULL THEN 'all samples in the entry' END
 FROM macromolecules."Assigned_chem_shift_list" AS acl
 LEFT JOIN (
     SELECT scv."Entry_ID", scv."Sample_condition_list_ID",
-           max(web.convert_to_numeric(scv."Val")) FILTER (WHERE scv."Type" = 'pH') AS ph,
+           (array_agg(scv."Val" ORDER BY {ph_order}) FILTER (WHERE {ph_type}))[1] AS ph_val,
+           (array_agg(scv."Type" ORDER BY {ph_order}) FILTER (WHERE {ph_type}))[1] AS ph_type,
+           (array_agg(scv."Val_units" ORDER BY {ph_order}) FILTER (WHERE {ph_type}))[1] AS ph_units,
            max({temperature}) FILTER (WHERE scv."Type" = 'temperature') AS temperature_k,
            max(concat_ws(' ', scv."Val", scv."Val_units")) FILTER (WHERE scv."Type" = 'temperature')
                AS temperature_raw,
@@ -243,6 +302,19 @@ LEFT JOIN (
     GROUP BY cse."Entry_ID", cse."Assigned_chem_shift_list_ID"
 ) AS fields ON fields."Entry_ID" = acl."Entry_ID" AND fields."Assigned_chem_shift_list_ID" = acl."ID"
 LEFT JOIN (
+    SELECT cse."Entry_ID", cse."Assigned_chem_shift_list_ID",
+           array_agg(DISTINCT smp."Solvent_system") FILTER (WHERE smp."Solvent_system" IS NOT NULL) AS solvents
+    FROM macromolecules."Chem_shift_experiment" AS cse
+    JOIN macromolecules."Sample" AS smp ON smp."Entry_ID" = cse."Entry_ID" AND smp."ID" = cse."Sample_ID"
+    GROUP BY cse."Entry_ID", cse."Assigned_chem_shift_list_ID"
+) AS solvents ON solvents."Entry_ID" = acl."Entry_ID" AND solvents."Assigned_chem_shift_list_ID" = acl."ID"
+LEFT JOIN (
+    SELECT smp."Entry_ID",
+           array_agg(DISTINCT smp."Solvent_system") FILTER (WHERE smp."Solvent_system" IS NOT NULL) AS solvents
+    FROM macromolecules."Sample" AS smp
+    GROUP BY smp."Entry_ID"
+) AS entry_solvents ON entry_solvents."Entry_ID" = acl."Entry_ID"
+LEFT JOIN (
     SELECT spec."Entry_ID",
            array_agg(DISTINCT {field} ORDER BY {field}) FILTER (WHERE {field} IS NOT NULL) AS field_strengths_mhz,
            array_agg(DISTINCT spec."Field_strength") FILTER (WHERE spec."Field_strength" IS NOT NULL)
@@ -251,7 +323,9 @@ LEFT JOIN (
     GROUP BY spec."Entry_ID"
 ) AS entry_fields ON entry_fields."Entry_ID" = acl."Entry_ID"
 """.format(temperature=_temperature_k('scv."Val"', 'scv."Val_units"'),
-           field=_field_strength_mhz('spec."Field_strength"'))
+           field=_field_strength_mhz('spec."Field_strength"'),
+           ph_type="""lower(trim(scv."Type")) IN ('ph', 'ph*', 'pd')""",
+           ph_order='CASE lower(trim(scv."Type")) WHEN \'ph\' THEN 1 WHEN \'ph*\' THEN 2 ELSE 3 END, scv."Val"')
 
 # --------------------------------------------------------------------------------------------------------
 # DuckDB side: typed tables from the copied text
@@ -305,25 +379,59 @@ WITH lists AS (
          TRY_CAST(c7 AS DOUBLE) AS pressure, {pressure_units} AS pressure_units,
          TRY_CAST(c9 AS DOUBLE) AS ionic_strength, {ionic_units} AS ionic_strength_units,
          from_json(c11, '["DOUBLE"]') AS field_strengths_mhz, from_json(c12, '["VARCHAR"]') AS field_strengths_raw,
-         {source} AS field_strength_source, {experiments} AS experiment_count
+         {source} AS field_strength_source, {experiments} AS experiment_count,
+         {ph_type} AS ph_deposited_type, {ph_units} AS ph_deposited_units,
+         from_json(c18, '["VARCHAR"]') AS solvent_systems, {solvent_source} AS solvent_source
   FROM read_csv(?, header = false, all_varchar = true, quote = '"', escape = '"', new_line = '\\n',
                 columns = {{{columns}}})
+),
+solvents AS (
+  -- Percent D2O of each sample: "N% D2O" once in the text, or "D2O" alone; else null
+  SELECT *, list_transform(solvent_systems, lambda t: CASE
+             WHEN len(regexp_extract_all(t, '([0-9]+(?:\\.[0-9]+)?)\\s*%\\s*[Dd]2[Oo]', 1)) = 1
+                 THEN TRY_CAST(regexp_extract(t, '([0-9]+(?:\\.[0-9]+)?)\\s*%\\s*[Dd]2[Oo]', 1) AS DOUBLE)
+             WHEN regexp_matches(t, '^\\s*[Dd]2[Oo]\\s*$') THEN 100.0 END) AS d2o_percents
+  FROM lists
+),
+scales AS (
+  SELECT *,
+         CASE WHEN len(d2o_percents) > 0
+              THEN len(list_filter(d2o_percents, lambda x: x IS NULL OR x < {d2o_only})) = 0 END AS d2o_only,
+         CASE WHEN lower(ph_deposited_type) = 'pd' OR lower(ph_deposited_units) = 'pd' THEN 'pD'
+              WHEN lower(ph_deposited_type) = 'ph*' OR lower(ph_deposited_units) = 'ph*' THEN 'pH*'
+              WHEN ph_deposited_type IS NOT NULL THEN 'pH' END AS ph_label
+  FROM solvents
+),
+converted AS (
+  SELECT *,
+         CASE WHEN ph_label = 'pH' AND d2o_only THEN 'pH*' ELSE ph_label END AS ph_scale,
+         coalesce(ph_label = 'pH' AND d2o_only, false) AS ph_scale_assumed
+  FROM scales
 )
-SELECT l.entry_id, l.assigned_chem_shift_list_id, l.sample_condition_list_id, l.ph, l.temperature_k,
-       l.temperature_raw,
+SELECT l.entry_id, l.assigned_chem_shift_list_id, l.sample_condition_list_id,
+       CASE l.ph_scale WHEN 'pH' THEN l.ph WHEN 'pH*' THEN {slope} * l.ph + {intercept} END AS ph,
+       l.ph AS ph_deposited, l.ph_deposited_type, l.ph_deposited_units,
+       CASE WHEN l.ph IS NOT NULL THEN l.ph_scale END AS ph_scale,
+       l.ph IS NOT NULL AND l.ph_scale_assumed AS ph_scale_assumed,
+       CASE WHEN l.ph IS NULL THEN NULL WHEN l.ph_scale = 'pH' THEN 'as deposited'
+            WHEN l.ph_scale = 'pH*' THEN '{conversion}' ELSE 'not converted' END AS ph_conversion,
+       l.solvent_systems, l.solvent_source, l.d2o_only,
+       l.temperature_k, l.temperature_raw,
        CASE WHEN l.temperature_k < {implausible} THEN 'recorded in K but below {implausible} K; probably °C' END
            AS temperature_flag,
        l.pressure, l.pressure_units, l.ionic_strength, l.ionic_strength_units, l.field_strengths_mhz,
        l.field_strengths_raw, l.field_strength_source, l.experiment_count,
        coalesce(n.n_shifts, 0)::INTEGER AS n_shifts
-FROM lists AS l
+FROM converted AS l
 LEFT JOIN (SELECT entry_id, assigned_chem_shift_list_id, count(*) AS n_shifts FROM bmrb_shifts GROUP BY ALL) AS n
        ON n.entry_id = l.entry_id AND n.assigned_chem_shift_list_id = l.assigned_chem_shift_list_id
 WHERE l.entry_id IS NOT NULL AND l.assigned_chem_shift_list_id IS NOT NULL
 ORDER BY l.entry_id, l.assigned_chem_shift_list_id""".format(
     entry=_text('c1'), list_id=_int('c2'), conditions=_int('c3'), temperature_raw=_text('c6'),
     pressure_units=_text('c8'), ionic_units=_text('c10'), source=_text('c13'), experiments=_int('c14'),
-    implausible=IMPLAUSIBLE_TEMPERATURE_K, columns=', '.join("'c%d': 'VARCHAR'" % i for i in range(1, 15)))
+    implausible=IMPLAUSIBLE_TEMPERATURE_K, columns=', '.join("'c%d': 'VARCHAR'" % i for i in range(1, 20)),
+    ph_type=_text('c16'), ph_units=_text('c17'), solvent_source=_text('c19'), d2o_only=D2O_ONLY_PERCENT,
+    slope=KREZEL_BAL['slope'], intercept=KREZEL_BAL['intercept'], conversion=KREZEL_BAL['conversion'])
 
 
 def _copy_out(connection, query: str, path: Path) -> None:
@@ -343,6 +451,18 @@ def _create_empty(con, tables: dict) -> None:
         con.register('empty_arrow', empty)
         con.execute('CREATE TABLE %s AS SELECT * FROM empty_arrow' % name)
         con.unregister('empty_arrow')
+
+
+def _create_ph_conversions(con) -> None:
+    """ The published conversions, whether or not BMRB's database could be read. """
+
+    columns = SHIFT_TABLES['ph_conversions']['columns']
+    names = [c for c, _, _ in columns]
+    con.execute('DROP TABLE IF EXISTS ph_conversions')
+    con.execute('CREATE TABLE ph_conversions (%s)' % ', '.join(
+        '%s %s' % (c, 'DOUBLE' if k == D else 'VARCHAR') for c, k, _ in columns))
+    con.executemany('INSERT INTO ph_conversions VALUES (%s)' % ', '.join('?' * len(names)),
+                    [[row[c] for c in names] for row in PH_CONVERSIONS])
 
 
 def create_views(con) -> None:
@@ -388,6 +508,7 @@ def run(context) -> None:
         # No BMRB database to read: the tables exist, empty, and release.json says why
         logger.warning('No BMRB shifts in this release: %s', error)
         _create_empty(context.con, SHIFT_TABLES)
+        _create_ph_conversions(context.con)
         create_views(context.con)
         context.info['bmrb_shifts'] = {'source': None, 'note': str(error)}
         return
@@ -398,6 +519,7 @@ def run(context) -> None:
         (context.building / 'bmrb-shifts.tmp').rmdir()
     except OSError:
         pass
+    _create_ph_conversions(context.con)
     create_views(context.con)
     context.info['bmrb_shifts'] = {'source': source, **info}
 
