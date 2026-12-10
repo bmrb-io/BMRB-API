@@ -93,8 +93,10 @@ services:
       - "${PDB_ARCHIVE:?Set PDB_ARCHIVE in server/.env (see .env.example)}:/archive:ro"
       - "${GEOMETRY_PISCES_DIR:-./geometry-pisces}:/pisces"
       - /projects/BMRB/public/api/configuration.json:/config/configuration.json:ro
-    networks:
-      - bmrbapi_network
+    # The host's network, not the compose one: the host firewall rejects connections from the
+    #  compose network to Postgres on 172.17.0.1, and the ingest needs nothing on that network
+    #  (only Postgres, the archive and the internet)
+    network_mode: host
 
 networks:
   bmrbapi_network:
