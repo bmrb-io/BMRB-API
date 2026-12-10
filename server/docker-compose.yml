@@ -36,6 +36,10 @@ services:
       GEOMETRY_URL: "http://geometry:8100"
     volumes:
       - /projects/BMRB/public/api/configuration.json:/opt/wsgi/bmrbapi/configuration.json
+      # The host's Postgres socket directory: with "host": "/var/run/postgresql" in the configuration's
+      #  "postgres" block, the API connects without TCP, so no firewall rule or listen address is
+      #  needed, and Postgres and Docker can start in either order
+      - "${POSTGRES_SOCKET_DIR:-/var/run/postgresql}:/var/run/postgresql"
       - /projects/BMRB/depositions/timedomain_upload:/projects/BMRB/depositions/timedomain_upload
     networks:
       - bmrbapi_network
@@ -93,9 +97,11 @@ services:
       - "${PDB_ARCHIVE:?Set PDB_ARCHIVE in server/.env (see .env.example)}:/archive:ro"
       - "${GEOMETRY_PISCES_DIR:-./geometry-pisces}:/pisces"
       - /projects/BMRB/public/api/configuration.json:/config/configuration.json:ro
-    # The host's network, not the compose one: the host firewall rejects connections from the
-    #  compose network to Postgres on 172.17.0.1, and the ingest needs nothing on that network
-    #  (only Postgres, the archive and the internet)
+      # Postgres's socket directory, as for webapi
+      - "${POSTGRES_SOCKET_DIR:-/var/run/postgresql}:/var/run/postgresql"
+    # The host's network, not the compose one: the ingest needs nothing on that network, and this
+    #  also reaches a Postgres on the host over TCP if the configuration names an address rather
+    #  than the socket directory
     network_mode: host
 
 networks:
