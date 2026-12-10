@@ -1,57 +1,407 @@
-""" BMRB's assigned chemical shifts and the conditions they were measured under, copied from BMRB's
-database at release time, so that shifts and structure geometry can be joined in one SQL query
-(through bmrb_residue_map). TODO.md: F.
+""" BMRB's assigned chemical shifts, the conditions they were measured under, and the sequences of
+the protein entities, copied from BMRB's database at release time, so that shifts and structure
+geometry can be joined in one SQL query (through bmrb_residue_map). TODO.md: F.
 
-Read with reboxitory.bmrb_db (the BMRB API's own database, with its configuration file). Every
+Read with reboxitory.bmrb_db (BMRB's own database, with the BMRB API's configuration file). Every
 shift list keeps its identity (entry, list ID): shifts from different lists are never mixed
-unless a query chooses to.
+unless a query chooses to. Text is copied out of PostgreSQL as it is stored (dbloader loads every
+NMR-STAR column as text) and converted here, in DuckDB, with TRY_CAST: values that aren't numbers
+become null. Without a readable BMRB API configuration (tests, offline runs) the tables are made
+empty, and release.json says why.
 
-Draft columns; the implementer owns them.
+Conventions follow the BMRB API's MCP tools (server/wsgi/bmrbapi/mcp/semantics.py), whose SQL is
+repeated here: temperatures in K, those deposited in °C converted, those recorded in K but below
+150 K flagged and not changed; field strengths as the 1H frequency in MHz, parsed from free text.
 """
 
-from reboxitory.columns import F, I, S
+import logging
+import os
+import time
+from pathlib import Path
+
+import pyarrow as pa
+
+from reboxitory.columns import B, D, I, LS, S
 from reboxitory.stages import ReleaseStep
 
-ENABLED = False
+logger = logging.getLogger(__name__)
 
-TABLES = {
+ENABLED = True
+
+LD = pa.list_(D)
+
+LIST_KEY = 'Assigned_chem_shift_list_ID: the shift list, measured under one set of sample conditions ' \
+           '(bmrb_shift_lists). Don\'t mix shifts of different lists unless that is the intent.'
+
+SHIFT_TABLES = {
     'bmrb_shifts': {
-        'description': 'One row per assigned chemical shift of a protein entity in BMRB (Atom_chem_shift).',
-        'order': 'entry_id, shift_list_id, entity_id, comp_index_id, atom_id',
+        'description': 'One row per assigned chemical shift of a protein entity (polypeptide(L) or (D)) in BMRB '
+                       '(NMR-STAR Atom_chem_shift), every entry, whether or not it is linked to a PDB entry. '
+                       'Rows are as deposited: methyl protons are three rows with one value (HG11, HG12, HG13); '
+                       'a homo-oligomer can have rows for each copy (entity_assembly_id); the same atom can '
+                       'occasionally appear twice in a list. Map to PDB residues with bmrb_residue_map on '
+                       '(entry_id, entity_id, comp_index_id), or use the view bmrb_shifts_mapped; shift list '
+                       'conditions are in bmrb_shift_lists.',
+        'order': 'entry_id, assigned_chem_shift_list_id, entity_assembly_id, comp_index_id, atom_id',
         'columns': [
-            ('entry_id', S, 'BMRB entry ID.'),
-            ('shift_list_id', S, 'Assigned_chem_shift_list_ID: the list, measured under one set of conditions.'),
-            ('entity_id', S, 'BMRB entity ID.'),
-            ('comp_index_id', I, 'BMRB residue number (bmrb_residue_map.comp_index_id).'),
-            ('comp_id', S, 'Residue code.'),
-            ('atom_id', S, 'Atom name (BMRB/IUPAC).'),
-            ('atom_type', S, 'H, C, N, ...'),
-            ('value', F, 'Shift, ppm.'),
-            ('value_error', F, 'Its error, ppm.'),
-            ('ambiguity_code', I, 'Ambiguity code (1 unique, 2 geminal, 3 aromatic ring sides, 4, 5, 6, 9).'),
+            ('entry_id', S, 'BMRB entry ID, such as "15000".'),
+            ('assigned_chem_shift_list_id', I, LIST_KEY),
+            ('shift_id', I, 'Atom_chem_shift.ID: the row\'s number within its list.'),
+            ('entity_assembly_id', I, 'Entity_assembly_ID: which copy of the entity in the molecular assembly '
+                                      '(homo-oligomers have several).'),
+            ('entity_id', S, 'BMRB entity ID (bmrb_residue_map.entity_id).'),
+            ('comp_index_id', I, 'BMRB residue number (Comp_index_ID; bmrb_residue_map.comp_index_id, '
+                                 'bmrb_sequences.comp_index_id).'),
+            ('comp_id', S, 'Residue code, upper case, such as "PHE".'),
+            ('atom_id', S, 'Atom name as deposited (IUPAC, as BMRB uses them): "H" is the amide proton, "C" the '
+                           'carbonyl carbon, "HB2"/"HB3" geminal protons.'),
+            ('atom_type', S, 'Element: H, C, N, ...'),
+            ('isotope', I, 'Atom_isotope_number, such as 1, 13, 15 (2 for deuterium shifts).'),
+            ('value', D, 'Chemical shift, ppm.'),
+            ('value_error', D, 'Its error as deposited, ppm (often null or 0).'),
+            ('ambiguity_code', I, 'Ambiguity code: 1 unique; 2 geminal atoms or methyl groups (stereo-assignment '
+                                  'not made); 3 aromatic atoms on opposite sides of a ring; 4 within a residue; 5 '
+                                  'between residues; 6 between molecules; 9 ambiguous, kind not given. Null if '
+                                  'none was deposited.'),
+            ('ambiguity_set_id', I, 'Ambiguity_set_ID: shifts with codes 4-6 that share it are assigned to one '
+                                    'of the set\'s atoms, not necessarily this one.'),
         ],
     },
     'bmrb_shift_lists': {
-        'description': 'One row per assigned chemical shift list in BMRB: the sample conditions it was measured '
-                       'under.',
-        'order': 'entry_id, shift_list_id',
+        'description': 'One row per assigned chemical shift list in BMRB (every macromolecule entry): the sample '
+                       'conditions it was measured under and the field strengths of the experiments behind it. '
+                       'Join bmrb_shifts on (entry_id, assigned_chem_shift_list_id).',
+        'order': 'entry_id, assigned_chem_shift_list_id',
         'columns': [
             ('entry_id', S, 'BMRB entry ID.'),
-            ('shift_list_id', S, 'Assigned_chem_shift_list_ID.'),
-            ('temperature_k', F, 'Temperature, K.'),
-            ('ph', F, 'pH.'),
-            ('pressure', F, 'Pressure, as given.'),
-            ('ionic_strength', F, 'Ionic strength, as given.'),
+            ('assigned_chem_shift_list_id', I, 'Assigned_chem_shift_list_ID.'),
+            ('sample_condition_list_id', I, 'The sample condition list the conditions come from.'),
+            ('ph', D, 'pH (sample condition of type "pH"; pD and pH* are not read).'),
+            ('temperature_k', D, 'Temperature, K. Values deposited in °C are converted (+273.15); values with '
+                                 'another unit, ranges and blanks are null.'),
+            ('temperature_raw', S, 'The temperature as deposited, value and unit.'),
+            ('temperature_flag', S, 'Set when temperature_k is below 150 K: recorded in K, but probably °C. Not '
+                                    'corrected.'),
+            ('pressure', D, 'Pressure as deposited, in pressure_units (null if not a number).'),
+            ('pressure_units', S, 'Its unit as deposited, such as "atm" or "bar".'),
+            ('ionic_strength', D, 'Ionic strength as deposited, in ionic_strength_units.'),
+            ('ionic_strength_units', S, 'Its unit as deposited, such as "M" or "mM".'),
+            ('field_strengths_mhz', LD, 'Distinct spectrometer field strengths, as 1H frequency in MHz, of the '
+                                        'experiments behind the list (see field_strength_source); text naming '
+                                        'several fields, or 0, gives none.'),
+            ('field_strengths_raw', LS, 'The same, as deposited (free text).'),
+            ('field_strength_source', S, '"shift list experiments" (the experiments linked to the list), or '
+                                         '"all spectrometers in the entry" when none are linked (common in older '
+                                         'entries: some of those spectrometers may not have been used for the '
+                                         'shifts); null when there are none.'),
+            ('experiment_count', I, 'Experiments linked to the list.'),
+            ('n_shifts', I, 'Rows of the list in bmrb_shifts (protein shifts only; 0 for lists of nucleic acids '
+                            'or ligands only).'),
         ],
+    },
+    'bmrb_sequences': {
+        'description': 'One row per residue of every protein entity (polypeptide(L) or (D)) in BMRB '
+                       '(Entity_poly_seq), assigned or not: for neighbours of a residue, and for counting the '
+                       'residues of an entity that have shifts.',
+        'order': 'entry_id, entity_id, comp_index_id',
+        'columns': [
+            ('entry_id', S, 'BMRB entry ID.'),
+            ('entity_id', S, 'BMRB entity ID.'),
+            ('comp_index_id', I, 'Residue number (Comp_index_ID).'),
+            ('comp_id', S, 'Residue code, upper case (where several are deposited at one position, the '
+                           'alphabetically first).'),
+            ('entity_length', I, 'Residues in the entity.'),
+        ],
+    },
+}
+
+# Views are documented like tables ('view': True); ingest checks they exist and exports no Parquet
+#  file for them, since they are defined over tables that are exported
+VIEWS = {
+    'bmrb_shifts_mapped': {
+        'view': True,
+        'description': 'View: bmrb_shifts joined to bmrb_residue_map and bmrb_entity_map, one row per shift and '
+                       'PDB entity its residue maps to (none for unmapped residues; several when the BMRB entity '
+                       'maps to several PDB entities or entries). The geometry key is (pdb_id, pdb_entity_id, '
+                       'label_seq_id): join chains on pdb_id and chains.entity_id = pdb_entity_id, then residues, '
+                       'rings, donors or ring_protons on (pdb_id, label_asym_id, label_seq_id); every chain of the '
+                       'entity matches. Filter on match_types (usually exact links only: list_contains(match_types, '
+                       '\'exact\')) and identical.',
+        'columns': SHIFT_TABLES['bmrb_shifts']['columns'] + [
+            ('pdb_id', S, 'PDB ID.'),
+            ('pdb_entity_id', S, 'PDB entity ID.'),
+            ('label_seq_id', I, 'mmCIF label_seq_id of the PDB residue.'),
+            ('pdb_comp_id', S, 'PDB residue code.'),
+            ('identical', B, 'The BMRB and PDB residues are the same (non-standard ones as their parent).'),
+            ('match_types', LS, 'bmrb_entity_map.match_types: the kinds of link behind this pairing.'),
+            ('best', B, 'bmrb_entity_map.best.'),
+        ],
+        'sql': """
+SELECT s.*, r.pdb_id, r.pdb_entity_id, r.label_seq_id, r.pdb_comp_id, r.identical, m.match_types, m.best
+FROM bmrb_shifts AS s
+JOIN bmrb_residue_map AS r ON r.entry_id = s.entry_id AND r.entity_id = s.entity_id AND r.comp_index_id = s.comp_index_id
+JOIN bmrb_entity_map AS m ON m.entry_id = r.entry_id AND m.entity_id = r.entity_id AND m.pdb_id = r.pdb_id
+ AND m.pdb_entity_id = r.pdb_entity_id""",
     },
 }
 
 PARAMETERS = {}
 
+# --------------------------------------------------------------------------------------------------------
+# PostgreSQL side: text out, as stored
+# --------------------------------------------------------------------------------------------------------
+
+PROTEIN = """e."Polymer_type" IN ('polypeptide(L)', 'polypeptide(D)')"""
+
+SHIFTS_SQL = """
+SELECT cs."Entry_ID", cs."Assigned_chem_shift_list_ID", cs."ID", cs."Entity_assembly_ID", cs."Entity_ID",
+       cs."Comp_index_ID", cs."Comp_ID", cs."Atom_ID", cs."Atom_type", cs."Atom_isotope_number", cs."Val",
+       cs."Val_err", cs."Ambiguity_code", cs."Ambiguity_set_ID"
+FROM macromolecules."Atom_chem_shift" AS cs
+JOIN macromolecules."Entity" AS e ON e."Entry_ID" = cs."Entry_ID" AND e."ID" = cs."Entity_ID"
+WHERE {protein}""".format(protein=PROTEIN)
+
+SEQUENCES_SQL = """
+SELECT s."Entry_ID", s."Entity_ID", s."Comp_index_ID", s."Mon_ID"
+FROM macromolecules."Entity_poly_seq" AS s
+JOIN macromolecules."Entity" AS e ON e."Entry_ID" = s."Entry_ID" AND e."ID" = s."Entity_ID"
+WHERE {protein}""".format(protein=PROTEIN)
+
+# 1H gyromagnetic ratio / 2π, MHz per tesla, and the temperature below which a value recorded in K is
+#  flagged: both as in the API's mcp/semantics.py
+PROTON_MHZ_PER_TESLA = 42.577
+IMPLAUSIBLE_TEMPERATURE_K = 150
+
+
+def _temperature_k(value: str, units: str) -> str:
+    """ The API's semantics.temperature_k (the rule of dbloader's web.temperature_k). Keep in step. """
+
+    value = "replace({v}, ',', '.')".format(v=value)
+    number = ("web.convert_to_numeric(regexp_replace({v}, '^\\s*([0-9]+(\\.[0-9]+)?)\\s*(\\u00b0?\\s*[CK])?\\s*$', "
+              "'\\1', 'i'))").format(v=value)
+    return """CASE
+    WHEN {v} ~* '^\\s*[0-9.]+\\s*\\u00b0?\\s*C\\s*$' OR {u} ~* '^\\s*\\u00b0?\\s*C(elsius)?\\s*$' THEN {n} + 273.15
+    WHEN {v} ~* '^\\s*[0-9.]+\\s*K\\s*$' OR {u} ~* '^\\s*K(elvin)?\\s*$' THEN {n}
+END""".format(u=units, v=value, n=number)
+
+
+def _field_strength_mhz(value: str) -> str:
+    """ The API's semantics.field_strength_mhz. Keep in step. """
+
+    return """CASE
+    WHEN {v} ~ '[0-9]{{3}}[^0-9.]+[0-9]{{3}}' AND {v} !~* 'T(esla)?\\M.*MHz|MHz.*T(esla)?\\M' THEN NULL
+    WHEN {v} ~* '[0-9]+(\\.[0-9]+)?\\s*M(Hz)?\\M'
+        THEN web.convert_to_numeric(substring({v} FROM '(?i)([0-9]+(?:\\.[0-9]+)?)\\s*M(?:Hz)?\\M'))
+    WHEN {v} ~ '^\\s*[0-9]+(\\.[0-9]+)?\\s*$' AND web.convert_to_numeric({v}) BETWEEN 100 AND 1500
+        THEN web.convert_to_numeric({v})
+    WHEN {v} ~* '^\\s*[0-9]+([.,][0-9]+)?\\s*T(esla)?\\s*$'
+        THEN round(web.convert_to_numeric(replace(substring({v} FROM '[0-9]+(?:[.,][0-9]+)?'), ',', '.'))
+                   * {ratio})
+    ELSE NULL
+END""".format(v=value, ratio=PROTON_MHZ_PER_TESLA)
+
+
+# The API's semantics.shift_list_conditions_sql (over the whole archive), with pressure and ionic
+#  strength as number and unit rather than one text, and the arrays as JSON for the CSV
+SHIFT_LISTS_SQL = """
+SELECT acl."Entry_ID", acl."ID", acl."Sample_condition_list_ID",
+       cond.ph, cond.temperature_k, cond.temperature_raw, cond.pressure, cond.pressure_units,
+       cond.ionic_strength, cond.ionic_strength_units,
+       array_to_json(CASE WHEN fields.field_strengths_mhz IS NOT NULL THEN fields.field_strengths_mhz
+                          ELSE coalesce(entry_fields.field_strengths_mhz, '{{}}') END),
+       array_to_json(CASE WHEN fields.field_strengths_mhz IS NOT NULL THEN coalesce(fields.field_strengths_raw, '{{}}')
+                          ELSE coalesce(entry_fields.field_strengths_raw, '{{}}') END),
+       CASE WHEN fields.field_strengths_mhz IS NOT NULL THEN 'shift list experiments'
+            WHEN entry_fields.field_strengths_mhz IS NOT NULL THEN 'all spectrometers in the entry'
+            END,
+       coalesce(fields.experiment_count, 0)
+FROM macromolecules."Assigned_chem_shift_list" AS acl
+LEFT JOIN (
+    SELECT scv."Entry_ID", scv."Sample_condition_list_ID",
+           max(web.convert_to_numeric(scv."Val")) FILTER (WHERE scv."Type" = 'pH') AS ph,
+           max({temperature}) FILTER (WHERE scv."Type" = 'temperature') AS temperature_k,
+           max(concat_ws(' ', scv."Val", scv."Val_units")) FILTER (WHERE scv."Type" = 'temperature')
+               AS temperature_raw,
+           max(web.convert_to_numeric(scv."Val")) FILTER (WHERE scv."Type" = 'pressure') AS pressure,
+           max(scv."Val_units") FILTER (WHERE scv."Type" = 'pressure') AS pressure_units,
+           max(web.convert_to_numeric(scv."Val")) FILTER (WHERE scv."Type" = 'ionic strength') AS ionic_strength,
+           max(scv."Val_units") FILTER (WHERE scv."Type" = 'ionic strength') AS ionic_strength_units
+    FROM macromolecules."Sample_condition_variable" AS scv
+    GROUP BY scv."Entry_ID", scv."Sample_condition_list_ID"
+) AS cond ON cond."Entry_ID" = acl."Entry_ID" AND cond."Sample_condition_list_ID" = acl."Sample_condition_list_ID"
+LEFT JOIN (
+    SELECT cse."Entry_ID", cse."Assigned_chem_shift_list_ID",
+           array_agg(DISTINCT {field} ORDER BY {field}) FILTER (WHERE {field} IS NOT NULL) AS field_strengths_mhz,
+           array_agg(DISTINCT spec."Field_strength") FILTER (WHERE spec."Field_strength" IS NOT NULL)
+               AS field_strengths_raw,
+           count(DISTINCT cse."Experiment_ID") AS experiment_count
+    FROM macromolecules."Chem_shift_experiment" AS cse
+    LEFT JOIN macromolecules."Experiment" AS exp
+           ON exp."Entry_ID" = cse."Entry_ID" AND exp."ID" = cse."Experiment_ID"
+    LEFT JOIN macromolecules."NMR_spectrometer" AS spec
+           ON spec."Entry_ID" = exp."Entry_ID" AND spec."ID" = exp."NMR_spectrometer_ID"
+    GROUP BY cse."Entry_ID", cse."Assigned_chem_shift_list_ID"
+) AS fields ON fields."Entry_ID" = acl."Entry_ID" AND fields."Assigned_chem_shift_list_ID" = acl."ID"
+LEFT JOIN (
+    SELECT spec."Entry_ID",
+           array_agg(DISTINCT {field} ORDER BY {field}) FILTER (WHERE {field} IS NOT NULL) AS field_strengths_mhz,
+           array_agg(DISTINCT spec."Field_strength") FILTER (WHERE spec."Field_strength" IS NOT NULL)
+               AS field_strengths_raw
+    FROM macromolecules."NMR_spectrometer" AS spec
+    GROUP BY spec."Entry_ID"
+) AS entry_fields ON entry_fields."Entry_ID" = acl."Entry_ID"
+""".format(temperature=_temperature_k('scv."Val"', 'scv."Val_units"'),
+           field=_field_strength_mhz('spec."Field_strength"'))
+
+# --------------------------------------------------------------------------------------------------------
+# DuckDB side: typed tables from the copied text
+# --------------------------------------------------------------------------------------------------------
+
+
+def _int(column: str) -> str:
+    """ An integer from text such as "12" or "12.0"; null otherwise. """
+    return 'TRY_CAST(TRY_CAST(%s AS DOUBLE) AS INTEGER)' % column
+
+
+def _text(column: str) -> str:
+    return "nullif(trim(%s), '')" % column
+
+
+CREATE_SHIFTS = """
+CREATE TABLE bmrb_shifts AS
+SELECT {text_entry} AS entry_id, {list_id} AS assigned_chem_shift_list_id, {shift_id} AS shift_id,
+       {assembly} AS entity_assembly_id, {text_entity} AS entity_id, {comp_index} AS comp_index_id,
+       upper({text_comp}) AS comp_id, {text_atom} AS atom_id, upper({text_type}) AS atom_type,
+       {isotope} AS isotope, TRY_CAST(c11 AS DOUBLE) AS value, TRY_CAST(c12 AS DOUBLE) AS value_error,
+       {ambiguity} AS ambiguity_code, {ambiguity_set} AS ambiguity_set_id
+FROM read_csv(?, header = false, all_varchar = true, quote = '"', escape = '"', new_line = '\\n',
+              columns = {{{columns}}})
+WHERE TRY_CAST(c11 AS DOUBLE) IS NOT NULL AND {comp_index} IS NOT NULL AND {text_atom} IS NOT NULL
+ORDER BY entry_id, assigned_chem_shift_list_id, entity_assembly_id, comp_index_id, atom_id""".format(
+    text_entry=_text('c1'), list_id=_int('c2'), shift_id=_int('c3'), assembly=_int('c4'), text_entity=_text('c5'),
+    comp_index=_int('c6'), text_comp=_text('c7'), text_atom=_text('c8'), text_type=_text('c9'), isotope=_int('c10'),
+    ambiguity=_int('c13'), ambiguity_set=_int('c14'),
+    columns=', '.join("'c%d': 'VARCHAR'" % i for i in range(1, 15)))
+
+CREATE_SEQUENCES = """
+CREATE TABLE bmrb_sequences AS
+WITH residues AS (
+  SELECT {entry} AS entry_id, {entity} AS entity_id, {comp_index} AS comp_index_id, min(upper({comp})) AS comp_id
+  FROM read_csv(?, header = false, all_varchar = true, quote = '"', escape = '"', new_line = '\\n',
+                columns = {{'c1': 'VARCHAR', 'c2': 'VARCHAR', 'c3': 'VARCHAR', 'c4': 'VARCHAR'}})
+  WHERE {comp_index} IS NOT NULL AND {comp} IS NOT NULL
+  GROUP BY ALL
+)
+SELECT *, count(*) OVER (PARTITION BY entry_id, entity_id)::INTEGER AS entity_length
+FROM residues
+ORDER BY entry_id, entity_id, comp_index_id""".format(entry=_text('c1'), entity=_text('c2'), comp_index=_int('c3'),
+                                                      comp=_text('c4'))
+
+CREATE_SHIFT_LISTS = """
+CREATE TABLE bmrb_shift_lists AS
+WITH lists AS (
+  SELECT {entry} AS entry_id, {list_id} AS assigned_chem_shift_list_id, {conditions} AS sample_condition_list_id,
+         TRY_CAST(c4 AS DOUBLE) AS ph, TRY_CAST(c5 AS DOUBLE) AS temperature_k, {temperature_raw} AS temperature_raw,
+         TRY_CAST(c7 AS DOUBLE) AS pressure, {pressure_units} AS pressure_units,
+         TRY_CAST(c9 AS DOUBLE) AS ionic_strength, {ionic_units} AS ionic_strength_units,
+         from_json(c11, '["DOUBLE"]') AS field_strengths_mhz, from_json(c12, '["VARCHAR"]') AS field_strengths_raw,
+         {source} AS field_strength_source, {experiments} AS experiment_count
+  FROM read_csv(?, header = false, all_varchar = true, quote = '"', escape = '"', new_line = '\\n',
+                columns = {{{columns}}})
+)
+SELECT l.entry_id, l.assigned_chem_shift_list_id, l.sample_condition_list_id, l.ph, l.temperature_k,
+       l.temperature_raw,
+       CASE WHEN l.temperature_k < {implausible} THEN 'recorded in K but below {implausible} K; probably °C' END
+           AS temperature_flag,
+       l.pressure, l.pressure_units, l.ionic_strength, l.ionic_strength_units, l.field_strengths_mhz,
+       l.field_strengths_raw, l.field_strength_source, l.experiment_count,
+       coalesce(n.n_shifts, 0)::INTEGER AS n_shifts
+FROM lists AS l
+LEFT JOIN (SELECT entry_id, assigned_chem_shift_list_id, count(*) AS n_shifts FROM bmrb_shifts GROUP BY ALL) AS n
+       ON n.entry_id = l.entry_id AND n.assigned_chem_shift_list_id = l.assigned_chem_shift_list_id
+WHERE l.entry_id IS NOT NULL AND l.assigned_chem_shift_list_id IS NOT NULL
+ORDER BY l.entry_id, l.assigned_chem_shift_list_id""".format(
+    entry=_text('c1'), list_id=_int('c2'), conditions=_int('c3'), temperature_raw=_text('c6'),
+    pressure_units=_text('c8'), ionic_units=_text('c10'), source=_text('c13'), experiments=_int('c14'),
+    implausible=IMPLAUSIBLE_TEMPERATURE_K, columns=', '.join("'c%d': 'VARCHAR'" % i for i in range(1, 15)))
+
+
+def _copy_out(connection, query: str, path: Path) -> None:
+    """ Streams a query's rows to a CSV file (PostgreSQL's COPY: much faster than fetching rows). """
+
+    with connection.cursor() as cur, open(path, 'wb') as out:
+        with cur.copy('COPY (%s) TO STDOUT (FORMAT csv)' % query) as copy:
+            for data in copy:
+                out.write(data)
+
+
+def _create_empty(con, tables: dict) -> None:
+    import pyarrow as pa
+
+    for name, table in tables.items():
+        empty = pa.schema([pa.field(c, k) for c, k, _ in table['columns']]).empty_table()
+        con.register('empty_arrow', empty)
+        con.execute('CREATE TABLE %s AS SELECT * FROM empty_arrow' % name)
+        con.unregister('empty_arrow')
+
+
+def create_views(con) -> None:
+    for name, view in VIEWS.items():
+        con.execute('CREATE VIEW %s AS %s' % (name, view['sql']))
+
+
+def load(con, connection, work: Path) -> dict:
+    """ Copies the shifts, shift lists and sequences out of BMRB's database (a bmrb_db connection)
+    into the release's DuckDB connection, through CSV files in `work` (removed afterwards).
+    Returns timings and counts. """
+
+    info = {}
+    work.mkdir(parents=True, exist_ok=True)
+    for table, query, create in (('bmrb_shifts', SHIFTS_SQL, CREATE_SHIFTS),
+                                 ('bmrb_sequences', SEQUENCES_SQL, CREATE_SEQUENCES),
+                                 ('bmrb_shift_lists', SHIFT_LISTS_SQL, CREATE_SHIFT_LISTS)):
+        path = work / ('%s.csv' % table)
+        try:
+            started = time.time()
+            _copy_out(connection, query, path)
+            copied = time.time() - started
+            con.execute(create, [str(path)])
+            info[table] = {'rows': con.execute('SELECT count(*) FROM %s' % table).fetchone()[0],
+                           'copy_seconds': round(copied, 1), 'load_seconds': round(time.time() - started - copied, 1),
+                           'csv_bytes': path.stat().st_size}
+            logger.info('%s: %d rows; copied out of PostgreSQL in %.0f s, loaded in %.0f s', table,
+                        info[table]['rows'], copied, info[table]['load_seconds'])
+        finally:
+            if path.exists():
+                os.unlink(path)
+    return info
+
 
 def run(context) -> None:
     """ context: stages.ReleaseContext. """
-    raise NotImplementedError
 
+    from reboxitory import bmrb_db
+
+    try:
+        source = bmrb_db.describe_source(context.settings)
+    except RuntimeError as error:
+        # No BMRB database to read: the tables exist, empty, and release.json says why
+        logger.warning('No BMRB shifts in this release: %s', error)
+        _create_empty(context.con, SHIFT_TABLES)
+        create_views(context.con)
+        context.info['bmrb_shifts'] = {'source': None, 'note': str(error)}
+        return
+
+    with bmrb_db.connect(context.settings) as connection:
+        info = load(context.con, connection, context.building / 'bmrb-shifts.tmp')
+    try:
+        (context.building / 'bmrb-shifts.tmp').rmdir()
+    except OSError:
+        pass
+    create_views(context.con)
+    context.info['bmrb_shifts'] = {'source': source, **info}
+
+
+TABLES = {**SHIFT_TABLES, **{name: {k: v for k, v in view.items() if k != 'sql'} for name, view in VIEWS.items()}}
 
 STEP = ReleaseStep(name='bmrb_shifts', tables=TABLES, run=run, enabled=ENABLED, parameters=PARAMETERS)

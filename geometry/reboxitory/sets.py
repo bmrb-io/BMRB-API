@@ -73,19 +73,17 @@ def parse_id_list(text: str, source: str, set_name: str) -> list[SetChain]:
     return chains
 
 
-def _fetch(url: str, headers: Optional[dict] = None) -> str:
-    request = urllib.request.Request(url, headers={'User-Agent': 'reboxitory', **(headers or {})})
-    # Generous: the BMRB links are built by a query over the whole BMRB archive
+def _fetch(url: str) -> str:
+    request = urllib.request.Request(url, headers={'User-Agent': 'reboxitory'})
     with urllib.request.urlopen(request, timeout=600) as response:
         return response.read().decode('utf-8', 'replace')
 
 
-def read_source(source: str, headers: Optional[dict] = None) -> tuple[str, str]:
-    """ The text of a file or URL (requested with these extra headers), and a name for it. Nothing
-    is written. """
+def read_source(source: str) -> tuple[str, str]:
+    """ The text of a file or URL, and a name for it. Nothing is written. """
 
     if source.startswith(('http://', 'https://')):
-        return _fetch(source, headers), source
+        return _fetch(source), source
     path = Path(source)
     return path.read_text(), path.name
 

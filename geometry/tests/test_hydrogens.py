@@ -7,8 +7,8 @@ import gemmi
 import numpy as np
 import pytest
 
-from reboxitory.hydrogens import haigh_mallion_g, merge_reduce_output, parse_flips
-from reboxitory.structure import collect_chains, read_entry, ring_hydrogens
+from reboxitory.hydrogens import _pdb_input, haigh_mallion_g, merge_reduce_output, parse_flips
+from reboxitory.structure import collect_chains, read_entry, read_entry_file, ring_hydrogens
 
 DATA = Path(__file__).parent / 'data'
 
@@ -110,3 +110,32 @@ def test_haigh_mallion_g():
     for z in (2.0, 50.0):
         above = haigh_mallion_g(np.array([[0, 0, z]]), ring)[0]
         assert above == pytest.approx(2 * area / (z ** 2 + 1.39 ** 2) ** 1.5)
+
+
+def test_reduce_sees_the_ligands():
+    """ Reduce's input has the hemes and waters (so it sees the iron the proximal His binds), and the
+    structure itself still has none, nor do Reduce's hydrogens on them come back. """
+
+    entry = read_entry_file(DATA / '4HHB.cif.gz')
+    text, names = _pdb_input(entry.structure, entry.hetero)
+    hetatm = {line[17:20] for line in text.splitlines() if line.startswith('HETATM')}
+    assert {'HEM', 'HOH'} <= hetatm
+    # Heme iron near His F8 (His 87 of alpha, chain A) in the same chain name as the protein
+    assert any(line.startswith('HETATM') and line[17:20] == 'HEM' and line[21] == 'A' for line in text.splitlines())
+    assert set(names.values()) == {chain.name for chain in entry.structure[0]}
+
+    # Without context, as before: polymer only
+    plain, _ = _pdb_input(entry.structure)
+    assert not any(line.startswith('HETATM') and line[17:20] in ('HEM', 'HOH') for line in plain.splitlines())
+
+    # Imitate Reduce: the input with a hydrogen on a water and on Val 1; only the polymer one is merged
+    lines = text.splitlines()
+    water = next(line for line in lines if line.startswith('HETATM') and line[17:20] == 'HOH')
+    val = next(line for line in lines if line.startswith('ATOM') and line[12:16] == ' CA ' and line[21] == 'A')
+    extra = [water[:12] + ' H1 ' + water[16:76] + ' H', val[:12] + ' HA ' + val[16:76] + ' H']
+    output = '\n'.join(line for line in lines if line.startswith(('ATOM', 'HETATM', 'TER'))) + '\n' + '\n'.join(extra) + '\nEND\n'
+    structure = entry.structure
+    merge_reduce_output(structure, output, names)
+    hydrogens = [(r.name, a.name) for ch in structure[0] for r in ch for a in r if a.is_hydrogen()]
+    assert hydrogens == [('VAL', 'HA')]
+    assert not any(r.name in ('HEM', 'HOH') for ch in structure[0] for r in ch)

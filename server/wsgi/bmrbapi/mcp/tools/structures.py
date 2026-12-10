@@ -31,7 +31,10 @@ MATCH_TYPES = {'type': 'array', 'minItems': 1, 'uniqueItems': True, 'default': [
 SCOPE_PROPERTIES = {
     'set_name': {'type': ['string', 'null'], 'default': 'pisces',
                  'description': 'Count only the chains of this set. "pisces" is a non-redundant set of high '
-                                'resolution X-ray chains (<=25% sequence identity, <=2.0 Å). "bmrb" is the chains of '
+                                'resolution X-ray chains (<=25% sequence identity, <=2.0 Å). "cluster95" and '
+                                '"cluster30" are one representative chain per RCSB sequence cluster at 95% or 30% '
+                                'identity (X-ray first, then EM, then NMR, then best resolution, then most modelled '
+                                'residues); unlike pisces they include NMR and EM structures. "bmrb" is the chains of '
                                 'PDB structures linked to BMRB entries (redundant: many entries per protein); '
                                 'bmrb_match_types chooses which links. null counts every processed chain, redundant '
                                 'ones included.'},
@@ -78,12 +81,13 @@ def _provenance(tool_name: str, arguments: dict, release: dict, tables: list, co
 
 def _call(method: str, path: str, json: dict = None, params=None) -> dict:
     """ Calls Reboxitory. An outage is reported to the model as a tool error it can explain, rather than
-    as a failure of BMRB's own (which would e-mail the admins on every call). """
+    as a failure of BMRB's own (which would e-mail the admins on every call). The /beta endpoints give
+    it status 503. """
 
     try:
         return reboxitory.call(method, path, json=json, params=params)
     except reboxitory.ReboxitoryUnavailable as error:
-        raise RequestException(error.message)
+        raise RequestException(error.message, status_code=503)
 
 
 def _scope(arguments: dict) -> dict:
@@ -347,8 +351,8 @@ def register() -> None:
         description=(
             'Runs one read-only SQL SELECT (DuckDB dialect) over the tables the other structure geometry tools use, '
             'for questions they don\'t cover. Call it without sql first to get every table and column explained. '
-            'Tables: entries, chains, chain_sets (which chains are in the non-redundant "pisces" set: join on '
-            'pdb_id and auth_asym_id), residues (dssp, phi, psi, sasa/rsa in chain and assembly), rings (centroid, '
+            'Tables: entries, chains, chain_sets (which chains are in the non-redundant sets "pisces", '
+            '"cluster95" and "cluster30": join on pdb_id and auth_asym_id), residues (dssp, phi, psi, sasa/rsa in chain and assembly), rings (centroid, '
             'normal), donors (N and H coordinates), contacts (N-H/ring pairs with H within 6 Å of the ring '
             'centroid: d_hm, d_nm, height, offset, theta, angle_nhm, angle_nh_normal, interchain, seq_sep), '
             'ring_protons (every aromatic C-H proton of every model, with Haigh-Mallion ring-current factors '
@@ -356,7 +360,25 @@ def register() -> None:
             'mappings: bmrb_links (BMRB entry to PDB entry, match_type exact or author), bmrb_entity_map (BMRB '
             'entity to PDB entity by sequence alignment: identity, coverage, best) and bmrb_residue_map (BMRB '
             'comp_index_id to PDB label_seq_id, joined to the other tables through chains.entity_id). '
-            'Aggregate in SQL rather than fetching rows.'),
+            'Interactions (model 1, in the chain\'s assembly): interactions (one row per H-bond, salt bridge, '
+            'metal coordination, covalent bond, X-H...pi and cation-pi, with its geometry and ambiguity flags; '
+            'protein-protein rows are listed from both sides, so filter on side a, or WHERE NOT mirror to count '
+            'each once; stored cutoffs are loose, so apply your own), covalent_links (the links the file records: '
+            'disulfides, metal sites, glycosylation) and metal_coordination (each metal and every atom near it, '
+            'so a coordination number is a GROUP BY at your cutoff). '
+            'Side chains: groups (model 1: each side-chain functional group - methyls, hydroxyls, thiols, amides, '
+            'amines, guanidinium, carboxylates, imidazole, indole N-H - with its solvent accessibility and nearest '
+            'hydrogens and heavy atoms of other residues), sidechains (chi1-chi5 per residue and model, p/t/m '
+            'rotamer bins) and protonation (each titratable group\'s deposited and Reduce hydrogens and state, '
+            'His HID/HIE/HIP, per model). BMRB shifts (every assigned shift of every BMRB protein entry, linked '
+            'to a PDB entry or not): bmrb_shifts, bmrb_shift_lists (pH, temperature in K, pressure, ionic '
+            'strength, field strengths), bmrb_sequences, and bmrb_shifts_mapped (each shift with its PDB residue '
+            'key, ready to join to the geometry tables); random_coil_shifts and random_coil_corrections '
+            '(Kjaergaard & Poulsen 2011), shift_random_coil (each backbone shift minus its corrected random-coil '
+            'value), shift_statistics (by residue, atom and DSSP class) and shift_pairs (geminal protons, Val/Leu '
+            'methyls, the two sides of Phe/Tyr rings, with their difference). '
+            'release_info (key, value; values other than text are JSON) says how the release was built: tool '
+            'versions, parameters, sets and row counts. Aggregate in SQL rather than fetching rows.'),
         input_schema={
             'type': 'object',
             'properties': {

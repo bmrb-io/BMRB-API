@@ -56,23 +56,26 @@ Principles:
 
 | | Workstream | Branch | Status |
 |---|---|---|---|
-| A | Whole-PDB scale, sequence clusters, sets | `geometry-a-scale` | stubbed |
-| B | Non-polymer atoms and recorded links | `geometry-bc-interactions` | stubbed (data kept in `EntryData`) |
-| C | Interactions | `geometry-bc-interactions` | stubbed |
-| D | Side-chain groups, chi angles, rotamers | `geometry-di-sidechains` | stubbed |
-| E | Shift terms per proton, calibrations | `geometry-e-shift-terms` | stubbed |
-| F | BMRB shifts in the geometry database, reference shifts | `geometry-f-shifts` | stubbed |
-| G | Ensembles, cross-entry comparisons | `geometry-g-ensembles` | stubbed |
-| H | NMR restraints | `geometry-h-restraints` | stubbed |
-| I | Deposited protonation states | `geometry-di-sidechains` | stubbed |
-| J | MCP and `/beta` REST endpoints, documentation | `geometry-j-beta-api` | stubbed |
-| K | Integration, deployment, first full ingest | `geometry` | in progress |
+| A | Whole-PDB scale, sequence clusters, sets | `geometry-a-scale` | done, merged (needs a full run on the server) |
+| B | Non-polymer atoms and recorded links | `geometry-bc-interactions` | done, merged (untested with Reduce) |
+| C | Interactions | `geometry-bc-interactions` | done, merged (untested with Reduce) |
+| D | Side-chain groups, chi angles, rotamers | `geometry-di-sidechains` | done, merged (untested with Reduce) |
+| E | Shift terms per proton, calibrations | `geometry-e-shift-terms` | in progress |
+| F | BMRB shifts in the geometry database, reference shifts | `geometry-f-shifts` | done, merged (not yet run against production Postgres) |
+| G | Ensembles, cross-entry comparisons | `geometry-g-ensembles` | in progress |
+| H | NMR restraints | `geometry-h-restraints` | paused: data surveyed, designed |
+| I | Deposited protonation states | `geometry-di-sidechains` | done, merged (untested with Reduce) |
+| J | MCP and `/beta` REST endpoints, documentation | `geometry-j-beta-api` | done, merged |
+| K | Integration, deployment, first full ingest | `geometry` | in progress: A–D, F, I, J merged |
 
 ---
 
 ## A. Whole-PDB scale, sequence clusters, sets
 
-**Status:** stubbed: `Archive.all_entry_ids()`, `ingest --all`, `stages/clusters.py`.
+**Status:** done on `geometry-a-scale` except what needs the server (a full run, Reduce on the
+largest entries) and query cost at full scale. `ingest --all`, `entity_clusters`, the
+`cluster95`/`cluster30` sets, obsolete entries, the Reduce fallback and dying workers work and are
+tested (built hydrogens; no Reduce or DSSP here).
 **Serves:** every question about "the PDB"; 4 and 7 (counting proteins, not entries).
 
 The PDB is ~230,000 entries (12× the current release), with much larger X-ray and EM
@@ -80,75 +83,249 @@ structures: ~10⁸ residues, ~10⁹ atoms. The server has 400 GB of memory and f
 On it, the current 19,829-entry run processed 934 entries in 205 s and built the release
 (7 tables) in ~90 s (2026-12-09).
 
-- [ ] `Archive.all_entry_ids()` and `reboxitory ingest --all`: every entry in the archive.
-      Entries with no protein are "skipped", as now.
-- [ ] Measure a full run (time per entry by size, memory per worker, release build time per
-      table). If the release build's per-file reads are slow at 230,000 entries × N tables, write
-      per-batch Parquet files instead of per-entry ones.
-- [ ] Very large entries: Reduce reads PDB format (99,999 atoms; chain IDs), so check what
-      happens on the largest entries (ribosomes, capsids); assembly expansion is already capped
-      (`MAX_ASSEMBLY_ATOMS`). Decide the fallback (skip Reduce and build hydrogens? split?) and
-      record it in `entries.error`/`hydrogens`.
-- [ ] Obsolete entries: an entry that leaves the archive must leave the release.
-- [ ] Sequence clusters (`stages/clusters.py`): load the RCSB's weekly MMseqs2 clusters of
-      protein entities at each identity level into `entity_clusters`; download into the PISCES
-      directory, reuse the newest on failure.
-- [ ] Non-redundant sets from clusters: one representative chain per cluster at 95 % (and
-      perhaps 30 %), chosen by a documented rule (such as best resolution, NMR when no X-ray),
-      as `chain_sets` rows (`cluster95`, ...). PISCES is X-ray only, so this is the
-      non-redundant set that includes NMR.
-- [ ] The MCP/statistics `set_name` parameter: document "all" (null), "bmrb", "pisces" and the
-      cluster sets everywhere it appears.
+- [x] `Archive.all_entry_ids()` and `reboxitory ingest --all`: every `<id>.cif.gz` of the divided
+      directory, sorted; other names are logged and left out. `--all` still makes the default
+      PISCES set (the statistics default to it) and the BMRB set.
+- [ ] Measure a full run on the server (time per entry by size, memory per worker, release build
+      time per table). Estimate: here, `read_parquet` of N per-entry files grows linearly at ~0.1 ms
+      per file (60,000 files of 250 rows: 6 s, warm cache); the server's 18,901 entries in 9-17 s per
+      table is ~0.5-0.9 ms per file, so ~2-3.5 min per table at 230,000, perhaps 15-60 min for all
+      tables. Acceptable weekly, so not restructured; if it isn't, write per-batch Parquet files.
+- [~] Very large entries. What was checked (2026-12-09, from Reduce's source,
+      github.com/rlabduke/reduce `libpdb/read_format.i`, `pdb++.h`, and gemmi 0.7.5's PDB writer):
+      Reduce reads atom serials (`%5s`) and residue numbers (`%4s`) as hybrid-36 and chains as two
+      characters (columns 21-22), which is what gemmi writes, so 99,999+ atoms and >62 chains are
+      fine. gemmi's `shorten_chain_names` gives up beyond 3,906 chains (62 + 62²), and takes ~25 s
+      at that many; the largest entry has 2,888 polymer chains (36ZA, 11.2 M atoms; RCSB search,
+      2026-12-09). Coordinates beyond ±9999 Å lose decimals in PDB format; residue names longer
+      than 3 characters are cut, so Reduce's hydrogens for them are not merged (no crash).
+      Decision: `hydrogens.ReduceLimitError` (too many chains, or `REBOXITORY_REDUCE_TIMEOUT`
+      exceeded) makes the ingest process the entry again without Reduce: status `ok`,
+      `entries.hydrogens` = `built`, `entries.error` = "Hydrogens placed without Reduce: ...". Other
+      Reduce failures stay errors. The fallback is cached like any `ok` entry.
+  - [ ] On the server: time Reduce on the largest entries (47 have >1 M atoms, 1,165 >200 k);
+        if many hit the 900 s timeout, skip Reduce above an atom count instead of waiting for it.
+  - [ ] On the server: worker memory on 36ZA, 9AAV (8 M atoms), 9FQR; nothing bounds a worker's
+        time outside Reduce (a hang in Python code holds the run at its end).
+- [x] A worker process that dies (OOM killer) used to break the whole pool and abort the run:
+      `ingest.run_jobs` now submits at most 2 × workers at a time, reruns the jobs of a broken pool
+      one at a time, and records the one that kills its worker again as an error.
+- [x] Obsolete entries: every run looks each entry up in the archive, so one that left it gets no
+      rows (whatever the work cache holds); if it's still listed in a set its error says
+      "Not found in the archive (obsolete: ...)" when the mirror has it in `obsolete/`. Its work
+      cache directory stays on disk (harmless; a few hundred a year).
+- [x] Sequence clusters (`stages/clusters.py`): the RCSB's files are now made with **DIAMOND**
+      (not MMseqs2), at 100, 95, 90, 70, 50, **40** and 30 %, at
+      `https://cdn.rcsb.org/resources/sequence/clusters/clusters-by-entity-<n>.txt` (that path works
+      again, 2026-12-09; listed on rcsb.org/docs/programmatic-access/file-download-services). One
+      cluster per line, largest first; members alphabetical (no representative marked, so no
+      rank column), and they include computed models (AF_..., MA_...), which are dropped.
+      `cluster_id` is the line number, so it changes weekly. Stored gzipped in
+      `PISCES_DIR/rcsb-clusters/clusters-by-entity-<n>_<Last-Modified date>.txt.gz` (6.6 MB each),
+      reused by date, newest local copy when offline, three kept per level. A level with no file at
+      all is left out and recorded in release.json (`release_steps.clusters.errors`); the release
+      doesn't fail. Rows limited to the release's protein entities, with `cluster_size` (PDB
+      entities in the whole cluster). At full scale: 3.9 M rows, 7.4 s, 0.6 GB.
+- [x] Non-redundant sets: `cluster95` (98,141 chains for the whole PDB) and `cluster30` (47,649):
+      one chain per cluster among the release's chains, by method (X-ray, EM, NMR, other), then
+      resolution, then modeled residues, then PDB ID and label_asym_id. Documented in
+      `entity_clusters`, `chain_sets.set_name`, the README and release.json.
+- [~] The `set_name` parameter documented in `api/stats.py`, `api/app.py` and `schema.py`; still to
+      do in `server/wsgi/bmrbapi/mcp/tools/structures.py` (`SCOPE_PROPERTIES.set_name`), left for J
+      to avoid a conflict there: add "cluster95"/"cluster30".
 - [ ] Query cost at full scale: sort orders that make `pdb_id` lookups cheap, query timeouts
       that fail cleanly within uwsgi's 300 s `harakiri`, DuckDB memory/threads for the server.
 
+Notes: `tests/conftest.py` serves the cluster files from `tests/data/a-scale/` for every test
+(session-wide), so no test downloads them; tests that list a chain's sets now see `cluster30` and
+`cluster95` too. Release steps should consume `fetchone()` results fully (`fetchall()`) before
+`con.sql(...)`: DuckDB 2 refuses new work on a connection with an unfinished result.
+
 ## B. Non-polymer atoms and recorded links
 
-**Status:** `EntryData.file.hetero` (ligands, metals, water; all models) and
-`EntryData.file.block` (the mmCIF block) are kept; `stages/covalent_links.py` is stubbed.
+**Status:** done on `geometry-bc-interactions` (2026-12-10): `covalent_links` and (with C)
+`metal_coordination` enabled and tested; the non-polymer atoms are placed in every assembly copy
+(`stages/_hetero.py`). Untested with Reduce (not in the sandbox).
 **Serves:** 6 (disulfides, metals), 10 (water, metals), 18 (metal sites).
 
-- [ ] `covalent_links`: every `_struct_conn` record (disulfides, metal coordination, covalent
-      ligands, glycosylation, crosslinks), both partners resolved, with the model-1 distance.
-- [ ] Assembly copies of non-polymer atoms (the generators list non-polymer subchains too; the
-      core's `Context.copies` has only polymer chains).
-- [ ] Optionally a table of the non-polymer residues themselves (metal ions and their
-      coordination; ligand codes), if interactions doesn't cover what queries need.
+- [x] `covalent_links` (`stages/covalent_links.py`): every `_struct_conn` record, both partners
+      resolved, with the model-1 distance and the file's.
+- [x] Assembly copies of non-polymer atoms: `_hetero.hetero_copies` makes `structure.Copy`s of the
+      non-polymer subchains from the assembly's own generators (identity copies for the core's
+      `'asym'` fallback). Tested: waters of other copies in 1IRO (3 operators) and 8PAY (2).
+- [x] `metal_coordination` (in `stages/interactions.py`, instead of a general table of non-polymer
+      residues): one row per metal atom and each atom near it, any residue, so a coordination
+      number is a `GROUP BY` at the user's cutoff. Ligand codes are visible through
+      `interactions.b_comp_id` and `covalent_links`, so no separate ligand table.
+- [ ] A metal on a symmetry axis is only complete if the chain's context is the assembly that
+      builds the axis. The core puts each chain in the **first** assembly listing it; for 4INS
+      (zinc insulin) that is the monomer, so each Zn sees one of its three His (the hexamer is
+      assembly 3). A core question (`build_contexts`): prefer the largest assembly, or the
+      author-defined one?
+
+Decisions for `covalent_links`:
+- Every record is kept, not only those touching protein (cheap; keeps options open). Partner
+  `kind`: protein, polymer (other polymer: nucleic acid), branched (glycans), ligand, metal (a
+  non-polymer residue of one metal atom, `gemmi.Element.is_metal`; a heme iron is in a "ligand"),
+  water. Per partner also `element`, `alt_id`; per record `role` (`pdbx_role`), `value_order`.
+- Polymer partners are resolved by `label_asym_id` + `label_seq_id` (`data.polymer`), others by
+  `label_asym_id` + auth_seq_id + ins code (`data.file.hetero` model 1): label_seq_id is "." for
+  them and waters share a label_asym_id. Same key (`_hetero.link_key`) for `recorded` in C.
+- `distance` (model 1 as processed, after any Reduce flip) next to `file_distance`
+  (`pdbx_dist_value`). `distance` is null when the two partners' symmetry operators differ: PDB
+  mmCIF files carry no `_space_group_symop` list (checked 4HHB, 8PAY, 1IRO, 5PTI), and gemmi's
+  operator order is not known to match the n of `n_klm`. Also null for an atom not in model 1 (an
+  alt-B atom: only the first conformation is kept).
+- 6OBW's lactam **is** recorded (one record, written as key-value pairs rather than a loop, which
+  a grep for loop rows misses); `test_crosslinks` deletes the records to test `recorded = false`.
 
 Known: the 31 Asn/Gln/His residues without a Reduce flip decision (2026-12-09) are covalently
 linked (lasso and lactam peptides: 2MAI, 6OBW, 6OC2/4, 6OLD, 6V1N; covalent ligands: 2ID4, 8PAY;
 the His-Tyr crosslink of cytochrome c oxidase: 2Y69, 7COH, 1EHK, 3S8G), have incomplete rings
 (1L6U, 1L6V, 8A6M), or overlap another atom (2PE9, 1NYJ, 2BFD, 2VQP, 3KIN, 2WOL). The file's
-struct_conn records only some of these; interactions (C) should find the rest by geometry.
+struct_conn records only some of these; `interactions` (kind covalent, `recorded`) finds the rest.
+- [ ] Run the ingest on those 31 entries with Reduce and check what `interactions` finds
+      (covalent rows with `recorded = false`).
 
 ## C. Interactions
 
-**Status:** stubbed: `stages/interactions.py`.
-**Serves:** 1, 6, 10, 11, 12, 13, 18.
+**Status:** done on `geometry-bc-interactions` (2026-12-10): `interactions` enabled, tested on
+known cases (built hydrogens); the Reduce test skips here. Cost: about 0.3-0.6 ms per residue
+(4HHB 0.24 s, 8PAY 0.18 s, on top of the core's 0.2-0.4 s without Reduce or DSSP); about 4-5
+rows per residue (1UBQ 4.1, 4HHB 5.2, 8PAY 5.4), so roughly 5×10^8 rows for the whole PDB
+(~10^8 residues); Parquet ~46 bytes/row on the fixtures.
+**Serves:** 1, 6, 10, 11, 12, 13, 18 (geometry side; the shifts come from F).
 
-- [ ] One neighbour search per entry (model 1, in the assembly), classifying: hydrogen bonds for
-      every donor/acceptor (backbone, side chain, water, ligand), salt bridges, metal
-      coordination, disulfides (and other bonds the file doesn't record), X-H…π for N-H, O-H,
-      S-H and C-H (generalizing `contacts`), cation-π.
-- [ ] Criteria as `PARAMETERS`, stored generously (looser than any usual definition) with the
-      geometry measured, so queries tighten them in `WHERE`, as `contacts` does.
-- [ ] Ambiguity: H-bonds through Reduce-placed rotatable hydrogens (Ser/Thr/Tyr OH, Lys NH3+,
-      Cys SH, water) and flipped/uncertain Asn/Gln/His carry a flag.
-- [ ] Tests with known cases (a salt bridge, a metal site, a disulfide, a water-mediated bond).
+- [x] One neighbour search per entry (model 1, in the assembly): hbond (every donor/acceptor:
+      backbone, side chain, water, ligand, nucleic acid), salt_bridge, metal, covalent and
+      disulfide (recorded or not), xh_pi (N-H, O-H, S-H, C-H), cation_pi.
+- [x] Criteria as `PARAMETERS`, stored generously, with the measured geometry; the usual
+      definitions (sources checked, below) are in the table description.
+- [x] Ambiguity per side: `rotor` (Ser/Thr/Tyr OH, Cys SH, Lys and N-terminal NH3+ as donors),
+      `amide_flip`, `his_tautomer` (Reduce X/C/no decision, or built), `his_neutral` (salt bridges).
+- [x] Tests (`tests/test_interactions.py`, `tests/test_covalent_links.py`): salt bridge (1UBQ
+      K27-D52), sheet H-bond, water bridge (1UBQ water 107: T7 O / G10 N), disulfides (5PTI),
+      Fe(Cys)4 (1IRO), heme iron (4HHB), lactam and covalent peptide (6OBW, 8PAY), mirror counts,
+      assembly copies. Fixtures in `tests/data/bc-interactions/`.
+- [ ] Check with Reduce on the server: `test_reduce` in test_interactions.py (hydroxyl H present,
+      same heavy-atom rows as built), and row counts per residue with all C-H (C-H...π grows).
+- [ ] Ligand aromatic rings for X-H...π and cation-π (needs ring perception from the CCD).
+- [ ] Salt bridges with ligands (phosphates, carboxylates): needs ligand charges; today ligand
+      polar atoms appear only as H-bond partners.
+- [ ] The MCP/`/beta` tool descriptions (J) should list the three tables and the both-sides
+      listing (`mirror`).
+
+How it works (`stages/interactions.py`): each polymer chain and non-polymer subchain is a
+`Block` (asymmetric unit frame, heavy atoms, typed donor/acceptor, attached H, antecedents for
+angles, KD-trees per subset). For each home chain (core `Context.home`) and each copy of every
+block in its assembly, the home atoms are moved into that copy's frame and the copy's trees are
+queried; bounding spheres skip far copies. No assembly-wide tree, so capsids cost what their
+neighbourhoods cost. A disulfide pre-pass marks Cys SG that may not donate.
+
+Decisions:
+- Side a is always a protein atom in its chain's reference copy; side b anything in the
+  assembly. Protein-protein interactions are listed from both sides (so "all interactions of
+  residue X" is `WHERE a_... = X`); `mirror` marks the second listing (a is the acceptor/anion/
+  ring, or for undirected kinds a's key > b's): `WHERE NOT mirror` counts each once. In an
+  assembly whose operators are not a closed group, a mirror row may be missing.
+- hbond rows are directed hypotheses: one per (donor heavy atom, acceptor), with the donor's H
+  nearest the acceptor (so Asn/Gln HD21 vs HD22 is identified). Pairs that could go either way
+  (two hydroxyls, hydroxyl-water, water-anything polar) get a row each way. Donors with a fixed H
+  (backbone N-H, Trp, Arg, Asn/Gln NH2, His) must pass the H criteria; rotors, waters, ligands and
+  non-standard residues are judged by heavy atoms only, so the same rows exist with and without
+  Reduce. Left out: pairs in one residue, N(i)/O(i-1), covalently bonded pairs.
+- His with a settled Reduce decision (K/F): the protonated N donates only, the other accepts only;
+  otherwise both roles. Built hydrogens put H on both His N (so a metal-bound NE2 shows an
+  `a_h_atom` in the built case: an artefact, flagged his_tautomer).
+- covalent: heavy non-metal pairs within the covalent radii (gemmi, Cordero et al. 2008) + 0.4 Å,
+  not within one residue, and not involving a backbone atom of two peptide-bonded residues (4HHB
+  has C(i)-CA(i+1) at 1.6-1.8 Å: poor geometry, not crosslinks).
+- xh_pi/cation_pi geometry (`height`, `offset`, `theta`) is of the heavy atom (X or the cation),
+  so it is the same with and without Reduce; the H's `h_distance` and `angle` are extra.
+- C-H...π criteria (C...M <= 4.5 Å, C-H...M >= 120°) are my own generous choice; no literature
+  definition was checked.
+
+Sources checked (cite these, not memory):
+- Baker & Hubbard (1984) Prog Biophys Mol Biol 44:97: H…A < 2.5 Å and D-H…A > 120°, as MDTraj's
+  `baker_hubbard` (mdtraj/geometry/hbond.py) states and implements.
+- PLIP `plip/basic/config.py` (Schake et al. 2025 NAR; its comments cite the sources):
+  HBOND_DIST_MAX 4.1 Å = Hubbard & Haider (2001) + 0.6 Å (D…A); PICATION_DIST_MAX 6.0 Å
+  (Gallivan & Dougherty 1999, charged atom to ring centre); SALTBRIDGE_DIST_MAX 5.5 Å = Barlow &
+  Thornton (1983) + 1.5 Å, between charge centres; METAL_DIST_MAX 3.0 Å (Harding 2001);
+  WATER_BRIDGE 2.5-4.1 Å (Jiang et al. 2005, widened by -0.1/+0.5).
+- gemmi `include/gemmi/elem.hpp`: covalent radii "from Cordero et al (2008) Covalent radii
+  revisited, Dalton Trans. 2832" (C is 0.73, the sp2 value).
+
+Surprise: 5PTI's termini (Arg1 N, Ala58 OXT) are 12 Å apart, so there is no terminal salt bridge
+in that structure. Its waters are DOD (a neutron structure); they are typed as water by entity.
 
 ## D. Side-chain groups, chi angles, rotamers
 
-**Status:** stubbed: `stages/groups.py`, `stages/sidechains.py`. Per-atom solvent
-accessibility is now kept (`EntryData.atom_sasa_chain/assembly`, aligned with
-`Chain.atom_names`).
+**Status:** done on `geometry-di-sidechains` (2026-12-10): `stages/groups.py` and
+`stages/sidechains.py` are enabled and tested (`tests/test_groups.py`, `tests/test_sidechains.py`;
+helper `tests/fake_reduce.py`). Untested with Reduce itself (not in the sandbox; the Reduce tests
+skip) and at full scale.
 **Serves:** 6 (SG exposure), 8 (methyls), 12 (NH2), 16 (rotamers).
 
-- [ ] `groups`: each side-chain functional group (methyls, hydroxyls, thiol, amides, amine,
+- [x] `groups`: each side-chain functional group (methyls, hydroxyls, thiol, amides, amine,
       guanidinium, carboxylates, imidazole, indole N-H) with its own solvent accessibility, and its
       surroundings: nearest proton of another residue, counts within cutoffs.
-- [ ] `sidechains`: chi1-chi5, and a rotamer name from a published, citable scheme (chi bins named
+- [x] `sidechains`: chi1-chi5, and a rotamer name from a published, citable scheme (chi bins named
       as the penultimate rotamer library does). Not MolProbity's contours unless their licence
       allows it.
+- [ ] Run once with Reduce (the compose image) and check: methyls have 3 H, Lys NZ 3, the
+      `test_reduce` tests in test_groups.py pass; look at a few `nearest_sc_h` by eye.
+- [ ] At full scale, check the size of `groups` (about 1.3 rows per residue; the `nearest_*_h`
+      strings are most of it) and drop the ids if they cost too much.
+- [ ] Per-model solvent accessibility and surroundings for NMR ensembles: the user chose model 1
+      for now (2026-12-10); it would need freesasa per model.
+
+**`groups`** (model 1). One row per group whose heavy atoms are all modeled: methyls (Ala CB, Val
+CG1/CG2, Leu CD1/CD2, Ile CG2/CD1, Thr CG2, Met CE), hydroxyls (Ser OG, Thr OG1, Tyr OH), Cys SG,
+Met SD (thioether, added for oxidation questions), Asn ND2/Gln NE2 (amide NH2), Lys NZ, Arg (NE, CZ,
+NH1, NH2; named CZ), Asp (CG, OD1, OD2; CG), Glu (CD, OE1, OE2; CD), His ring (named CE1), Trp NE1.
+SASA = sum of `atom_sasa_*` over the heavy atoms (no hydrogens in it; ProtOr united atoms).
+Surroundings in the chain's assembly context, all protein chain copies (no ligands, water,
+nucleic acids): `d_sc_h`/`n_sc_h_5`/`nearest_sc_h` and `d_bb_h`/`n_bb_h_5`/`nearest_bb_h` (from any
+of the group's hydrogens to other residues' hydrogens; backbone = H on N, CA or OXT, which includes
+Gly HA2/HA3, N-terminal H1-3, and the H of an NH2 cap), `d_sc_heavy`/`d_bb_heavy` (heavy atoms;
+always there). Without Reduce all hydrogen columns are null: the structure has no hydrogens then
+(the core builds N-H and aromatic C-H only inside its own functions), and a partial set would
+make the counts misleading. PARAMETERS: search 10 Å (null = nothing within), count 5 Å, bond 1.35 Å.
+`chain_hydrogens(chain)` assigns each hydrogen to the nearest heavy atom of its own residue by
+distance, so nothing depends on Reduce's names; protonation uses it too.
+
+**`sidechains`** (every model). Chi from the **deposited** heavy atoms: Reduce moves the atoms of
+the Asn/Gln/His it flips, and its flips are known only for model 1, so with Reduce the stage
+rebuilds the polymer structure from `data.file.block` (as `read_entry_file` does; ~1-3 % of an
+entry's time). `reduce_flipped` (model 1, Asn/Gln/His) says where Reduce flipped (terminal chi
++180°). Atoms: IUPAC-IUB 1970 (Biochemistry 9:3471; read at https://iupac.qmul.ac.uk/misc/ppep1.html
+and ppep4.html): highest-priority branch by the sequence rule; identical tetrahedral branches
+numbered clockwise (Val CG1, Leu CD1: as the file names them); identical planar branches: the
+smaller |torsion| is branch 1 (Rule 2.3.2), so Phe/Tyr chi2, Asp chi2, Glu chi3, Arg chi5 are
+folded into (-90°, 90°]. Checked against Biopython's internal coordinates (test, < 0.001°). Pro:
+chi1, chi2; MSE like Met.
+Rotamer: p/t/m letters (Lovell et al. 2000, as Hintze et al. 2016 Proteins 84:1177, PMC4983197,
+describe them: p near +60°, t 180°, m -60°) for chi angles between two sp3 atoms only; our
+boundaries p [0, 120), t [120, 180] ∪ [-180, -120), m [-120, 0) (midpoints between the peaks, which
+Shapovalov & Dunbrack 2011 Structure 19:844 also give). Not lettered: the terminal chi to a planar
+group (Asn/Asp/His/Phe/Tyr/Trp chi2, Glu/Gln chi3, Arg chi4 and chi5): bin the numbers. No
+outliers, no MolProbity names (user decision 2026-12-10: no contour data). Lovell 2000 itself is
+paywalled and was not read.
+
+Measured (stage run time / core process_entry time, no DSSP; "reduce" = the deposited hydrogens
+standing in for Reduce's): 1L2Y (20 res, 38 models) groups 2 ms, sidechains 9 ms / 120 ms; 1D3Z
+(76 res, 10 models) groups 13, sidechains 10 / 142 ms; 2KXD (20 models) 15, 19 / 260 ms; 4HHB
+(574 res, built) 36, 4 / 340 ms; 6NB6 (~1900 res) 150, 32 / 1400-2000 ms. Rows: groups ~1.3 per
+residue (model 1), sidechains ~0.85 per residue per model.
+
+Checked in a built release (1L2Y, 1UBQ, 4HHB, 1FB9): buried Leu (rsa_chain < 0.2) are mt 41, tp
+14, mm 3, mp 2, tm 1, as expected.
+
+Question coverage when merged: 8 and 12 (exposure) answerable from `groups`; 8 (no other
+side-chain proton within 5 Å) needs Reduce's hydrogens (`n_sc_h_5 = 0`); 16 geometry side from
+`sidechains` joined to `residues.rsa_*` (shifts with F, NOEs with H); 6 exposure from `groups`
+(SG), free vs bonded from protonation's CYS_THIOL with Reduce, or from B/C.
 
 ## E. Shift terms per proton, calibrations
 
@@ -170,31 +347,78 @@ live.
 
 ## F. BMRB shifts in the geometry database, reference shifts
 
-**Status:** stubbed: `reboxitory/bmrb_db.py`, `stages/bmrb_shifts.py`,
-`stages/reference_shifts.py`; `ingest --bmrb postgres` calls `bmrb_db.read_links`.
+**Status:** done on `geometry-f-shifts`, tested (fixture Postgres, and the real archive of
+2026-12-04 loaded from BMRB's relational CSVs). `--bmrb postgres` reads links from BMRB's database;
+the API's `/mappings/bmrb/pdb/sequences` and service key are gone. Release steps `bmrb_shifts` and
+`reference_shifts` are ENABLED. Not yet run with DSSP or Reduce, nor on the production database.
 **Serves:** the shift side of nearly every question: 1, 2, 5, 6, 10-18.
 
 Shifts are copied into the geometry database at release time (BMRB releases weekly anyway), so
 any shift can be joined to any geometry in one SQL query through `bmrb_residue_map`, instead of
 a tool per question joining across two databases (decided 2026-12-09).
 
-- [ ] `bmrb_db.connect/read_links`: read the BMRB-PDB links and entity sequences straight from
-      BMRB's PostgreSQL with the API's `configuration.json` (`BMRB_API_CONFIG`), read-only; the
-      same rows the API's `/mappings/bmrb/pdb/sequences` gives.
-- [ ] Then remove that endpoint and the service-key mechanism (`require_local_or_key`,
-      `has_service_key`, `internal-api-keys`, `X-BMRB-API-Key`) from the API, and the key and
-      header code from `reboxitory` (`bmrb_request_headers`, `bmrb_api_key`), with their tests
-      and documentation.
-- [ ] `bmrb_shifts` and `bmrb_shift_lists`: every assigned shift of protein entities, and each
-      shift list's conditions (temperature, pH, pressure, ionic strength; spectrometer fields if
-      cheap), keeping list identity and ambiguity codes.
-- [ ] `random_coil_shifts`: a published random-coil table with neighbour corrections (licence
-      and citation checked).
-- [ ] `shift_statistics`: mean and SD by residue, atom and DSSP class of the mapped residue,
-      from this release's data, so "unusual" can be a z-score.
-- [ ] Views for comparing paired protons: geminal pairs (CH2, NH2, Val/Leu methyls) and the two
-      sides of aromatic rings, with both ambiguity codes, so stereo-assignment is a visible
-      choice.
+- [x] `bmrb_db.connect/read_links`: read the BMRB-PDB links and entity sequences straight from
+      BMRB's PostgreSQL with the API's `configuration.json` (`BMRB_API_CONFIG`), read-only
+      (read-only session, one REPEATABLE READ snapshot). Checked identical to the endpoint's
+      output on the real archive (14,094 links, 10,274 entities). The links document is saved
+      with each release as `sets/bmrb-links.json`; `--bmrb FILE` reads it back (offline runs).
+- [x] Removed the endpoint and the service-key mechanism from the API (`bmrb_pdb_sequences_internal`,
+      its SQL, `require_local_or_key`, `has_service_key`, `API_KEY_HEADER`, `test_access.py`, the
+      endpoint test) and the key/header code from `reboxitory` (`bmrb_request_headers`,
+      `bmrb_api_key`, `API_KEY_HEADER`, `LOOPBACK`, `read_source` headers). `PDB_LINKS` stays in
+      the API (MCP tools use it); `bmrb_db.PDB_LINKS` is a copy: keep the two in step.
+      `require_local` (2019) and `local-ips` stay. `internal-api-keys` was never in the example
+      configuration or docs.
+- [x] `bmrb_shifts` (every assigned shift of every BMRB protein entity, linked or not: 12.3 M
+      rows; list ID, Atom_chem_shift.ID, entity_assembly_id, isotope, ambiguity code and set),
+      `bmrb_shift_lists` (pH, temperature in K with the API's conversion and flag, pressure and
+      ionic strength as number + unit, field strengths in MHz with their source, experiment
+      count, n_shifts), `bmrb_sequences` (every protein residue, for neighbours and coverage),
+      and the view `bmrb_shifts_mapped` (shift + PDB residue key + match_types).
+- [x] `random_coil_shifts` + `random_coil_corrections`: Kjaergaard & Poulsen 2011 (citations in
+      `stages/reference_shifts.py`), and `shift_random_coil`: every backbone shift with its
+      sequence-, temperature- and pH-corrected random-coil value and delta (checked against a
+      line-by-line port of the authors' calculator in tests). Alpha-synuclein (6968) comes out
+      among the entries with the smallest median |delta|, as it should.
+- [x] `shift_statistics`: n, entries, mean, SD, median, MAD by residue and atom over all shifts,
+      and over mapped shifts in total and by DSSP code (exact links; one PDB entity per BMRB
+      entity: best, most identical, identity, lowest IDs; first chain).
+- [x] `shift_pair_atoms` + `shift_pairs`: geminal CH2 and NH2 protons, Val/Leu methyl groups
+      (carbons and first protons), Arg NH1/NH2, Phe/Tyr ring sides, with both ambiguity codes and
+      the signed difference (1.57 M rows).
+- [ ] Open (for BMRB): may the Kjaergaard-Poulsen values be redistributed in this table? They are
+      published scientific data, cited; the NIDDK copy's terms restrict redistributing its
+      software. The publications themselves weren't available to check the numbers against: the
+      University of Copenhagen calculator (the authors' own) and the NIDDK copy agree exactly.
+- [ ] More random-coil tables (Schwarzinger 2001, POTENCI) if wanted: the tables carry a `source`
+      column, and `shift_random_coil` would need one row per source or a choice.
+- [ ] Chemical shift referencing (Chem_shift_reference: DSS/TSP, indirect ratios) per list, if
+      queries need to exclude badly referenced lists; pD/pH* sample conditions (only "pH" is read,
+      as in the MCP tools).
+- [ ] J: describe the new tables in the MCP `query_structure_geometry` description and the
+      `/v1/tables` notes (`api/app.py`, not changed here).
+
+Notes for the next person:
+- Release cost, measured on the full archive (12.3 M shifts) with a 40-entry structure release:
+  the `bmrb_shifts` step 15 s (COPY out of PostgreSQL as text, 550 MB of temporary CSV in the
+  building release directory, deleted; then TRY_CAST in DuckDB), `reference_shifts` 9 s. About
+  220 MB more Parquet per release (`shift_random_coil` 135 MB, `bmrb_shifts` 65 MB). No per-entry
+  cost (both are release steps). Text is converted in DuckDB because `web.convert_to_numeric` is
+  plpgsql with an exception block, slow over 10^7 rows.
+- Without a readable `BMRB_API_CONFIG` the shift tables are created empty and release.json's
+  `release_steps.bmrb_shifts.note` says why (tests, offline runs). With a configuration that
+  can't connect, the release fails: deliberately.
+- Core change: `ingest.py` accepts a table definition marked `'view': True` (checked in
+  `duckdb_views()`, not exported to Parquet). `bmrb_shifts_mapped` is the only one.
+- Duplicate policy, as the MCP tools: in `shift_random_coil`, `shift_statistics` and
+  `shift_pairs` each atom counts once per list and assembly copy; conflicting duplicates are left
+  out (pairs: value null, `conflicting` true). `bmrb_shifts` keeps every row.
+- Temperature and field-strength SQL is repeated from the API's `mcp/semantics.py` (keep in step).
+- In the real archive 2,408 shifts have no residue in `bmrb_sequences` (Comp_index_ID outside
+  Entity_poly_seq); 1,366 have no Entity_assembly_ID; 1.85 M have no ambiguity code.
+- Tests: `tests/test_reference_shifts.py` (no Postgres) and `tests/test_bmrb_shifts.py` (skipped
+  without PGHOST). In claude-box another agent's pg-tmp may already hold /tmp:5432; start your own
+  cluster on another port/socket directory.
 
 ## G. Ensembles, cross-entry comparisons
 
@@ -336,28 +560,117 @@ Open questions for the user:
 
 ## I. Deposited protonation states
 
-**Status:** `EntryData.file.deposited_hydrogens` (the file's hydrogens per model and residue) is
-kept; `stages/protonation.py` is stubbed.
+**Status:** done on `geometry-di-sidechains` (2026-12-10): `stages/protonation.py` is enabled and
+tested (`tests/test_protonation.py`, fixture `tests/data/di-sidechains/1FB9.cif.gz`). Reduce's side
+is tested with the deposited hydrogens standing in for Reduce's; with Reduce itself it is untested
+(`test_reduce` skips).
 **Serves:** 18 (His tautomers, consistency across models, metal sites).
 
-- [ ] `protonation`: each titratable group, each model: the depositors' protonation (from their
+- [x] `protonation`: each titratable group, each model: the depositors' protonation (from their
       hydrogens) and Reduce's.
+- [ ] With Reduce: check what it puts on the termini (H1-H3? HXT never?), and that metal-bound
+      His/Cys come out unprotonated on the bound atom now that Reduce gets the ligands and metals
+      (`hydrogens._add_context`).
+- [ ] Metal sites for question 18 need B/C (which His N binds the metal); join on the residue.
+
+One row per group per model (model = file order, as `deposited_hydrogens` and ring_protons):
+HIS_RING, ASP_CARBOXYL, GLU_CARBOXYL, LYS_AMINE, CYS_THIOL, TYR_HYDROXYL, ARG_GUANIDINIUM (added),
+N_TERM (any amino acid at label_seq_id 1, so a modified first residue counts and an ACE cap
+doesn't), C_TERM (any residue with OXT; an NH2 cap or a missing OXT gives no row). A row is left
+out only when there is nothing to report (no deposited hydrogens on the residue in that model and
+no Reduce): built X-ray entries have no rows; with Reduce every group has one (~0.3 rows per residue
+per model). Deposited state by name, Reduce's by geometry (`groups.chain_hydrogens`). States:
+His HID/HIE/HIP/none; others protonated / unprotonated / other (count fits neither). "Unprotonated"
+on purpose rather than "deprotonated": a Cys without HG is often a disulfide or metal-bound.
+
+What the files use (surveyed 2026-12-09: 400 small NMR entries, 394 with hydrogens): remediated
+names only (His HD1/HE2, Asp HD2, Glu HE2, Lys HZ1-3, Cys HG, Tyr HH, Arg HE/HH11-HH22, N-terminal
+H1-3 or H+H2, HXT). No old names (1HD2, HN). Some Lys lack HZ3 in some models (neutral NH2). His
+tautomers are mostly the same in every model; 1FB9 His17 is HID in 9 models and HIP in 1 (the
+fixture). 1L2Y: Asp9 unprotonated, C-terminal Ser20 COO- (OXT, no HXT).
+
+Measured (stage run time): 1L2Y (38 models) 1 ms built, 16 ms with hydrogens; 1D3Z (10 models) 17
+ms; 2KXD (20 models) 32 ms; against 120-260 ms for the core. Most of it is `chain_hydrogens` per
+model.
+
+Question 18 is then: `SELECT pdb_id, label_asym_id, label_seq_id, list(DISTINCT deposited_state)
+FROM protonation WHERE group_name = 'HIS_RING' GROUP BY ALL HAVING count(DISTINCT
+deposited_state) > 1` (and shifts with F).
 
 ## J. MCP and `/beta` REST endpoints, documentation
 
-**Status:** stubbed (nothing yet).
+**Status:** done on `geometry-j-beta-api` (2026-12-10): every MCP tool at `/beta/<name>` with a
+listing at `GET /beta`, documented in `documentation/beta.md` (linked from a note at the bottom of
+the README); the RCSB 3D Motif Search pointer; `views/reboxitory.py` removed; the cluster95 /
+cluster30 sets and `release_info` described in the structure tools. Open: keeping the tool
+descriptions current as other workstreams add tables (below).
 
-- [ ] Every MCP tool also as a REST endpoint under `/beta/` for people and agents without an MCP
+- [x] Every MCP tool also as a REST endpoint under `/beta/` for people and agents without an MCP
       client: generated from the MCP tool registry (same name, same JSON input schema and
       validation, same result with provenance), so the two can't drift apart.
-- [ ] Documentation for the `/beta` endpoints on a new page, linked only from a small note at the
+      (`server/wsgi/bmrbapi/views/beta.py`, `schemas/beta.py`; tests `mcp/tests/test_beta.py`.)
+- [x] Documentation for the `/beta` endpoints on a new page, linked only from a small note at the
       bottom of the main README (so they don't appear on the GitHub front page).
-- [ ] Tool descriptions and server instructions: describe the new tables as they land (the
+      (`documentation/beta.md`: discovery, POST/GET rules, curl examples, provenance, the sets,
+      error statuses, limits. Its tool table is a snapshot; the listing endpoint is authoritative.)
+- [~] Tool descriptions and server instructions: describe the new tables as they land (the
       `query_structure_geometry` description lists them), the sets (all, bmrb, pisces, clusters),
-      and which choices belong to the user.
-- [ ] Question 9 (residues arranged like an active site): point agents to the RCSB's structure
-      motif search in the server instructions; nothing to build here.
-- [ ] Retire `bmrbapi/views/reboxitory.py` (never registered) if `/beta` replaces it.
+      and which choices belong to the user. Done so far: `set_name` (SCOPE_PROPERTIES) and the
+      `chain_sets` line of `query_structure_geometry` name pisces, cluster95, cluster30, bmrb and
+      null (all chains), as workstream A described them, and `release_info` is described. Check the
+      wording against A's `stages/clusters.py` at merge (and whether `chain_sets` holds a "bmrb"
+      set). When tables from B-I land, add them to that description and to `documentation/beta.md`.
+- [x] Question 9 (residues arranged like an active site): point agents to the RCSB's structure
+      motif search in the server instructions; nothing to build here. (Checked on rcsb.org
+      2026-12-09: the feature is "3D Motif Search", Advanced Search; docs at
+      https://www.rcsb.org/docs/search-and-browse/advanced-search/3d-motif-search; Search API
+      service `strucmotif`. The old `.../structure-motif-search` docs URL is a 404.)
+- [x] Retire `bmrbapi/views/reboxitory.py` (never registered) if `/beta` replaces it. Removed with
+      `schemas/reboxitory.py` and its tests: /beta covers entry, nh_pi, exposure, sql and tables;
+      the full release details of `/v1/status` are in the `release_info` table, reachable with
+      query_structure_geometry SQL.
+- [x] Mention `release_info` (key/value: tool versions, parameters, counts, sets) in the
+      `query_structure_geometry` description, so agents can find what a release holds.
+- [ ] Pre-existing test noise, not from J: `test_structure_tools.TestStatistics.
+      test_bmrb_set_follows_exact_links_by_default` reuses one mocked response dict for two calls
+      (the tool pops keys from it), so the second call logs a CRITICAL KeyError; the test still
+      passes. Fix by answering each request with a fresh copy (as `TestBetaEndpoints.answer` does).
+
+**Design decisions (why):**
+
+- One core, `mcp.server.run_tool(name, arguments)`: validates, applies defaults, takes a
+  `call_slot`, runs the tool (retrying a replica recovery conflict once), and raises `UnknownTool`
+  or `ToolError(message, status)`. MCP's `call_tool` wraps it (messages unchanged, so MCP clients
+  see no difference); `/beta` maps the same errors to HTTP. A single route `/beta/<name>`
+  dispatching over `TOOLS` (not one rule per tool), so tools registered later, and the structure
+  tools only when configured, appear without extra code.
+- Errors: `{"error": message}` (the API's usual shape) with MCP's exact message. 400 invalid
+  arguments / malformed body / caller-fixable `RequestException` (or its own `status_code`, e.g. a
+  4xx passed through from the geometry service); 404 unknown tool; 503 + `Retry-After: 5` when the
+  shared cap is full or the geometry service is down (`structures._call` now raises
+  `RequestException(..., status_code=503)`; MCP ignores the status); 504 statement timeout (the
+  message says to narrow the query; retrying won't help); 500 unexpected (logged critical, e-mailed,
+  details hidden).
+- GET encoding (schema-driven, `views/beta.query_arguments`): an argument whose schema allows a
+  string stays text (except `null` where null is allowed); other types are parsed as JSON; a value
+  that isn't JSON stays text so validation reports it with MCP's message. Arrays: repeat the
+  parameter (one item each) or give the whole array once as JSON (`[...]`); for arrays of arrays
+  (aggregate_shifts `pairs`) each occurrence is one inner array, `[[...` is the whole array.
+  A non-array parameter given twice is a 400. POST takes only the JSON body (any content type,
+  empty body = no arguments); POST with query parameters is a 400.
+- `GET /beta` and `/beta/` both serve the listing (`strict_slashes=False`: a redirect would lose
+  the `/v2/` prefix behind the proxy). The listing includes the MCP server instructions.
+- Same limits as MCP because it is the same code path; nothing in the app caches or excludes
+  `/mcp` from logging, only robots.txt, so `/beta` was added to robots.txt likewise. The API's
+  rate limit is enforced in front of the app (README), and applies to `/beta` too.
+
+**Tests** (from `server/wsgi`; needs `bmrbapi/configuration.json`, git-ignored: copy it from the
+main checkout): `python -m unittest discover -s bmrbapi/mcp/tests -t .`. Without Postgres: 111 run,
+OK, 46 skipped. With Postgres: 111 run, 1 error that is not J's
+(`test_molecule_entry_tools...test_bmrb_pdb_sequences`, the internal sequences endpoint workstream F
+is removing). Use a UTF8 cluster: pg-tmp's default cluster is SQL_ASCII, under which two
+`TestReadOnlyCursor` tests fail (SHOW returns bytes); `initdb -E UTF8 --locale=C.UTF-8` on a
+private socket and port also avoids colliding with other agents' pg-tmp on /tmp:5432.
 
 ## K. Integration, deployment, first full ingest
 
@@ -367,6 +680,10 @@ kept; `stages/protonation.py` is stubbed.
 - [x] Compose: `geometry` and `geometry-ingest` services in `server/docker-compose.yml`;
       `GEOMETRY_URL` for webapi; `server/.env.example`.
 - [x] Stage framework (`reboxitory/stages/`), `EntryData`, stubs, `tests/test_stages.py`.
+- [x] Reduce sees the entry's ligands, metal ions and waters (`hydrogens._add_context`), so metal-
+      and heme-bound His/Cys aren't protonated on the bound atom; only polymer hydrogens are kept.
+      Not yet run with Reduce itself: check on the server (a zinc finger, 4HHB's proximal His) and
+      bump `PIPELINE_VERSION` at the merge.
 - [ ] Merge each workstream branch; resolve schema/description conflicts; bump
       `PIPELINE_VERSION` once per merge that changes per-entry output.
 - [ ] Deploy on the server; first `--all` ingest; check counts and timings here.
@@ -376,29 +693,30 @@ kept; `stages/protonation.py` is stubbed.
 
 ## The questions
 
-What each needs, by workstream. "Now" means answerable with what is deployed.
+What each needs, by workstream. "Merged?" means answerable with what is merged into the `geometry`
+branch (none of it deployed yet, and nothing yet run with Reduce or at full scale).
 
-| # | Question (short) | Needs | Now? |
+| # | Question (short) | Needs | Merged? |
 |---|---|---|---|
-| 1 | Amide N-H positioned for N-H…π; how many with unusual HN shifts | `contacts` + F | geometry yes, shifts no |
+| 1 | Amide N-H positioned for N-H…π; how many with unusual HN shifts | `contacts` + F | yes |
 | 2 | Tyr/Phe in slow exchange; by 10 °C temperature bins | `aromatic_ring_flip_stats` | yes (check binning) |
 | 3 | Surface-exposed aromatic rings | `residues.rsa_*` | yes |
-| 4 | NMR structures with X-ray counterparts; backbone RMSD | A (clusters) + G | no |
-| 5 | BMRB entries with many residues near random coil (IDPs/IDRs) | F | no |
-| 6 | Free Cys; exposed; metal-bound; Cβ/Hβ shifts | B + C + D + F | no |
-| 7 | Proteins with ≤5 Tyr; surface vs buried | `entities`, `residues` + A (clusters, to count proteins) | entries yes, proteins no |
-| 8 | Val/Leu/Ile methyls exposed; methyls with no other side-chain proton within 5 Å | D | no |
+| 4 | NMR structures with X-ray counterparts; backbone RMSD | A (clusters) + G | clusters yes; G not yet |
+| 5 | BMRB entries with many residues near random coil (IDPs/IDRs) | F | yes |
+| 6 | Free Cys; exposed; metal-bound; Cβ/Hβ shifts | B + C + D + F | yes |
+| 7 | Proteins with ≤5 Tyr; surface vs buried | `entities`, `residues` + A (clusters, to count proteins) | yes |
+| 8 | Val/Leu/Ile methyls exposed; methyls with no other side-chain proton within 5 Å | D | yes (model 1) |
 | 9 | Residue clusters like DHFR's active site | RCSB structure motif search (J points there) | redirect |
-| 10 | Thr/Ser/Tyr OH: H-bonds, OH-π, water, metals; vs CB/HB shifts | B + C + F | no |
-| 11 | Arg/Lys salt bridges; buried and unpaired; shifts | C + F | no |
-| 12 | Asn/Gln NH2: exposure, H-bonds; vs CH2/NH2 shifts and NH2 proton differences | C + D + F | no |
-| 13 | Glu/Asp buried H-bonds and salt bridges; shifts | C + F | no |
-| 14 | Atoms with ring-current shift > X ppm vs their shifts | E + F | aromatic protons only |
-| 15 | Side-chain order parameters | G (ensemble S²), F (shift-based), BMRB's measured S² | partly |
-| 16 | Buried side chains by rotamer; shifts and intra-residue NOEs per rotamer | D + F + H | no |
-| 17 | Shifts with random-coil, neighbour and secondary-structure effects removed; the rest from ring currents, H-bonds, electrostatics | E + F | no |
-| 18 | His protonation vs shifts; consistent across models; metal sites | B + C + I + F | no |
-| R | Ring flips in slow exchange explained by ring currents? | `ring_protons` + E (calibrations) + F | geometry yes |
+| 10 | Thr/Ser/Tyr OH: H-bonds, OH-π, water, metals; vs CB/HB shifts | B + C + F | yes (ligand rings not perceived) |
+| 11 | Arg/Lys salt bridges; buried and unpaired; shifts | C + F | yes |
+| 12 | Asn/Gln NH2: exposure, H-bonds; vs CH2/NH2 shifts and NH2 proton differences | C + D + F | yes |
+| 13 | Glu/Asp buried H-bonds and salt bridges; shifts | C + F | yes |
+| 14 | Atoms with ring-current shift > X ppm vs their shifts | E + F | aromatic protons only (E in progress) |
+| 15 | Side-chain order parameters | G (ensemble S²), F (shift-based), BMRB's measured S² | partly (G not yet) |
+| 16 | Buried side chains by rotamer; shifts and intra-residue NOEs per rotamer | D + F + H | rotamers and shifts yes; NOEs not yet (H) |
+| 17 | Shifts with random-coil, neighbour and secondary-structure effects removed; the rest from ring currents, H-bonds, electrostatics | E + F | random coil yes; rest needs E |
+| 18 | His protonation vs shifts; consistent across models; metal sites | B + C + I + F | yes |
+| R | Ring flips in slow exchange explained by ring currents? | `ring_protons` + E (calibrations) + F | geometry yes; calibrations in E |
 
 ## Decisions
 
@@ -411,13 +729,36 @@ What each needs, by workstream. "Now" means answerable with what is deployed.
 - 2026-12-09: Every MCP tool also gets a REST endpoint under `/beta`, documented on a separate page
   linked from the bottom of the main README.
 - 2026-12-09: Question 9 is redirected to the RCSB's structure motif search.
+- 2026-12-09 (user): Reduce gets the metals, waters (and, by extension, ligands: heme irons) as
+  context. NMR restraint distances are stored for every model. The server's wwPDB mirror should
+  include `divided/nmr_data` and `divided/nmr_restraints_v2`. Group exposure/surroundings (D) for
+  model 1 only, for now. The ff14SB charges (OpenMM's MIT-licensed XML, from AmberTools) may be kept
+  in this GPL-3 repository with attribution.
 - Earlier (Reboxitory): Reduce adds hydrogens; exact BMRB links by default, author links on
   request; no BLAST links; slow exchange is defined by the caller's parameters.
 
 ## Open questions
 
-- Ring-current calibration to offer as the default (Case 1995? Giessner-Prettre & Pullman?), and
-  whether to fit our own (with cross-validation). For the PI.
-- Partial charges for the electric-field term: which force field.
-- Rotamer naming: simple chi bins, or a library with a licence that allows it.
-- NMR restraints: coverage of the archive's restraint files (H, first task).
+- (B+C) Which assembly a chain's surroundings come from: the core takes the first assembly listing
+  the chain, so a Zn on a symmetry axis (4INS) sees one of its three His. Prefer the largest, or
+  the author-defined one?
+- (B+C) Ligand aromatic rings (for X-H…π and cation-π) and ligand charges (for salt bridges): worth
+  adding from the Chemical Component Dictionary?
+
+- Ring-current calibration: **Case 1995 is now checked against the paper** (J. Biomol. NMR
+  6:341-346, doi:10.1007/BF00197633; the user's copy, not committed). Table 3 (p. 344), Haigh-Mallion
+  column, intensity ± jackknife SD: Phe 1.46 ± 0.04, Tyr 1.24 ± 0.02, His 1.35 ± 0.08, Trp-5 1.32 ±
+  0.08, Trp-6 1.24 ± 0.06; B = 5.455 × 10^-6 Å (p. 343, "the benzene results can be reproduced by
+  setting B = 5.455 x 10^-6 Å"). σ_rc = i·B·G (Eq. 1) is a shielding, positive over the ring face
+  as this database's g is, so δ_rc = −5.455 · Σ i·g ppm. The same table has Johnson-Bovey
+  intensities and Giessner-Prettre & Pullman's "previous" values (Phe 1.00, Tyr 0.94, His 0.53,
+  Trp-5 0.56, Trp-6 1.04), which differ from SHIFTX's. Plan: store SHIFTX (code-checked), Case 1995
+  (paper-checked) and Christensen 2010's DFT set (secondary), default Case 1995 unless the user
+  says otherwise; the analysis can report under each.
+- Electric field: Case 1995 Eq. 6, σ_el = A·E(C-H) (field projected on the C-H bond, Coulomb's law,
+  Amber/Cornell 1995 charges): A = −2.69 ± 0.19 × 10^-12 esu for protein rings (Haigh-Mallion fit;
+  −3.43 ± 0.29 with Johnson-Bovey), Table 3; it quotes Buckingham 1960 (−2 × 10^-12) and
+  Augspurger & Dykstra 1991 (−2.6 × 10^-12 for methane) and says higher-order (E²) terms are very
+  small for these protons. C-H only (methane probe): an N-H value still needs another source.
+- Rotamer naming: settled for now as p/t/m chi bins (D, merged). A named library (MolProbity's
+  contours, licence unclear) only if the user asks later.

@@ -676,3 +676,6 @@ Examples:
 * [Results for all UniProt IDs in hupo-psi-id format](https://api.bmrb.io/v2/protein/uniprot?format=hupo-psi-id)
 * [Results for UniProt ID P02769 in json format](https://api.bmrb.io/v2/protein/uniprot/P02769?format=json)
 
+---
+
+<sub>Also available: [beta endpoints](documentation/beta.md) that offer the BMRB MCP tools as plain HTTP.</sub>

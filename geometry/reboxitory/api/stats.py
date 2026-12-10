@@ -17,8 +17,13 @@ DSSP_CODES = Literal['H', 'G', 'I', 'P', 'E', 'B', 'T', 'S', '-']
 class Scope(BaseModel):
     """ Which chains to count. """
 
-    set_name: Optional[str] = Field('pisces', description='Count only chains in this set (chain_sets.set_name). '
-                                                          'null: every processed chain, redundant ones included.')
+    set_name: Optional[str] = Field('pisces', description='Count only chains in this set (chain_sets.set_name): '
+                                                          '"pisces" (X-ray, non-redundant), "cluster95" or '
+                                                          '"cluster30" (one chain per RCSB sequence cluster at 95 or '
+                                                          '30 % identity; X-ray, EM and NMR), "bmrb" (chains of PDB '
+                                                          'molecules linked to BMRB entities), or a set listed in '
+                                                          '/v1/status. null: every processed chain, redundant ones '
+                                                          'included.')
     max_resolution: Optional[float] = Field(None, gt=0, description='Only entries at this resolution (Å) or better.')
     methods: Optional[list[str]] = Field(None, min_length=1, max_length=5,
                                          description='Only entries whose method contains one of these, such as '
