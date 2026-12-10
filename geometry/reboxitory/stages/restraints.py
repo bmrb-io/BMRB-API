@@ -39,6 +39,7 @@ Reduce ran (coordinates = "reduce"); without Reduce its hydrogens stay unmapped.
 import gzip
 import logging
 import math
+import re
 from pathlib import Path
 from typing import Optional
 
@@ -248,9 +249,24 @@ def _float(text) -> Optional[float]:
     return value if value is not None and math.isfinite(value) else None
 
 
+# Some nmr_restraints_v2 files (1AFO, 1AJY, 1AMB, ...) have two _Constraint_file loops in their
+#  constraint_statistics saveframe, a summary Wattos wrote, which pynmrstar refuses. Nothing here reads
+#  that saveframe, so it is dropped and the file parsed again.
+_STATISTICS_SAVEFRAME = re.compile(r'^[ \t]*save_constraint_statistics[ \t]*\n.*?^[ \t]*save_[ \t]*$', re.M | re.S)
+
+
 def read_star(path: Path) -> pynmrstar.Entry:
     with gzip.open(path, 'rt', encoding='utf-8', errors='replace') as handle:
-        return pynmrstar.Entry.from_string(handle.read())
+        text = handle.read()
+    try:
+        return pynmrstar.Entry.from_string(text)
+    except pynmrstar.exceptions.ParsingError as error:
+        if 'two loops with the same category' not in str(error):
+            raise
+        trimmed = _STATISTICS_SAVEFRAME.sub('', text, count=1)
+        if trimmed == text:
+            raise
+        return pynmrstar.Entry.from_string(trimmed)
 
 
 def entity_assemblies(entry: pynmrstar.Entry) -> dict:

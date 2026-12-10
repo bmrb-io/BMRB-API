@@ -849,6 +849,11 @@ private socket and port also avoids colliding with other agents' pg-tmp on /tmp:
     isfinite(e_bond_neighbors)) OR e_sq > 2.3e13 OR abs(e_bond_neighbors) > 4.8e6` (a field of
     1 e/Å², a unit charge at 1 Å, is beyond any real one), delete their
     `<data>/work/v4/<mid>/<ID>/entry.json`, and run the ingest again.
+  - Some nmr_restraints_v2 files (1AFO, 1AJY, 1AMB, ...) have two `_Constraint_file` loops in their
+    `constraint_statistics` saveframe, which pynmrstar refuses ("cannot read ... two loops with the
+    same category"); the entry was ok but without restraints, and cached. `read_star` now drops
+    that saveframe and parses again. Reprocess the affected entries the same way: `SELECT DISTINCT
+    pdb_id FROM restraint_lists WHERE error LIKE 'Cannot read the file%'`, delete their entry.json.
   - mkdssp timed out (300 s, `DSSP_TIMEOUT`) on giant EM assemblies (10LL, 11EQ, 12US: 40,000-
     70,000 residues). They are ok without DSSP (`dssp_error`) and cached, so not retried. Decide:
     longer timeout for them, DSSP per chain above some size, or leave it.

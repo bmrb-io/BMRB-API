@@ -242,3 +242,19 @@ def test_restraint_file_in_cache_key(tmp_path):
 def test_stage_registered():
     assert restraints.STAGE in stages.entry_stages()
     assert restraints.STAGE.sources is restraints.sources
+
+
+def test_duplicate_loops_in_the_statistics_saveframe():
+    """ 1AFO's v2 file (like 1AJY's, 1AMB's, ...) has two _Constraint_file loops in its
+    constraint_statistics saveframe, which pynmrstar refuses: that saveframe is dropped. """
+
+    path = DATA / 'h-restraints' / '1afo_mr.str.gz'
+    with gzip.open(path, 'rt') as handle:
+        text = handle.read()
+    with pytest.raises(Exception, match='two loops with the same category'):
+        restraints.pynmrstar.Entry.from_string(text)
+    entry = restraints.read_star(path)
+    framecodes = [frame.name for frame in entry.frame_list]
+    assert 'constraint_statistics' not in framecodes and 'CNS/XPLOR_distance_constraints_2' in framecodes
+    lists = [info for info in restraints.distance_lists(entry) if info['rows']]
+    assert lists
