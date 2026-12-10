@@ -50,6 +50,7 @@ shielding sigma = A * E_bond, shift delta(ppm) = -1e6 * A * E_bond. E_bond is th
 the X->H direction. 1 e/Å^2 = ESU_PER_E_A2 statvolt/cm; 1 statvolt/cm = 29979.2458 V/m.
 """
 
+import hashlib
 import json
 from pathlib import Path
 
@@ -148,9 +149,11 @@ TABLES = {
     },
 }
 
+# Part of the work cache key: changing a cutoff or the charges file reprocesses every entry
 PARAMETERS = {'ring_current_cutoff': RING_CURRENT_CUTOFF, 'field_cutoff': FIELD_CUTOFF,
               'hbond_max_distance': HBOND_MAX_DISTANCE, 'hbond_min_angle': HBOND_MIN_ANGLE,
-              'charges': 'ff14SB via OpenMM protein.ff14SB.xml'}
+              'charges': 'ff14SB via OpenMM protein.ff14SB.xml',
+              'charges_sha256': hashlib.sha256(CHARGES_FILE.read_bytes()).hexdigest()}
 
 _TEMPLATES = None
 
