@@ -231,7 +231,9 @@ ORDER BY 1""").fetchall()
     assert not (path / 'parquet' / 'bmrb_shifts_mapped.parquet').exists()
     info = json.loads((path / 'release.json').read_text())
     assert info['release_steps']['bmrb_shifts']['bmrb_shifts']['rows'] == 13
-    assert info['counts']['bmrb_shifts_mapped'] == 10 + 1  # 201's shifts, in one PDB entity
+    # Views aren't counted at release time (counting one runs its join)
+    assert 'bmrb_shifts_mapped' not in info['counts'] and info['counts']['bmrb_shifts'] == 13
+    assert con.execute('SELECT count(*) FROM bmrb_shifts_mapped').fetchone()[0] == 10 + 1  # 201's, one PDB entity
 
 
 def test_reference_tables(release):

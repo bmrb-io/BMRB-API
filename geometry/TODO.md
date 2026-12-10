@@ -66,7 +66,7 @@ Principles:
 | H | NMR restraints | `geometry-h-restraints` | done, merged (untested on the server mirror) |
 | I | Deposited protonation states | `geometry-di-sidechains` | done, merged (untested with Reduce) |
 | J | MCP and `/beta` REST endpoints, documentation | `geometry-j-beta-api` | done, merged |
-| K | Integration, deployment, first full ingest | `geometry` | all workstreams merged; next: deploy and first full ingest |
+| K | Integration, deployment, first full ingest | `geometry` | all merged, PIPELINE_VERSION 4; next: deploy and first full ingest on the server |
 
 ---
 
