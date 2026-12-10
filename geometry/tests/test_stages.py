@@ -3,6 +3,7 @@ stage's rows reach the work cache and the release. """
 
 from pathlib import Path
 
+import gemmi
 import pyarrow as pa
 import pytest
 
@@ -73,3 +74,20 @@ def test_stage_must_return_its_tables(monkeypatch):
     monkeypatch.setattr(structure, 'entry_stages', lambda: [broken])
     with pytest.raises(ValueError, match='broken'):
         structure.process_entry('1L2Y', DATA / '1L2Y.cif.gz', None, None)
+
+
+def test_calpha_only_models_are_skipped(tmp_path):
+    """ Backbone traces (Cα only: low-resolution EM, early X-ray and NMR) have nothing for Reduce or
+    the measurements, and are skipped rather than failed. """
+
+    st = gemmi.read_structure(str(DATA / '1L2Y.cif.gz'))
+    for model in st:
+        for chain in model:
+            for residue in chain:
+                for i in reversed(range(len(residue))):
+                    if residue[i].name != 'CA':
+                        del residue[i]
+    path = tmp_path / 'calpha.cif'
+    st.make_mmcif_document().write_file(str(path))
+    with pytest.raises(structure.NoProteinChains, match='Only Cα'):
+        structure.process_entry('1L2Y', path, None, None)

@@ -276,3 +276,18 @@ def test_trp_cage_against_bmrb(deposited):
     assert delta(11, 'HA2') < -1.5 and delta(18, 'HB3') < -1.5
     shielded = sorted(rows, key=lambda r: delta(r['label_seq_id'], r['atom']))[:6]
     assert {(11, 'HA2'), (18, 'HB3')} <= {(r['label_seq_id'], r['atom']) for r in shielded}
+
+
+def test_charge_on_top_of_a_proton(deposited):
+    """ Overlapping atoms (a clash, coincident copies) must not give an infinite field: a charge
+    closer than FIELD_MIN_DISTANCE is left out. """
+
+    st, _, _ = deposited
+    st = st.clone()
+    residues = st[0][0]
+    proton = next(a for a in residues[2] if a.is_hydrogen() and a.name != 'H')
+    residues[8]['O'][0].pos = proton.pos  # residue 9's carbonyl O on top of residue 3's proton
+    chains = structure.collect_chains(st, 0)
+    rows = proton_terms.model_rows('1L2Y', 1, st, chains, built=False)
+    for column in ('e_bond', 'e_bond_neighbors', 'e_sq'):
+        assert all(np.isfinite(r[column]) for r in rows), column

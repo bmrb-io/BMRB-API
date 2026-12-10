@@ -51,20 +51,31 @@ PROTEIN = (gemmi.PolymerType.PeptideL, gemmi.PolymerType.PeptideD)
 
 
 class NoProteinChains(ValueError):
-    """ The entry has no protein chains (only nucleic acids, for example): there is nothing to
-    process, and it is skipped rather than failed. """
+    """ The entry has no protein chains (only nucleic acids, for example), or only Cα traces:
+    there is nothing to process, and it is skipped rather than failed. """
 
-    def __init__(self):
-        super().__init__('No protein chains')
+    def __init__(self, message: str = 'No protein chains'):
+        super().__init__(message)
 
 
-def has_protein(structure: gemmi.Structure) -> bool:
+def _protein_spans(structure: gemmi.Structure):
     for chain in structure[0]:
         for span in chain.subchains():
             entity = structure.get_entity_of(span)
             if entity is not None and entity.entity_type == gemmi.EntityType.Polymer and entity.polymer_type in PROTEIN:
-                return True
-    return False
+                yield span
+
+
+def has_protein(structure: gemmi.Structure) -> bool:
+    return any(True for _ in _protein_spans(structure))
+
+
+def has_backbone(structure: gemmi.Structure) -> bool:
+    """ Whether any protein residue has more than its Cα: Cα-only models (backbone traces from
+    low-resolution EM, early X-ray and NMR) give Reduce and every measurement nothing to work on. """
+
+    return any(residue.find_atom('N', '*') and residue.find_atom('C', '*')
+               for span in _protein_spans(structure) for residue in span)
 
 
 @dataclass
@@ -538,6 +549,8 @@ def process_entry(pdb_id: str, path: Path, mkdssp: Optional[str], dssp_data_dir:
     structure, meta = entry_file.structure, dict(entry_file.meta)
     if not has_protein(structure):
         raise NoProteinChains()
+    if not has_backbone(structure):
+        raise NoProteinChains('Only Cα atoms in the protein chains (a backbone trace)')
     flips, built = {}, reduce is None
     if reduce is not None:
         flips = add_reduce_hydrogens(structure, reduce.reduce, reduce.het_dict, reduce.timeout,

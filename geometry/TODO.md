@@ -837,6 +837,24 @@ private socket and port also avoids colliding with other agents' pg-tmp on /tmp:
       --no-deps geometry python -m pytest` (the skipped Reduce tests: hetero context, a zinc finger,
       4HHB's proximal His, Reduce's N-terminal and Pro hydrogen names against the ff14SB charge
       templates, protonation of the chain termini); then `--limit 500`, check timings and sizes.
+- [ ] After the first `--all` ingest (started 2026-12-10, without the two fixes below):
+  - Cα-only models (2XYY, 3IYH, 1AAT, 1F6G, 1RH2, 1A1D, 1ABN, …: "Reduce added no hydrogens") failed;
+    `has_backbone` now skips them ("Only Cα atoms …"). Failures are retried, so the next ingest
+    with the new image settles them by itself.
+  - A charge on top of a proton (overlapping atoms) gave a NaN field (numpy "invalid value in
+    divide" in proton_terms). Now charges closer than `FIELD_MIN_DISTANCE` (0.5 Å) are left out.
+    Deliberately not in the stage's cache-key parameters (that would reprocess every entry), so
+    reprocess only the affected entries: list them with
+    `SELECT DISTINCT pdb_id FROM proton_terms WHERE NOT (isfinite(e_bond) AND isfinite(e_sq) AND
+    isfinite(e_bond_neighbors)) OR e_sq > 2.3e13 OR abs(e_bond_neighbors) > 4.8e6` (a field of
+    1 e/Å², a unit charge at 1 Å, is beyond any real one), delete their
+    `<data>/work/v4/<mid>/<ID>/entry.json`, and run the ingest again.
+  - mkdssp timed out (300 s, `DSSP_TIMEOUT`) on giant EM assemblies (10LL, 11EQ, 12US: 40,000-
+    70,000 residues). They are ok without DSSP (`dssp_error`) and cached, so not retried. Decide:
+    longer timeout for them, DSSP per chain above some size, or leave it.
+  - Startup took 14.5 min before processing began (the cache check: a stat of every archive file
+    plus two restraint-file checks per entry, on the archive mount). Listing the restraint
+    directories once instead of two stats per entry would help.
 - [ ] First `--all` ingest; check counts, timings and disk (estimates: interactions ~5×10^8 rows,
       proton_terms ~10^9 rows / ~45 GB, backbone ~4.5 GB, restraints ~2–3 GB per release).
 - [ ] Remove the `.worktrees/` checkouts and the `geometry-*` workstream branches once merged here

@@ -69,6 +69,9 @@ CHARGES_FILE = Path(__file__).resolve().parent.parent / 'data' / 'ff14sb_charges
 # Charges within this distance of a proton count towards its field, Å. A unit charge at 15 Å gives
 #  about 2e4 statvolt/cm, 0.05 ppm with Case's A for C-H.
 FIELD_CUTOFF = 15.0
+# Charges closer than this to a proton are left out of its field: only overlapping atoms (clashes,
+#  coincident copies) come this close, and a charge on top of a proton would give an infinite field
+FIELD_MIN_DISTANCE = 0.5
 # Hydrogen bonds: the nearest acceptor with H...A at most this far, Å, and the X-H...A angle at least this, degrees
 HBOND_MAX_DISTANCE = 3.5
 HBOND_MIN_ANGLE = 90.0
@@ -126,7 +129,8 @@ TABLES = {
              for kind in RING_NAMES for scope in _SCOPES] + [
             ('e_bond', F, 'Electric field at the proton along its bond (component on the X->H unit vector), from '
                           'every charge except those of its own residue and of the residues covalently before and '
-                          'after it in the chain, in statvolt/cm (esu; 1 e/Å^2 = 4.8032e6). Positive: the field '
+                          'after it in the chain, charges closer than 0.5 Å (overlapping atoms) left out, in '
+                          'statvolt/cm (esu; 1 e/Å^2 = 4.8032e6). Positive: the field '
                           'points from X to H, pulling electron density towards X (deshielding).'),
             ('e_bond_neighbors', F, 'The same from the residues covalently before and after it (i-1, i+1; for an '
                                     'amide H this includes the preceding carbonyl). Add it to e_bond for the field of '
@@ -367,10 +371,11 @@ def context_terms(context, data: dict, rings: list) -> dict:
         q_xyz, q, q_copy, q_res = np.concatenate(q_xyz), np.concatenate(q), np.concatenate(q_copy), np.concatenate(q_res)
         for pi, qj in _pairs(cKDTree(q_xyz), points, FIELD_CUTOFF):
             same = q_copy[qj] == p_copy[pi]
-            keep = ~(same & (q_res[qj] == p_res[pi]))
-            pi, qj, same = pi[keep], qj[keep], same[keep]
             vector = points[pi] - q_xyz[qj]
-            field = q[qj, None] * vector / (np.linalg.norm(vector, axis=1) ** 3)[:, None]
+            distance = np.linalg.norm(vector, axis=1)
+            keep = ~(same & (q_res[qj] == p_res[pi])) & (distance >= FIELD_MIN_DISTANCE)
+            pi, qj, same, vector, distance = pi[keep], qj[keep], same[keep], vector[keep], distance[keep]
+            field = q[qj, None] * vector / (distance ** 3)[:, None]
             neighbour = same & ((q_res[qj] == p_prev[pi]) | (q_res[qj] == p_next[pi]))
             for axis in range(3):
                 far[:, axis] += np.bincount(pi[~neighbour], weights=field[~neighbour, axis], minlength=n)
