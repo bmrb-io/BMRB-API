@@ -1,6 +1,7 @@
 """ stages/structure_pairs.py: NMR ubiquitin (1D3Z) against the crystal structure (1UBQ), in a
 release built from the test entries with the RCSB cluster excerpts (tests/conftest.py); the
-partner cap and shared BMRB entries on a copy of that release with made-up partners. """
+partner cap, shared BMRB entries, the chain rule and NMR-NMR pairs on copies of that release with
+made-up partners. """
 
 import shutil
 from pathlib import Path
@@ -48,6 +49,7 @@ def test_nmr_against_crystal(release):
     assert row['method_a'] == 'SOLUTION NMR' and row['method_b'] == 'X-RAY DIFFRACTION'
     assert row['resolution_b'] == pytest.approx(1.8)
     assert (row['identity_level'], row['partner_rank'], row['n_partners_method']) == (95, 1, 1)
+    assert not row['nmr_b'] and row['n_models_b'] == 1
     assert row['shared_bmrb_entries'] == []
     assert (row['n_models_a'], row['n_aligned'], row['n_identical'], row['n_core']) == (10, 76, 76, 71)
     # The NMR ensemble is close to the crystal structure in its core; its disordered C-terminal tail
@@ -57,40 +59,104 @@ def test_nmr_against_crystal(release):
     assert row['rmsd_bb'] > 0
 
 
-def test_cap_and_shared_bmrb(release, tmp_path, monkeypatch):
-    """ Three made-up crystal structures of ubiquitin (copies of 1UBQ at other resolutions) and a
-    made-up EM one: with two partners per method, the worst X-ray one is left out unless it shares a
-    BMRB entry with 1D3Z. """
+def _copy_entry(con, source: str, pdb_id: str, method: str, resolution, tables=('chains', 'entities', 'backbone')):
+    """ A made-up entry: every row of `source` in these tables (and entries, entity_clusters) under
+    another PDB ID. """
+
+    for table in tables:
+        con.execute("INSERT INTO %s SELECT * REPLACE ('%s' AS pdb_id) FROM %s WHERE pdb_id = '%s'"
+                    % (table, pdb_id, table, source))
+    con.execute("INSERT INTO entries SELECT * REPLACE ('%s' AS pdb_id, '%s' AS method, %s AS resolution) "
+                "FROM entries WHERE pdb_id = '%s'" % (pdb_id, method, resolution, source))
+    con.execute("INSERT INTO entity_clusters SELECT * REPLACE ('%s' AS pdb_id) FROM entity_clusters "
+                "WHERE pdb_id = '%s'" % (pdb_id, source))
+
+
+def _add_copies(con, pdb_id: str, asym_ids: list):
+    """ More copies of chain A of a made-up entry (same coordinates), as chains with these IDs. """
+
+    for asym in asym_ids:
+        for table in ('chains', 'backbone'):
+            con.execute("INSERT INTO %s SELECT * REPLACE ('%s' AS label_asym_id, '%s' AS auth_asym_id) FROM %s "
+                        "WHERE pdb_id = '%s' AND label_asym_id = 'A'" % (table, asym, asym, table, pdb_id))
+
+
+def _rerun(con, tmp_path):
+    con.execute('DROP TABLE structure_pairs')
+    context = ReleaseContext(con=con, settings=None, results={}, bmrb=None, building=tmp_path)
+    structure_pairs.run(context)
+    return context
+
+
+def test_chains_to_compare():
+    one, two, three = [('A', 'A')], [('A', 'A'), ('B', 'B')], [('A', 'A'), ('B', 'B'), ('C', 'C')]
+    assert structure_pairs.chains_to_compare(one) == one
+    assert structure_pairs.chains_to_compare(two) == two  # a dimer: both
+    assert structure_pairs.chains_to_compare(three) == one
+    assert structure_pairs.chains_to_compare(three + [('D', 'D')]) == one
+    assert structure_pairs.chains_to_compare([]) == []
+
+
+def test_best_partner_shared_bmrb_and_chains(release, tmp_path):
+    """ Made-up crystal structures of ubiquitin (copies of 1UBQ at other resolutions) and a made-up EM
+    one: only the best of each method is kept, plus one that shares a BMRB entry with 1D3Z. 9XA1 has
+    two copies of ubiquitin (both compared), 9XA3 three (the first only). """
 
     copy = tmp_path / 'copy.duckdb'
     shutil.copy(release, copy)
     con = duckdb.connect(str(copy))
     for pdb_id, method, resolution in (('9XA1', 'X-RAY DIFFRACTION', 1.2), ('9XA2', 'X-RAY DIFFRACTION', 2.5),
                                        ('9XA3', 'X-RAY DIFFRACTION', 3.0), ('9EM1', 'ELECTRON MICROSCOPY', 3.5)):
-        for table in ('chains', 'entities', 'backbone'):
-            con.execute("INSERT INTO %s SELECT * REPLACE ('%s' AS pdb_id) FROM %s WHERE pdb_id = '1UBQ'"
-                        % (table, pdb_id, table))
-        con.execute("INSERT INTO entries SELECT * REPLACE ('%s' AS pdb_id, '%s' AS method, %s AS resolution) "
-                    "FROM entries WHERE pdb_id = '1UBQ'" % (pdb_id, method, resolution))
-        con.execute("INSERT INTO entity_clusters SELECT * REPLACE ('%s' AS pdb_id) FROM entity_clusters "
-                    "WHERE pdb_id = '1UBQ'" % pdb_id)
+        _copy_entry(con, '1UBQ', pdb_id, method, resolution)
+    _add_copies(con, '9XA1', ['B'])
+    _add_copies(con, '9XA3', ['B', 'C'])
     con.execute("DELETE FROM bmrb_links")
     con.execute("INSERT INTO bmrb_links (entry_id, pdb_id, match_type) VALUES ('6457', '1D3Z', 'exact'), "
                 "('6457', '9XA3', 'author'), ('17769', '9XA1', 'exact')")
-    con.execute('DROP TABLE structure_pairs')
-    monkeypatch.setattr(structure_pairs, 'MAX_PARTNERS', 2)
-    context = ReleaseContext(con=con, settings=None, results={}, bmrb=None, building=tmp_path)
-    structure_pairs.run(context)
-    rows = {r['pdb_id_b']: r for r in _rows(con)}
+    context = _rerun(con, tmp_path)
+    rows = _rows(con)
     con.close()
 
-    assert set(rows) == {'9XA1', '1UBQ', '9XA3', '9EM1'}  # not 9XA2: third of four X-ray partners
-    assert [rows[p]['partner_rank'] for p in ('9XA1', '1UBQ', '9XA3', '9EM1')] == [1, 2, 4, 1]
-    assert rows['9XA3']['shared_bmrb_entries'] == ['6457'] and rows['9XA1']['shared_bmrb_entries'] == []
-    assert rows['1UBQ']['n_partners_method'] == 4 and rows['9EM1']['n_partners_method'] == 1
-    # Identical coordinates, identical RMSDs
-    assert rows['9XA1']['rmsd_ca'] == pytest.approx(rows['1UBQ']['rmsd_ca'])
+    # Not 1UBQ or 9XA2: second and third of four X-ray partners, no shared BMRB entry
+    assert sorted((r['pdb_id_b'], r['label_asym_id_b']) for r in rows) == [
+        ('9EM1', 'A'), ('9XA1', 'A'), ('9XA1', 'B'), ('9XA3', 'A')]
+    by_entry = {r['pdb_id_b']: r for r in rows}
+    assert [by_entry[p]['partner_rank'] for p in ('9XA1', '9XA3', '9EM1')] == [1, 4, 1]
+    assert by_entry['9XA3']['shared_bmrb_entries'] == ['6457'] and by_entry['9XA1']['shared_bmrb_entries'] == []
+    assert by_entry['9XA1']['n_partners_method'] == 4 and by_entry['9EM1']['n_partners_method'] == 1
+    assert not any(r['nmr_b'] for r in rows) and all(r['n_models_b'] == 1 for r in rows)
+    # Identical coordinates, identical RMSDs; one model of b, so min and max are over a's models
+    a, b = [r for r in rows if r['pdb_id_b'] == '9XA1']
+    assert a['rmsd_ca'] == pytest.approx(b['rmsd_ca'])
+    assert a['rmsd_ca_min'] <= a['rmsd_ca_mean'] <= a['rmsd_ca_max']
     assert context.info['structure_pairs']['pairs'] == 4
+
+
+def test_nmr_pairs(release, tmp_path):
+    """ A made-up second NMR ensemble of ubiquitin (a copy of 1D3Z): compared with 1D3Z once, every
+    model against every model; it gets its own crystal partner (1UBQ) too. """
+
+    copy = tmp_path / 'copy.duckdb'
+    shutil.copy(release, copy)
+    con = duckdb.connect(str(copy))
+    _copy_entry(con, '1D3Z', '9NM1', 'SOLUTION NMR', 'NULL',
+                tables=('chains', 'entities', 'backbone', 'ensemble_residues'))
+    context = _rerun(con, tmp_path)
+    rows = _rows(con)
+    con.close()
+
+    assert sorted((r['pdb_id_a'], r['pdb_id_b']) for r in rows) == [('1D3Z', '1UBQ'), ('1D3Z', '9NM1'),
+                                                                     ('9NM1', '1UBQ')]
+    nmr = next(r for r in rows if r['pdb_id_b'] == '9NM1')
+    assert nmr['nmr_b'] and nmr['partner_rank'] is None and nmr['n_partners_method'] == 1
+    assert (nmr['n_models_a'], nmr['n_models_b'], nmr['n_aligned'], nmr['n_core']) == (10, 10, 76, 71)
+    # The same coordinates: model 1 on model 1 (and each model on itself) is 0; other pairs are not
+    assert nmr['rmsd_ca'] == pytest.approx(0, abs=1e-3) and nmr['rmsd_ca_min'] == pytest.approx(0, abs=1e-3)
+    assert nmr['rmsd_bb_core'] == pytest.approx(0, abs=1e-3)
+    assert nmr['rmsd_ca_mean'] > 0.1 and nmr['rmsd_ca_max'] > nmr['rmsd_ca_mean']
+    crystal = [r for r in rows if r['pdb_id_b'] == '1UBQ']
+    assert crystal[0]['rmsd_ca'] == pytest.approx(crystal[1]['rmsd_ca'])
+    assert context.info['structure_pairs']['nmr_entity_pairs'] == 1
 
 
 def test_skipped_without_clusters(tmp_path):

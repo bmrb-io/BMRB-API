@@ -518,10 +518,28 @@ bond_order, backbone) and `stages/structure_pairs.py` enabled, tested on 1L2Y, 1
 - [x] `backbone`: N, CA, C per residue, every model of multi-model entries, model 1 otherwise.
 - [x] `structure_pairs`: NMR chains against non-NMR chains of their 95 % cluster, aligned by
       sequence, CA and N-CA-C RMSD (all aligned and core; model 1 and mean over models).
+- [x] `structure_pairs` with the user's rules (2026-12-10, uncommitted until asked): best-resolution
+      partner per non-NMR method plus shared-BMRB partners; chains: both of exactly two deposited
+      copies, else the first; NMR-NMR pairs (every other NMR entry, each pair once, every model on
+      every model, core = in both cores); new columns nmr_b, n_models_b, rmsd_*_min/_max.
 - [ ] Full scale: time structure_pairs on the server (estimate below) and the size of `backbone`.
+      NMR-NMR pairs cost ~26 ms per chain pair (20 × 20 models, 100 residues; 1.7 ms against one
+      crystal model), and their number grows with the square of the NMR entries per cluster: count
+      them on the server's clusters before the first full release.
 - [ ] Decide whether `backbone` should keep every residue of the PDB (see the size note).
-- [ ] Perhaps: pairs between NMR entries (same protein, different conditions or labs), and
-      aromatic C-H vectors in bond_order (left out: Reduce flips and ring relabelling).
+- [ ] Perhaps: aromatic C-H vectors in bond_order (left out: Reduce flips and ring relabelling).
+- [ ] Both S² versions (user, 2026-12-10): add the one without self-pairs, (N·S² − 1)/(N − 1),
+      as a column; Lange's stays the default.
+- [ ] RCI (Berjanskii & Wishart 2005) per residue from BMRB shifts, as another flexibility
+      estimate. The user's copy: /projects/BMRB/software/rci/ (Python 2, no licence text). Ported
+      to Python 3 (user, 2026-12-10) in ~/git/rci-python3 (local git, kept out of this repository
+      for the licence): 167 inputs from 140 random entries give the original's results to its
+      printed precision, 8 fail in both (non-standard residues, a one-shift list). Input: no
+      NMR-STAR 2.1 files (user): the service writes RCI's minimal shift table (the format its -sh
+      option writes) from the shifts it has loaded, per shift list and chain, leaving out residues
+      other than the 20 standard ones (their RCI null). Still to do: where the image gets the port
+      (a mount, like the archive), and the stage itself. TALOS-N also reports an RCI-based S²
+      (NMRPipe's licence; a binary), an alternative if the port is not wanted.
 
 Decisions (2026-12-10):
 - Coordinates are the deposited heavy atoms (`sidechains.deposited_structure`), so Reduce's
@@ -534,10 +552,13 @@ Decisions (2026-12-10):
   On 1D3Z the core is 2-72, matching the 1-70 Lange et al. fitted.
 - S² = (3/2) Σ_ij ⟨u_i u_j⟩² − 1/2, the self pairs included (as in Lange et al.'s formula), so
   random orientations give ~1/N: said in the description, compare entries with similar N.
-- structure_pairs bound: per NMR entity, the best 10 partner entities per method (exact
-  `entries.method` string) by resolution, then pdb_id, plus every partner sharing a BMRB entry
-  (bmrb_links, exact or author); at most 4 chains per entity on each side (by label_asym_id).
-  `n_partners_method` is the count before the cap. Entries with NMR among their methods count as
+- structure_pairs bound (user, 2026-12-10; was 10 partners and 4 chains): per NMR entity, the best
+  partner entity per non-NMR method (exact `entries.method` string) by resolution, then pdb_id,
+  plus every partner sharing a BMRB entry (bmrb_links, exact or author), plus every other NMR
+  entry. Chains: copies made by crystallographic symmetry aren't in the deposited coordinates, so
+  an entity with exactly two deposited chains (a dimer without crystallographic symmetry) has
+  both compared, any other number its first (by label_asym_id). `n_partners_method` is the count
+  before the cap. Entries with NMR among their methods count as
   NMR. Identity level 95. Core RMSD uses the NMR chain's in_core (null for single-model NMR).
 - Changed outside my modules: one sentence for these tables in `query_structure_geometry`'s
   description (`server/wsgi/bmrbapi/mcp/tools/structures.py`).
@@ -944,6 +965,58 @@ branch (none of it deployed yet, and nothing yet run with Reduce or at full scal
 - 2026-12-10 (user): Include what the archive's files carry unless it costs much, to allow broad
   queries: torsion-angle and RDC restraints are added. The original-format `.mr` files (~980
   entries with nothing else) are not processed.
+- 2026-12-10 (user), answers to the open science questions (two rounds the same day).
+  - (E) Field coefficients: use Buckingham 1960 and Musher 1962 (J. Chem. Phys. 37:34, "estimates
+    for k1 and k2"). Both still have to be read before any value is stored.
+  - (E) Case 1995 stays the default ring-current calibration.
+  - (E) Metals, ligands and non-standard residues get their nominal formal charges (the CCD's
+    per-atom formal charge; MSE, SEP etc. the parent residue's charges plus the formal charge of
+    the added group). Water is left out unless its hydrogens are in the file.
+  - (B+C) Assembly: the caller decides. Prefer false positives to false negatives: compute every
+    assembly that lists the chain, tagged with assembly_id, for the client to filter. Crystal
+    lattice contacts that are in no assembly are not included.
+  - (B+C) Ligand rings: keep the architecture (geometric factors stored, ppm at query time) and use
+    MOLMOL's model. Rings with no published intensity get 1 (six-membered), 5/6 (five) or 7/6
+    (seven), and the docs say this is an approximation. MOLMOL's `setup/RingShift` (read from its
+    SourceForge git, branch Unix, 2026-12-10) is Case 1995: Haigh-Mallion with B = 5.4548e-6 Å,
+    Phe 1.46, Tyr 1.24, His 1.35, Trp-5 1.32, Trp-6 1.24, field A = -2.69e-12 esu, the same as
+    our case1995 rows, plus Johnson-Bovey and nucleic-acid ring intensities (GUA, ADE, CYT, THY,
+    URA; field A -3.11/-2.98e-12) to check against Case 1995 before storing. MOLMOL lists every
+    contribution to a shift, so (user) store the own residue's ring and field contributions
+    separately: the default leaves them out, and adding them back gives MOLMOL's total (MOLMOL
+    keeps an HN's own ring and, for the field, an HN's own residue). MOLMOL's licence forbids reusing its source, so the method is
+    reimplemented from the paper, as now.
+  - (C) C-H…π: Brandl et al. 2001 (J. Mol. Biol. 307:357-377), read in full 2026-12-10. Its
+    Methods (p. 374) add: π-acceptors also include the Asn/Gln amide, Asp/Glu carboxylate and Arg
+    guanidinium groups (no main-chain amides or C-termini). The hydrogen projected onto the
+    π-plane is within 1.2 Å of the centre (Phe, Tyr, Trp six-ring, Arg) or 1.0 Å (His, Trp
+    five-ring, amide, carboxylate). Every atom has occupancy 1.0 and B < 80 Å². Hydrogens come
+    from HGEN at C-H 1.00 Å, and of alternates only the higher-occupancy one is kept. Open choices:
+    which atoms define the amide, carboxylate and guanidinium planes (the paper doesn't say), and
+    whether the occupancy/B rule filters rows or is stored as columns.
+  - (G) S²: store both, with self-pairs (Lange) as the default and without.
+  - (G) NMR vs X-ray: 95 % identity is fine. Partners: the best-resolution entry per
+    non-NMR method (X-ray, EM, ...), plus every entry sharing a BMRB entry. Chains: "related by
+    rotation or translation" means crystallographic symmetry copies, which aren't in the deposited
+    coordinates; exactly two deposited copies (a dimer without crystallographic symmetry): both,
+    otherwise one. NMR-NMR pairs are added: every model on every model, mean/min/max stored. Done
+    in structure_pairs (G). Add Wishart's RCI (Berjanskii & Wishart 2005), run on
+    the BMRB shifts, as another per-residue flexibility estimate. The user's copy is in
+    /projects/BMRB/software/rci/ (see G).
+  - (H) Expand all pseudo-atoms. Keep Reduce's hydrogens for entries deposited without them.
+  - (F) Offer Schwarzinger 2001 and POTENCI random-coil sets as options.
+  - (F) Flag doubtful shift referencing; don't exclude. Convert pH/pD/pH* with a formula, after
+    checking the sample's solvent. Formula (user: pick between Glasoe & Long 1960 and Krężel & Bal
+    2004; picked 2026-12-10): Krężel & Bal, because it gives what a comparison with H2O samples
+    needs, the H2O-equivalent pH (protonation states), where Glasoe & Long give pD. Its abstract
+    (J Inorg Biochem 98:161-166, PMID 14659645, read 2026-12-10): "A linear correlation between
+    pH-meter readings in equivalent D2O and H2O solutions ... pKH = 0.929 pKH* + 0.42". So a pH*
+    reading becomes 0.929 · pH* + 0.42. A value recorded as pD needs Glasoe & Long's pD = pH* +
+    0.40 undone first: that constant needs the paper (not in hand), until then such values aren't
+    converted. Label rules: pD if Type or Val_units says pD, pH* if either says pH*, and "pH" in a
+    sample whose solvent is all D2O is taken as pH* (flagged as assumed). BMRB, 2026-12-10:
+    16,624 rows pH/pH, ~350 with pH* in Type or units, ~165 with pD. Documented to endpoint users.
+  - (F) Load BMRB's measured order parameters.
 - 2026-12-09 (user): Reduce gets the metals, waters (and, by extension, ligands: heme irons) as
   context. NMR restraint distances are stored for every model. The server's wwPDB mirror should
   include `divided/nmr_data` and `divided/nmr_restraints_v2`. Group exposure/surroundings (D) for
@@ -954,31 +1027,18 @@ branch (none of it deployed yet, and nothing yet run with Reduce or at full scal
 
 ## Open questions
 
-- (H) Check the v2 pseudo-atom expansion against IUPAC 1998 (Markley et al.); it uses the residue's
-  hydrogen names, and matched nmr_data exactly on 1L2Y.
-- (H) Entries deposited without hydrogens: restraint distances use Reduce's hydrogens
-  (`coordinates = 'reduce'`). Keep, or leave them empty?
-- (H, decided 2026-12-10) Torsion-angle and RDC restraints are read; the ~980 entries with only an
-  original `.mr` file are not (too much work).
+Answered by the user on 2026-12-10: see Decisions. In hand (repository root, not committed):
+Schwarzinger et al. 2001 (ja003760i.pdf), Nielsen & Mulder 2018 POTENCI (nielsen2018.pdf),
+Kotowycz & Schaefer 1967 (reaction field). Still needed: Buckingham 1960, Musher 1962, Markley et
+al. 1998, Glasoe & Long 1960 (only for values recorded as pD), where the RCI port is mounted (G),
+and Case 1995's nucleic-acid intensities checked against the paper.
 
-- (E) Metal ions and ligands carry no charge in the field terms; a metal's field is large. Add them?
-- (E) N-H, O-H and E² field coefficients need a checked source (Buckingham 1960, Sitkoff & Case
-  1997, Ösapay & Case 1991). For the PI.
 - (E) `proton_terms` for the whole PDB is ~10^9 rows (~45 GB Parquet, ~20 CPU-hours). If too much,
   cap the models of large ensembles first.
 - (E, done at merge) Views are no longer counted at release time (`counts` leaves them out).
 
 - (G) `backbone` for every residue of the PDB is ~4.5 GB per release: keep it all, CA only, or only
   clusters with an NMR entry?
-- (G) `structure_pairs` limits: 95 % identity, 10 partners per method, 4 chains per entity; NMR-NMR
-  pairs too?
-- (G) S² with each model paired with itself (Lange et al. 2008, floor ~1/N) or without?
-
-- (B+C) Which assembly a chain's surroundings come from: the core takes the first assembly listing
-  the chain, so a Zn on a symmetry axis (4INS) sees one of its three His. Prefer the largest, or
-  the author-defined one?
-- (B+C) Ligand aromatic rings (for X-H…π and cation-π) and ligand charges (for salt bridges): worth
-  adding from the Chemical Component Dictionary?
 
 - Ring-current calibration: **Case 1995 is now checked against the paper** (J. Biomol. NMR
   6:341-346, doi:10.1007/BF00197633; the user's copy, not committed). Table 3 (p. 344), Haigh-Mallion

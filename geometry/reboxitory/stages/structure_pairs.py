@@ -1,23 +1,29 @@
-""" Pairs of structures of the same protein solved by different methods: each NMR protein chain against
-the X-ray, EM (and other non-NMR) chains of its sequence cluster, superposed on their aligned
-residues: how far an NMR ensemble is from the crystal structure. TODO.md: G.
+""" Pairs of structures of the same protein: each NMR protein chain against the X-ray, EM (and other
+non-NMR) chains of its sequence cluster, and against the other NMR entries of the cluster, superposed
+on their aligned residues: how far an NMR ensemble is from the crystal structure, and from other
+NMR structures of the same protein (other conditions, other labs). TODO.md: G.
 
 Pairs come from entity_clusters (clusters.py, which runs first) at IDENTITY percent; residues are
 paired through a global alignment of the two entities' full sequences (bmrb.align: BLOSUM62,
 overhanging ends free), so label_seq_id pairs up even where numbering or tags differ; coordinates
-come from the backbone table (ensembles.py): every model of the NMR entry, model 1 of the other.
+come from the backbone table (ensembles.py): every model of an NMR entry, model 1 of any other.
 
-The work is bounded (lysozyme alone has over a thousand crystal structures): for each NMR entity,
-the partner entities are ranked within each method by resolution (best first, none last), then PDB
-ID and entity ID, and the first MAX_PARTNERS of each method are kept, plus every partner whose entry
-shares a BMRB entry with the NMR entry (bmrb_links, exact or author links). Within an entity, the
-first MAX_CHAINS chains (by label_asym_id) are compared on each side. n_partners_method keeps the
-number before the cap, so counting NMR structures with crystal counterparts doesn't depend on it.
+Partners (the user's rules, 2026-12-10; lysozyme alone has over a thousand crystal structures): for
+each NMR entity, the non-NMR partner entities are ranked within each method by resolution (best
+first, none last), then PDB ID and entity ID, and only the best (MAX_PARTNERS) of each method is
+kept, plus every partner whose entry shares a BMRB entry with the NMR entry (bmrb_links, exact or
+author links). Every other NMR entry of the cluster is a partner too, each pair once (a before b by
+PDB ID, entity ID). n_partners_method keeps the number before the cap, so counting NMR structures
+with crystal counterparts doesn't depend on it.
 
-RMSD by the least-squares superposition of ensembles.superpose (Kabsch), of each NMR model onto the
-partner. "Core" is the NMR chain's well-defined residues (ensemble_residues.in_core: S(φ) + S(ψ) ≥
+Chains: copies of an entity related by crystallographic symmetry are not in the deposited
+coordinates, so the deposited copies decide (chains_to_compare): exactly two (a dimer without
+crystallographic symmetry), both; otherwise the first by label_asym_id.
+
+RMSD by the least-squares superposition of ensembles.superpose (Kabsch), of each model of a onto
+each model of b (b's model 1 only, unless b is NMR). "Core" is the NMR chain's well-defined residues (ensemble_residues.in_core: S(φ) + S(ψ) ≥
 1.8, as PDBStat defines them), because the disordered ends of an NMR ensemble would dominate a fit
-on everything. Backbone is N, CA and C (as PDBStat's tables report "Backbone (N, Cα, C) RMSD").
+on everything; for an NMR-NMR pair, the core is the residues in the core of both. Backbone is N, CA and C (as PDBStat's tables report "Backbone (N, Cα, C) RMSD").
 """
 
 import logging
@@ -25,7 +31,7 @@ import logging
 import numpy as np
 import pyarrow as pa
 
-from reboxitory.columns import F, I, LS, S
+from reboxitory.columns import B, F, I, LS, S
 from reboxitory.stages import ReleaseStep
 
 logger = logging.getLogger(__name__)
@@ -33,29 +39,34 @@ logger = logging.getLogger(__name__)
 ENABLED = True
 
 IDENTITY = 95
-MAX_PARTNERS = 10
-MAX_CHAINS = 4
+# Non-NMR partners per method, besides those sharing a BMRB entry
+MAX_PARTNERS = 1
+# Copies of an entity in an entry: this many are all compared, any other number gives the first only
+DIMER = 2
 # Fewer aligned residues (or core residues) than this: no RMSD
 MIN_RESIDUES = 3
 
-_RMSD = ('Each NMR model is superposed on the partner separately; "_mean" is the mean of the models\' RMSDs, the '
-         'unsuffixed value is model 1\'s.')
+_RMSD = ('Each model of a is superposed on each compared model of b separately; the unsuffixed value is model 1 on '
+         'model 1, "_mean", "_min" and "_max" are over every pair of models.')
 
 TABLES = {
     'structure_pairs': {
-        'description': 'One row per pair of an NMR protein chain (a) and a chain (b) of a non-NMR entry (X-ray, EM, '
-                       'neutron, ...) whose entities are in the same RCSB sequence cluster at %d %% identity '
-                       '(entity_clusters), superposed on their aligned residues. Residues are paired by a global '
-                       'alignment of the two entities\' full sequences (BLOSUM62, end gaps free), using every model '
-                       'of a (backbone table) and model 1 of b. Not every partner is here: for each NMR entity, the '
-                       'best %d partner entities of each method by resolution (then PDB ID), plus every partner '
-                       'whose entry shares a BMRB entry with the NMR entry; and at most %d chains of an entity on '
-                       'each side (first by label_asym_id). n_partners_method counts them all, so "how many NMR '
-                       'entities have an X-ray counterpart" can be answered from entity_clusters or from here, '
-                       'whatever the cap. Entries with both NMR and another method count as NMR. Empty when the '
-                       'release has no sequence clusters. "Core" residues are those well defined in the NMR '
-                       'ensemble (ensemble_residues.in_core); single-model NMR entries have none, so their core '
-                       'RMSDs are null. Backbone is N, CA and C.' % (IDENTITY, MAX_PARTNERS, MAX_CHAINS),
+        'description': 'One row per pair of an NMR protein chain (a) and a chain (b) of another entry whose '
+                       'entities are in the same RCSB sequence cluster at %d %% identity (entity_clusters), '
+                       'superposed on their aligned residues. b is either a non-NMR entry (X-ray, EM, neutron, ...) '
+                       'or another NMR entry (each NMR-NMR pair once: a before b by PDB ID). Residues are paired by '
+                       'a global alignment of the two entities\' full sequences (BLOSUM62, end gaps free), using '
+                       'every model of a (backbone table) and of b if NMR, else model 1 of b. Non-NMR partners: only '
+                       'the best-resolution entity of each method (then PDB ID), plus every partner whose entry '
+                       'shares a BMRB entry with the NMR entry; n_partners_method counts them all, so "how many NMR '
+                       'entities have an X-ray counterpart" can be answered here whatever the cap. NMR partners: '
+                       'all. Chains: if an entity has exactly two chains in an entry\'s deposited coordinates (a '
+                       'dimer without crystallographic symmetry) both are compared, otherwise only the first (by '
+                       'label_asym_id); copies made by crystallographic symmetry are not in the deposited '
+                       'coordinates. Entries with both NMR and another method count as NMR. Empty when the release '
+                       'has no sequence clusters. "Core" residues are those well defined in the NMR ensemble '
+                       '(ensemble_residues.in_core), in a, or in both a and b for an NMR-NMR pair; single-model NMR '
+                       'entries have none, so their core RMSDs are null. Backbone is N, CA and C.' % IDENTITY,
         'order': 'pdb_id_a, label_asym_id_a, pdb_id_b, label_asym_id_b',
         'columns': [
             ('pdb_id_a', S, 'The NMR entry.'),
@@ -63,40 +74,45 @@ TABLES = {
             ('auth_asym_id_a', S, 'Its author chain ID.'),
             ('entity_id_a', S, 'Its entity.'),
             ('method_a', S, 'entries.method of the NMR entry.'),
-            ('n_models_a', I, 'Models of the NMR chain compared (with all the aligned residues\' CA).'),
+            ('n_models_a', I, 'Models of the NMR chain compared.'),
             ('pdb_id_b', S, 'The other entry.'),
             ('label_asym_id_b', S, 'Its chain.'),
             ('auth_asym_id_b', S, 'Its author chain ID.'),
             ('entity_id_b', S, 'Its entity.'),
             ('method_b', S, 'entries.method of the other entry, such as "X-RAY DIFFRACTION".'),
             ('resolution_b', F, 'Its resolution, Å.'),
+            ('nmr_b', B, 'b is an NMR entry too (every model of it compared).'),
+            ('n_models_b', I, 'Models of b compared: 1 unless b is NMR.'),
             ('identity_level', I, 'The entity_clusters identity level that paired them, percent.'),
             ('cluster_id', I, 'entity_clusters.cluster_id at that level.'),
-            ('partner_rank', I, 'Rank of entity b among the NMR entity\'s partners of the same method (1 = best '
-                                'resolution). Above %d only for partners kept for a shared BMRB entry.' % MAX_PARTNERS),
-            ('n_partners_method', I, 'Partner entries of that method in the cluster, before the cap.'),
+            ('partner_rank', I, 'Rank of entity b among the NMR entity\'s non-NMR partners of the same method (1 = '
+                                'best resolution). Above %d only for partners kept for a shared BMRB entry; null '
+                                'for NMR partners.' % MAX_PARTNERS),
+            ('n_partners_method', I, 'Partner entries of that method in the cluster, before the cap (for NMR: '
+                                     'the other NMR entries).'),
             ('shared_bmrb_entries', LS, 'BMRB entries linked to both entries (bmrb_links); empty if none.'),
-            ('n_aligned', I, 'Aligned residue pairs with a CA in b and in every compared model of a.'),
+            ('n_aligned', I, 'Aligned residue pairs with a CA in every compared model of a and of b.'),
             ('n_identical', I, 'Of those, pairs of the same residue (one-letter code).'),
-            ('n_core', I, 'Of those, residues in the core of a.'),
-            ('rmsd_ca', F, 'CA RMSD after superposition on the aligned CA, Å, model 1. ' + _RMSD),
-            ('rmsd_ca_mean', F, 'The same, mean over the models.'),
-            ('rmsd_ca_core', F, 'CA RMSD after superposition on the core CA only, over the core, Å, model 1. Null '
-                                'with fewer than %d core residues.' % MIN_RESIDUES),
-            ('rmsd_ca_core_mean', F, 'The same, mean over the models.'),
-            ('rmsd_bb', F, 'Backbone (N, CA, C) RMSD after superposition on those atoms, over the aligned residues '
-                           'that have all three in both, Å, model 1.'),
-            ('rmsd_bb_mean', F, 'The same, mean over the models.'),
-            ('rmsd_bb_core', F, 'Backbone RMSD over the core only (fitted on it), Å, model 1.'),
-            ('rmsd_bb_core_mean', F, 'The same, mean over the models.'),
-        ],
+            ('n_core', I, 'Of those, residues in the core (of a; of both for an NMR-NMR pair).'),
+        ] + [column for name, text in (
+            ('ca', 'CA RMSD after superposition on the aligned CA, Å, model 1 on model 1. ' + _RMSD),
+            ('ca_core', 'CA RMSD after superposition on the core CA only, over the core, Å. Null with fewer than '
+                        '%d core residues.' % MIN_RESIDUES),
+            ('bb', 'Backbone (N, CA, C) RMSD after superposition on those atoms, over the aligned residues that have '
+                   'all three in both, Å.'),
+            ('bb_core', 'Backbone RMSD over the core only (fitted on it), Å.'),
+        ) for column in (('rmsd_%s' % name, F, text),
+                         ('rmsd_%s_mean' % name, F, 'The same, mean over every pair of compared models.'),
+                         ('rmsd_%s_min' % name, F, 'The same, smallest over every pair of compared models.'),
+                         ('rmsd_%s_max' % name, F, 'The same, largest over every pair of compared models.'))],
     },
 }
 
-PARAMETERS = {'identity': IDENTITY, 'max_partners_per_method': MAX_PARTNERS, 'max_chains_per_entity': MAX_CHAINS,
-              'min_residues': MIN_RESIDUES,
-              'partner_order': 'resolution (none last), pdb_id, entity_id, within each method; plus every partner '
-                               'sharing a BMRB entry'}
+PARAMETERS = {'identity': IDENTITY, 'max_partners_per_method': MAX_PARTNERS, 'min_residues': MIN_RESIDUES,
+              'partner_order': 'resolution (none last), pdb_id, entity_id, within each non-NMR method; plus every '
+                               'partner sharing a BMRB entry; plus every other NMR entry (each pair once)',
+              'chains': 'both of exactly two deposited copies, else the first by label_asym_id',
+              'models': 'every model of a, and of b if NMR'}
 
 def _schema() -> pa.Schema:
     return pa.schema([pa.field(name, kind) for name, kind, _ in TABLES['structure_pairs']['columns']])
@@ -130,24 +146,45 @@ shared AS (
 pairs AS (
   SELECT a.cluster_id, a.pdb_id AS pdb_id_a, a.entity_id AS entity_id_a, a.method AS method_a,
          b.pdb_id AS pdb_id_b, b.entity_id AS entity_id_b, b.method AS method_b, b.resolution AS resolution_b,
+         false AS nmr_b,
          row_number() OVER (PARTITION BY a.pdb_id, a.entity_id, b.method
                             ORDER BY b.resolution NULLS LAST, b.pdb_id, b.entity_id) AS partner_rank
     FROM members AS a JOIN members AS b ON b.cluster_id = a.cluster_id AND a.nmr AND NOT b.nmr
 ),
 totals AS (
   SELECT pdb_id_a, entity_id_a, method_b, count(DISTINCT pdb_id_b) AS n_partners_method FROM pairs GROUP BY ALL
+),
+-- Every NMR partner of each NMR entity, in another entry
+nmr_pairs AS (
+  SELECT a.cluster_id, a.pdb_id AS pdb_id_a, a.entity_id AS entity_id_a, a.method AS method_a,
+         b.pdb_id AS pdb_id_b, b.entity_id AS entity_id_b, b.method AS method_b, b.resolution AS resolution_b,
+         true AS nmr_b, NULL::BIGINT AS partner_rank,
+         count(DISTINCT b.pdb_id) OVER (PARTITION BY a.pdb_id, a.entity_id) AS n_partners_method
+    FROM members AS a JOIN members AS b ON b.cluster_id = a.cluster_id AND a.nmr AND b.nmr AND b.pdb_id <> a.pdb_id
 )
 SELECT p.*, t.n_partners_method, coalesce(s.entries, []) AS shared_bmrb_entries
   FROM pairs AS p
   JOIN totals AS t USING (pdb_id_a, entity_id_a, method_b)
   LEFT JOIN shared AS s ON s.pdb_a = p.pdb_id_a AND s.pdb_b = p.pdb_id_b
  WHERE p.partner_rank <= $max_partners OR s.entries IS NOT NULL
- ORDER BY p.pdb_id_a, p.entity_id_a, p.method_b, p.partner_rank
+UNION ALL BY NAME
+SELECT p.*, coalesce(s.entries, []) AS shared_bmrb_entries
+  FROM nmr_pairs AS p
+  LEFT JOIN shared AS s ON s.pdb_a = p.pdb_id_a AND s.pdb_b = p.pdb_id_b
+ WHERE (p.pdb_id_a, p.entity_id_a) < (p.pdb_id_b, p.entity_id_b)
+ ORDER BY pdb_id_a, entity_id_a, nmr_b, method_b, partner_rank, pdb_id_b, entity_id_b
 """
 
 
+def chains_to_compare(chains: list) -> list:
+    """ The chains of one entity in one entry to compare, from all of them in label_asym_id order:
+    both of exactly two (a dimer without crystallographic symmetry), else the first. """
+
+    return list(chains) if len(chains) == DIMER else list(chains[:1])
+
+
 def _chains(con, entities: set) -> dict:
-    """ (pdb_id, entity_id) -> [(label_asym_id, auth_asym_id)], the first MAX_CHAINS. """
+    """ (pdb_id, entity_id) -> [(label_asym_id, auth_asym_id)] to compare. """
 
     con.register('pair_entities', pa.table({'pdb_id': [p for p, _ in entities], 'entity_id': [e for _, e in entities]}))
     rows = con.execute("""
@@ -157,10 +194,8 @@ SELECT c.pdb_id, c.entity_id, c.label_asym_id, c.auth_asym_id
     con.unregister('pair_entities')
     chains = {}
     for pdb_id, entity_id, label_asym_id, auth_asym_id in rows:
-        found = chains.setdefault((pdb_id, entity_id), [])
-        if len(found) < MAX_CHAINS:
-            found.append((label_asym_id, auth_asym_id))
-    return chains
+        chains.setdefault((pdb_id, entity_id), []).append((label_asym_id, auth_asym_id))
+    return {key: chains_to_compare(found) for key, found in chains.items()}
 
 
 class _Coords:
@@ -235,13 +270,26 @@ def _rmsds(mobile: np.ndarray, target: np.ndarray):
     return superposed_rmsd(mobile, target)
 
 
+def _rmsd_matrix(mobile: np.ndarray, fixed: np.ndarray):
+    """ RMSDs (models of a, models of b) after superposition, or None with too few points. mobile:
+    (Ma, n, 3), fixed: (Mb, n, 3). """
+
+    if mobile.shape[1] < MIN_RESIDUES:
+        return None
+    return np.stack([_rmsds(mobile, model) for model in fixed], axis=1)
+
+
 def _summary(values) -> tuple:
-    return (None, None) if values is None else (float(values[0]), float(values.mean()))
+    if values is None:
+        return None, None, None, None
+    return float(values[0, 0]), float(values.mean()), float(values.min()), float(values.max())
 
 
 def compare(a: _Coords, b: _Coords, pairs: list, identical: set, core: set) -> dict:
-    """ The measured columns for NMR chain a (every model) against chain b (model 1), over residue
-    pairs [(label_seq_id in a, label_seq_id in b)]; identical: the pairs of the same residue type. """
+    """ The measured columns for NMR chain a (every model) against chain b (every model it has: load
+    model 1 only for a non-NMR b), over residue pairs [(label_seq_id in a, label_seq_id in b)];
+    identical: the pairs of the same residue type; core: label_seq_id of a's core residues (an
+    NMR-NMR caller passes those in both cores, in a's numbering). """
 
     kept, index_a, index_b = [], [], []
     for sa, sb in pairs:
@@ -250,21 +298,22 @@ def compare(a: _Coords, b: _Coords, pairs: list, identical: set, core: set) -> d
             kept.append((sa, sb))
             index_a.append(i)
             index_b.append(j)
-    n_models = len(a.models)
-    mobile = a.xyz[:, index_a]  # (M, n, 3, 3)
-    fixed = b.xyz[0, index_b]  # (n, 3, 3)
+    n_a, n_b = len(a.models), len(b.models)
+    mobile = a.xyz[:, index_a]  # (Ma, n, 3, 3)
+    fixed = b.xyz[:, index_b]  # (Mb, n, 3, 3)
     in_core = np.array([sa in core for sa, _ in kept], dtype=bool)
-    # Backbone: residues with N, CA and C in both
-    full = np.isfinite(fixed).all(axis=(1, 2)) & np.isfinite(mobile).all(axis=(0, 2, 3))
+    # Backbone: residues with N, CA and C in every model of both
+    full = np.isfinite(fixed).all(axis=(0, 2, 3)) & np.isfinite(mobile).all(axis=(0, 2, 3))
 
-    ca = _rmsds(mobile[:, :, 1], fixed[:, 1])
-    ca_core = _rmsds(mobile[:, in_core, 1], fixed[in_core, 1])
-    bb = _rmsds(mobile[:, full].reshape(n_models, -1, 3), fixed[full].reshape(-1, 3))
-    bb_core = _rmsds(mobile[:, full & in_core].reshape(n_models, -1, 3), fixed[full & in_core].reshape(-1, 3))
-    row = {'n_models_a': n_models, 'n_aligned': len(kept), 'n_core': int(in_core.sum()),
+    ca = _rmsd_matrix(mobile[:, :, 1], fixed[:, :, 1])
+    ca_core = _rmsd_matrix(mobile[:, in_core, 1], fixed[:, in_core, 1])
+    bb = _rmsd_matrix(mobile[:, full].reshape(n_a, -1, 3), fixed[:, full].reshape(n_b, -1, 3))
+    bb_core = _rmsd_matrix(mobile[:, full & in_core].reshape(n_a, -1, 3), fixed[:, full & in_core].reshape(n_b, -1, 3))
+    row = {'n_models_a': n_a, 'n_models_b': n_b, 'n_aligned': len(kept), 'n_core': int(in_core.sum()),
            'n_identical': sum(1 for pair in kept if pair in identical)}
     for name, values in (('ca', ca), ('ca_core', ca_core), ('bb', bb), ('bb_core', bb_core)):
-        row['rmsd_%s' % name], row['rmsd_%s_mean' % name] = _summary(values)
+        (row['rmsd_%s' % name], row['rmsd_%s_mean' % name], row['rmsd_%s_min' % name],
+         row['rmsd_%s_max' % name]) = _summary(values)
     return row
 
 
@@ -301,12 +350,15 @@ def run(context) -> None:
         sequences[(pdb_id, entity_id)] = sequence
     con.unregister('pair_entities')
 
-    nmr_chains = sorted({(p['pdb_id_a'], c) for p in partners for c, _ in chains.get((p['pdb_id_a'], p['entity_id_a']), [])})
-    other_chains = sorted({(p['pdb_id_b'], c) for p in partners
+    nmr_chains = sorted({(p['pdb_id_a'], c) for p in partners for c, _ in chains.get((p['pdb_id_a'], p['entity_id_a']), [])}
+                        | {(p['pdb_id_b'], c) for p in partners if p['nmr_b']
+                           for c, _ in chains.get((p['pdb_id_b'], p['entity_id_b']), [])})
+    other_chains = sorted({(p['pdb_id_b'], c) for p in partners if not p['nmr_b']
                            for c, _ in chains.get((p['pdb_id_b'], p['entity_id_b']), [])})
     coords = _backbones(con, nmr_chains, all_models=True)
     coords.update(_backbones(con, other_chains, all_models=False))
     core = _core(con, nmr_chains) if has_core else {}
+    nmr_entity_pairs = 0
 
     rows = []
     for partner in partners:
@@ -317,6 +369,7 @@ def run(context) -> None:
         alignment = align(seq_a, seq_b)
         pairs = [(qs + i + 1, ts + i + 1) for qs, ts, n in alignment.segments for i in range(n)]
         identical = {(sa, sb) for sa, sb in pairs if seq_a[sa - 1] == seq_b[sb - 1] and seq_a[sa - 1] != 'X'}
+        nmr_entity_pairs += bool(partner['nmr_b'])
         for asym_a, auth_a in chains.get(key_a, []):
             a = coords.get((partner['pdb_id_a'], asym_a))
             if a is None:
@@ -326,17 +379,22 @@ def run(context) -> None:
                 b = coords.get((partner['pdb_id_b'], asym_b))
                 if b is None:
                     continue
-                measured = compare(a, b, pairs, identical, core_a)
+                core_pair = core_a
+                if partner['nmr_b']:
+                    core_b = core.get((partner['pdb_id_b'], asym_b), set())
+                    core_pair = {sa for sa, sb in pairs if sa in core_a and sb in core_b}
+                measured = compare(a, b, pairs, identical, core_pair)
                 rows.append(dict(
                     pdb_id_a=partner['pdb_id_a'], label_asym_id_a=asym_a, auth_asym_id_a=auth_a,
                     entity_id_a=partner['entity_id_a'], method_a=partner['method_a'],
                     pdb_id_b=partner['pdb_id_b'], label_asym_id_b=asym_b, auth_asym_id_b=auth_b,
                     entity_id_b=partner['entity_id_b'], method_b=partner['method_b'],
-                    resolution_b=partner['resolution_b'], identity_level=IDENTITY, cluster_id=partner['cluster_id'],
+                    resolution_b=partner['resolution_b'], nmr_b=partner['nmr_b'], identity_level=IDENTITY, cluster_id=partner['cluster_id'],
                     partner_rank=partner['partner_rank'], n_partners_method=partner['n_partners_method'],
                     shared_bmrb_entries=list(partner['shared_bmrb_entries']), **measured))
     _create(con, rows)
-    info.update(nmr_entities=len({(p['pdb_id_a'], p['entity_id_a']) for p in partners}), pairs=len(rows))
+    info.update(nmr_entities=len({(p['pdb_id_a'], p['entity_id_a']) for p in partners}), pairs=len(rows),
+                nmr_entity_pairs=nmr_entity_pairs)
 
 
 STEP = ReleaseStep(name='structure_pairs', tables=TABLES, run=run, enabled=ENABLED, parameters=PARAMETERS)
