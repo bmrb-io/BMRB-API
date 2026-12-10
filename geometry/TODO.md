@@ -62,7 +62,7 @@ Principles:
 | D | Side-chain groups, chi angles, rotamers | `geometry-di-sidechains` | done, merged (untested with Reduce) |
 | E | Shift terms per proton, calibrations | `geometry-e-shift-terms` | in progress |
 | F | BMRB shifts in the geometry database, reference shifts | `geometry-f-shifts` | done, merged (not yet run against production Postgres) |
-| G | Ensembles, cross-entry comparisons | `geometry-g-ensembles` | paused: designed |
+| G | Ensembles, cross-entry comparisons | `geometry-g-ensembles` | done (full scale untested) |
 | H | NMR restraints | `geometry-h-restraints` | paused: data surveyed, designed |
 | I | Deposited protonation states | `geometry-di-sidechains` | done, merged (untested with Reduce) |
 | J | MCP and `/beta` REST endpoints, documentation | `geometry-j-beta-api` | done, merged |
@@ -422,78 +422,64 @@ Notes for the next person:
 
 ## G. Ensembles, cross-entry comparisons
 
-**Status:** paused at a checkpoint (2026-12-09, branch `geometry-g-ensembles`): design decided and
-citations verified (below); no code written yet, both stubs still `ENABLED = False`.
+**Status:** done on `geometry-g-ensembles` (2026-12-10): `stages/ensembles.py` (ensemble_residues,
+bond_order, backbone) and `stages/structure_pairs.py` enabled, tested on 1L2Y, 1D3Z (new fixture,
+`tests/data/g-ensembles/`), 1UBQ and 4HHB, built hydrogens and Reduce's stand-in
+(`tests/fake_reduce.py`). Not run at full scale.
 **Serves:** 4 (NMR vs X-ray RMSD), 15 (order parameters, in part).
 
-Resume note (2026-12-09). Done: read the framework, core and fixtures; baseline 48 pass, 2 skip;
-verified the two literature sources below. Nothing half-written. Next steps, in order:
+- [x] `ensemble_residues`: per protein residue of multi-model entries: s_phi, s_psi (dihedral angle
+      order parameters), in_core, RMSF of CA (fit on the core, and on every CA), of N/CA/C and of
+      the side-chain heavy atoms.
+- [x] `bond_order`: S² across the models of N-H, Trp NE1-HE1, CA-HA, CA-CB and methyl symmetry
+      axes, labelled as the spread of the deposited models (floor ~1/N), not a measured S².
+- [x] `backbone`: N, CA, C per residue, every model of multi-model entries, model 1 otherwise.
+- [x] `structure_pairs`: NMR chains against non-NMR chains of their 95 % cluster, aligned by
+      sequence, CA and N-CA-C RMSD (all aligned and core; model 1 and mean over models).
+- [ ] Full scale: time structure_pairs on the server (estimate below) and the size of `backbone`.
+- [ ] Decide whether `backbone` should keep every residue of the PDB (see the size note).
+- [ ] Perhaps: pairs between NMR entries (same protein, different conditions or labs), and
+      aromatic C-H vectors in bond_order (left out: Reduce flips and ring relabelling).
 
-1. `stages/ensembles.py`: a numpy Kabsch helper batched over models (`np.linalg.svd` on
-   (models, 3, 3), reflection fixed by the determinant's sign), shared with structure_pairs.
-2. `ensemble_residues` (entries with `n_models > 1`; every protein chain fitted separately, so
-   motion between chains of a complex is removed; document it). Columns planned: `n_models`,
-   `s_phi`, `s_psi` (dihedral angle order parameters), `in_core`, `rmsf_ca` (fit on the core),
-   `rmsf_ca_all` (fit on every CA present in all models: no choice involved), `rmsf_backbone`
-   (N, CA, C), `rmsf_sidechain` and `n_sidechain_atoms` (side-chain heavy atoms in all models).
-   Fit: superpose every model on model 1, then iterate (3 cycles) onto the mean structure.
-   Core = residues with S(φ) + S(ψ) ≥ 1.8, a `PARAMETERS` entry with its citation; this is
-   independent of any superposition, so it avoids the circular "fit, then drop outliers" rule,
-   which fails when disordered tails are most of the chain. Fewer than 3 core residues: fit on
-   all CA, `in_core` false everywhere (say so in the description). Termini have no φ or ψ, so
-   are never core.
-3. `bond_order` (same entries, core fit): vectors derived from heavy atoms in every model, so
-   the rows are the same with Reduce or built hydrogens (Reduce places these H geometrically
-   anyway): N-H on the C(i-1)-N-CA bisector (`geometry.place_bisector`, as `residue_donors`
-   does when built); CA-HA along -(u(N-CA)+u(C-CA)+u(CB-CA)) (not Gly); CA-CB; methyl symmetry
-   axes (Ala CA-CB, Val CB-CG1/CG2, Leu CG-CD1/CD2, Ile CB-CG2 and CG1-CD1, Thr CB-CG2, Met
-   SD-CE); perhaps aromatic C-H (`structure.ring_hydrogens(residue, built=True)`). Columns:
-   vector, atoms, `n_models`, `s2`. S² = (3/2) Σ_ij ⟨u_i u_j⟩² − 1/2, which is the same as the
-   verified spherical-harmonic form (below) by the addition theorem; a test checks the two agree
-   numerically.
-4. `backbone`: per protein residue, N, CA and C coordinates (nullable), with a `model` column:
-   every model of multi-model entries, model 1 otherwise (all-model NMR rows are ~3·10⁷; model 1
-   of the whole PDB ~10⁸ rows; O left out to save ~1 GB). structure_pairs needs every NMR model
-   to give a mean over models.
-5. `stages/structure_pairs.py` (ReleaseStep): skip with an empty table when `entity_clusters` is
-   missing or empty (record that in `context.info`). Identity level a parameter (95). NMR side:
-   entries whose `entries.method` contains "NMR"; partners: entries without "NMR" (X-ray, EM,
-   neutron, ...). Per NMR entity, partner entries ranked within each method by resolution (null
-   last), then pdb_id: keep the best `MAX_PARTNERS` (10) per method, plus every partner sharing a
-   BMRB entry (`bmrb_links` join on entry_id). Chains: up to 4 per entity on each side (lowest
-   label_asym_id). Align `entities.sequence` with `bmrb.align` (cached); pairs need CA in both.
-   Superpose on aligned CA; columns planned: methods, `resolution_b`, `identity_level`,
-   `cluster_id`, `shared_bmrb_entries` (list), `partner_rank`, `n_partners_total` (before the cap,
-   so "how many NMR structures have an X-ray counterpart" stays countable), `n_aligned`,
-   `n_identical`, `n_models_a`, `n_core`; `rmsd_ca` (model 1), `rmsd_ca_mean` (over models),
-   `rmsd_ca_core`, `rmsd_ca_core_mean`, and the same four for backbone N, CA, C (`rmsd_bb*`).
-   Core = the NMR chain's `ensemble_residues.in_core` (null RMSDs for single-model NMR entries).
-6. Tests (`tests/test_ensembles.py`, `tests/test_structure_pairs.py`): 1L2Y (38 models), 4HHB
-   (single model: no ensemble rows, backbone rows), an NMR ubiquitin (1D3Z, trimmed to a few
-   models, gzipped, under `tests/data/g-ensembles/`) against 1UBQ, with a hand-made
-   `entity_clusters`; a Reduce test that skips without Reduce. Measure per-entry cost. Then
-   `ENABLED = True`, full suite, update this section and the question table rows 4 and 15.
+Decisions (2026-12-10):
+- Coordinates are the deposited heavy atoms (`sidechains.deposited_structure`), so Reduce's
+  per-model Asn/Gln/His flips don't show up as motion; H-containing vectors (N-H on the
+  C(i-1)-N-CA bisector, CA-HA opposite N, C, CB) are derived from heavy atoms in every model, so
+  rows are identical with Reduce or built hydrogens (tested).
+- Fit per chain (motion between chains of a complex is removed): every model on model 1, then
+  3 times on the mean. Core = residues with S(φ) + S(ψ) ≥ 1.8 (PDBStat's convention), which
+  needs no prior superposition; fewer than 3 such residues: fit on every CA, in_core all false.
+  On 1D3Z the core is 2-72, matching the 1-70 Lange et al. fitted.
+- S² = (3/2) Σ_ij ⟨u_i u_j⟩² − 1/2, the self pairs included (as in Lange et al.'s formula), so
+  random orientations give ~1/N: said in the description, compare entries with similar N.
+- structure_pairs bound: per NMR entity, the best 10 partner entities per method (exact
+  `entries.method` string) by resolution, then pdb_id, plus every partner sharing a BMRB entry
+  (bmrb_links, exact or author); at most 4 chains per entity on each side (by label_asym_id).
+  `n_partners_method` is the count before the cap. Entries with NMR among their methods count as
+  NMR. Identity level 95. Core RMSD uses the NMR chain's in_core (null for single-model NMR).
+- Changed outside my modules: one sentence for these tables in `query_structure_geometry`'s
+  description (`server/wsgi/bmrbapi/mcp/tools/structures.py`).
 
-Sources verified this session:
+Cost (here, built hydrogens): the ensembles stage takes 2 ms (1UBQ), 18 ms (4HHB), 20-26 ms
+(1L2Y, 1D3Z) and 0.22 s (2K39, 116 models), 5-25 % of the entry. structure_pairs: ~1.7 ms per
+chain pair of 20 models × 100 residues; a guess of ~400,000 pairs for the PDB is ~11 min, plus
+loading the backbone of the chains involved (memory: a few GB at most).
+Size: `backbone` is ~35 bytes per row in zstd Parquet; ~10⁸ model-1 residues plus ~3·10⁷ NMR
+model rows is ~4.5 GB (and as much again in DuckDB). If that is too much, options: CA only
+(about half), or only the entities of clusters that contain an NMR entry (decided at release
+time). bond_order is ~3.5 rows per residue of multi-model entries; ensemble_residues one.
+
+Sources verified 2026-12-09:
 - S² of an ensemble of unit vectors: Lange OF et al. (2008) Science 320:1471, Supporting Online
   Material: "S² = 4π/5 Σ_{M=-2..2} ⟨Y2M(θ,ϕ)⟩⟨Y*2M(θ,ϕ)⟩", NH vectors "after superimposing the
-  backbone atoms of residues 1-70" (ubiquitin; a core fit, as planned here).
+  backbone atoms of residues 1-70". `test_s2_matches_the_spherical_harmonic_form` checks the
+  Cartesian form against it with their Y2M.
 - Dihedral angle order parameter and the core threshold: Tejero R, Snyder D, Mao B, Aramini JM,
   Montelione GT (2013) PDBStat. J Biomol NMR 56:337-351 (PMC3932191), Eqn 1:
   S = (1/N) sqrt((Σ sin ϕ)² + (Σ cos ϕ)²), after Hyberts et al. (1992) Protein Sci 1:736-751;
   "PDBStat uses the default convention that if the sum of backbone DAOPs S(ϕ) + S(ψ) ≥ 1.8, then
   the entire residue is taken to be 'well defined'". Its Table 4 reports "Backbone (N, Cα, C)
-  RMSD", the backbone definition planned here.
-
-- [ ] `ensemble_residues`: per-residue spread across the models of an ensemble, after
-      superposition.
-- [ ] `bond_order`: S² of bond vectors (N-H, CA-HA, methyl axes) across the models, clearly
-      labelled as the spread of the deposited models, not a measured order parameter (BMRB has
-      those: `query_nmrstar` on the order parameter saveframes).
-- [ ] `backbone`: CA (and perhaps N, C, O) coordinates per residue, model 1 (and all models for
-      NMR, if structure_pairs compares ensembles).
-- [ ] `structure_pairs`: NMR/X-ray (and other) pairs within a sequence cluster, superposed on
-      aligned residues, with RMSD; a documented bound on partners per entry.
+  RMSD", the backbone definition used here.
 
 ## H. NMR restraints
 
@@ -648,7 +634,7 @@ What each needs, by workstream. "Now" means answerable with what is deployed.
 | 1 | Amide N-H positioned for N-H…π; how many with unusual HN shifts | `contacts` + F | geometry yes, shifts no |
 | 2 | Tyr/Phe in slow exchange; by 10 °C temperature bins | `aromatic_ring_flip_stats` | yes (check binning) |
 | 3 | Surface-exposed aromatic rings | `residues.rsa_*` | yes |
-| 4 | NMR structures with X-ray counterparts; backbone RMSD | A (clusters) + G | no |
+| 4 | NMR structures with X-ray counterparts; backbone RMSD | A (clusters) + G | yes (`structure_pairs`) once merged |
 | 5 | BMRB entries with many residues near random coil (IDPs/IDRs) | F | no |
 | 6 | Free Cys; exposed; metal-bound; Cβ/Hβ shifts | B + C + D + F | no |
 | 7 | Proteins with ≤5 Tyr; surface vs buried | `entities`, `residues` + A (clusters, to count proteins) | entries yes, proteins no |
@@ -659,7 +645,7 @@ What each needs, by workstream. "Now" means answerable with what is deployed.
 | 12 | Asn/Gln NH2: exposure, H-bonds; vs CH2/NH2 shifts and NH2 proton differences | C + D + F | no |
 | 13 | Glu/Asp buried H-bonds and salt bridges; shifts | C + F | no |
 | 14 | Atoms with ring-current shift > X ppm vs their shifts | E + F | aromatic protons only |
-| 15 | Side-chain order parameters | G (ensemble S²), F (shift-based), BMRB's measured S² | partly |
+| 15 | Side-chain order parameters | G (ensemble S²), F (shift-based), BMRB's measured S² | partly (`bond_order`: ensemble S² of methyl axes, CA-CB) |
 | 16 | Buried side chains by rotamer; shifts and intra-residue NOEs per rotamer | D + F + H | no |
 | 17 | Shifts with random-coil, neighbour and secondary-structure effects removed; the rest from ring currents, H-bonds, electrostatics | E + F | no |
 | 18 | His protonation vs shifts; consistent across models; metal sites | B + C + I + F | no |

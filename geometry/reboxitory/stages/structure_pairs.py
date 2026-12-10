@@ -164,11 +164,13 @@ SELECT c.pdb_id, c.entity_id, c.label_asym_id, c.auth_asym_id
 
 
 class _Coords:
-    """ One chain's backbone: per model, label_seq_id -> (N, CA, C) as a (3, 3) array (NaN rows for a
-    missing N or C). """
+    """ One chain's backbone: xyz (models, residues, 3 atoms N/CA/C, 3), NaN where missing; the
+    residues' label_seq_id in order, and `complete`: residues with a CA in every model. """
 
-    def __init__(self):
-        self.models = {}
+    def __init__(self, models: list, seqs: list, xyz: np.ndarray):
+        self.models, self.xyz = models, xyz
+        self.position = {seq: i for i, seq in enumerate(seqs)}
+        self.complete = np.isfinite(xyz[:, :, 1, 0]).all(axis=0)
 
 
 def _backbones(con, chains: list, all_models: bool) -> dict:
@@ -185,15 +187,24 @@ SELECT b.pdb_id, b.label_asym_id, b.model, b.label_seq_id, n_x, n_y, n_z, ca_x, 
     # DuckDB 2 calls it to_arrow_table; earlier versions arrow
     table = (relation.to_arrow_table if hasattr(relation, 'to_arrow_table') else relation.arrow)()
     con.unregister('pair_chains')
-    columns = {name: table.column(name).to_pylist() for name in ('pdb_id', 'label_asym_id', 'model', 'label_seq_id')}
+    keys = list(zip(table.column('pdb_id').to_pylist(), table.column('label_asym_id').to_pylist()))
+    models = table.column('model').to_numpy(zero_copy_only=False)
+    seqs = table.column('label_seq_id').to_numpy(zero_copy_only=False)
     xyz = np.column_stack([table.column(name).to_numpy(zero_copy_only=False).astype(float)
                            for name in ('n_x', 'n_y', 'n_z', 'ca_x', 'ca_y', 'ca_z', 'c_x', 'c_y', 'c_z')]) \
         if table.num_rows else np.zeros((0, 9))
-    result = {}
-    for row, (pdb_id, asym, model, seq) in enumerate(zip(columns['pdb_id'], columns['label_asym_id'],
-                                                         columns['model'], columns['label_seq_id'])):
-        coords = result.setdefault((pdb_id, asym), _Coords())
-        coords.models.setdefault(model, {})[seq] = xyz[row].reshape(3, 3)
+    result, start = {}, 0
+    while start < len(keys):
+        end = start
+        while end < len(keys) and keys[end] == keys[start]:
+            end += 1
+        chain_models, model_index = np.unique(models[start:end], return_inverse=True)
+        chain_seqs, seq_index = np.unique(seqs[start:end], return_inverse=True)
+        array = np.full((len(chain_models), len(chain_seqs), 9), np.nan)
+        array[model_index, seq_index] = xyz[start:end]
+        result[keys[start]] = _Coords(chain_models.tolist(), chain_seqs.tolist(),
+                                      array.reshape(len(chain_models), len(chain_seqs), 3, 3))
+        start = end
     return result
 
 
@@ -232,22 +243,25 @@ def compare(a: _Coords, b: _Coords, pairs: list, identical: set, core: set) -> d
     """ The measured columns for NMR chain a (every model) against chain b (model 1), over residue
     pairs [(label_seq_id in a, label_seq_id in b)]; identical: the pairs of the same residue type. """
 
-    models = sorted(a.models)
-    target = b.models.get(1, {})
-    kept = [(sa, sb) for sa, sb in pairs if sb in target and not np.isnan(target[sb][1, 0])
-            and all(sa in a.models[m] for m in models)]
-    mobile = np.array([[a.models[m][sa] for sa, _ in kept] for m in models]).reshape(len(models), len(kept), 3, 3)
-    fixed = np.array([target[sb] for _, sb in kept]).reshape(len(kept), 3, 3)
+    kept, index_a, index_b = [], [], []
+    for sa, sb in pairs:
+        i, j = a.position.get(sa), b.position.get(sb)
+        if i is not None and j is not None and a.complete[i] and b.complete[j]:
+            kept.append((sa, sb))
+            index_a.append(i)
+            index_b.append(j)
+    n_models = len(a.models)
+    mobile = a.xyz[:, index_a]  # (M, n, 3, 3)
+    fixed = b.xyz[0, index_b]  # (n, 3, 3)
     in_core = np.array([sa in core for sa, _ in kept], dtype=bool)
     # Backbone: residues with N, CA and C in both
-    full = np.isfinite(fixed).all(axis=(1, 2)) & np.isfinite(mobile).all(axis=(0, 2, 3)) \
-        if kept else np.zeros(0, dtype=bool)
+    full = np.isfinite(fixed).all(axis=(1, 2)) & np.isfinite(mobile).all(axis=(0, 2, 3))
 
     ca = _rmsds(mobile[:, :, 1], fixed[:, 1])
     ca_core = _rmsds(mobile[:, in_core, 1], fixed[in_core, 1])
-    bb = _rmsds(mobile[:, full].reshape(len(models), -1, 3), fixed[full].reshape(-1, 3))
-    bb_core = _rmsds(mobile[:, full & in_core].reshape(len(models), -1, 3), fixed[full & in_core].reshape(-1, 3))
-    row = {'n_models_a': len(models), 'n_aligned': len(kept), 'n_core': int(in_core.sum()),
+    bb = _rmsds(mobile[:, full].reshape(n_models, -1, 3), fixed[full].reshape(-1, 3))
+    bb_core = _rmsds(mobile[:, full & in_core].reshape(n_models, -1, 3), fixed[full & in_core].reshape(-1, 3))
+    row = {'n_models_a': n_models, 'n_aligned': len(kept), 'n_core': int(in_core.sum()),
            'n_identical': sum(1 for pair in kept if pair in identical)}
     for name, values in (('ca', ca), ('ca_core', ca_core), ('bb', bb), ('bb_core', bb_core)):
         row['rmsd_%s' % name], row['rmsd_%s_mean' % name] = _summary(values)
