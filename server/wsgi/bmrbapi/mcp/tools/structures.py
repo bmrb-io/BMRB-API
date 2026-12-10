@@ -360,6 +360,17 @@ def register() -> None:
             'mappings: bmrb_links (BMRB entry to PDB entry, match_type exact or author), bmrb_entity_map (BMRB '
             'entity to PDB entity by sequence alignment: identity, coverage, best) and bmrb_residue_map (BMRB '
             'comp_index_id to PDB label_seq_id, joined to the other tables through chains.entity_id). '
+            'Side chains: groups (model 1: each side-chain functional group - methyls, hydroxyls, thiols, amides, '
+            'amines, guanidinium, carboxylates, imidazole, indole N-H - with its solvent accessibility and nearest '
+            'hydrogens and heavy atoms of other residues), sidechains (chi1-chi5 per residue and model, p/t/m '
+            'rotamer bins) and protonation (each titratable group\'s deposited and Reduce hydrogens and state, '
+            'His HID/HIE/HIP, per model). BMRB shifts (every assigned shift of every BMRB protein entry, linked '
+            'to a PDB entry or not): bmrb_shifts, bmrb_shift_lists (pH, temperature in K, pressure, ionic '
+            'strength, field strengths), bmrb_sequences, and bmrb_shifts_mapped (each shift with its PDB residue '
+            'key, ready to join to the geometry tables); random_coil_shifts and random_coil_corrections '
+            '(Kjaergaard & Poulsen 2011), shift_random_coil (each backbone shift minus its corrected random-coil '
+            'value), shift_statistics (by residue, atom and DSSP class) and shift_pairs (geminal protons, Val/Leu '
+            'methyls, the two sides of Phe/Tyr rings, with their difference). '
             'release_info (key, value; values other than text are JSON) says how the release was built: tool '
             'versions, parameters, sets and row counts. Aggregate in SQL rather than fetching rows.'),
         input_schema={
