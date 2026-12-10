@@ -53,8 +53,6 @@ SELECT "Entry_ID", NULL, upper("Accession_code"), 'author', NULL, NULL, NULL, "E
 #  out: that search hasn't been rerun in years.
 LINKS = "SELECT * FROM ({links}) AS all_links WHERE match_type IN ('exact', 'author')".format(links=PDB_LINKS)
 
-PROTEIN_POLYMER_TYPES = ('polypeptide(L)', 'polypeptide(D)')
-
 # Each link at the level it is known: entity_id is null for a link of the whole entry
 LINK_ROWS_SQL = """
 WITH links AS ({links})
