@@ -20,6 +20,10 @@ queries over those tables:
   assembly, with the distances and angles already measured. A hydrogen bond criterion is a
   `WHERE` clause.
 
+- **distance_restraints**: every atom pair of every distance restraint (NOEs, hydrogen bonds)
+  deposited with an NMR entry, mapped to the structure's atoms, with the distance in every model;
+  **restraint_lists** describes each list (see [NMR restraints](#nmr-restraints))
+
 There are also **entries**, **entities** (full sequences), **chains** and **chain_sets**, the last
 listing which chains belong to a set such as PISCES; **entity_clusters** puts each protein entity
 in the RCSB's sequence clusters (see [Sets](#sets)). With BMRB links, **bmrb_links**,
@@ -42,8 +46,25 @@ docker compose run --rm geometry-ingest  # process entries and build a release
 
 The ingest reads `pub/pdb/data/structures/divided/mmCIF/` and
 `pub/pdb/data/monomers/components.cif.gz` from the archive, which is mounted read-only and never
-written to. It needs nothing beyond the standard wwPDB tree except the PISCES list and the RCSB's
-sequence clusters.
+written to, and the NMR restraint files from `pub/pdb/data/structures/divided/nmr_data/` and
+`pub/pdb/data/structures/divided/nmr_restraints_v2/` (see [NMR restraints](#nmr-restraints)). It
+needs nothing beyond the standard wwPDB tree except the PISCES list and the RCSB's sequence
+clusters. The mirror must include those four paths. For example, with the RCSB PDB's rsync server
+as wwPDB's template script gives it (`https://files.wwpdb.org/pub/pdb/software/rsyncPDB.sh`:
+`rsync.wwpdb.org::ftp`, port 33444, whose root is `/pub/pdb`; PDBe and PDBj have their own):
+
+```sh
+for d in mmCIF nmr_data nmr_restraints_v2; do
+  rsync -rlpt -z --delete --port=33444 rsync.wwpdb.org::ftp/data/structures/divided/$d/ \
+        /archive/pub/pdb/data/structures/divided/$d/
+done
+rsync -lpt -z --port=33444 rsync.wwpdb.org::ftp/data/monomers/components.cif.gz /archive/pub/pdb/data/monomers/
+```
+
+`nmr_data` is about 0.7 GB (NMR-STAR and NEF files of about 4,700 entries) and `nmr_restraints_v2`
+about 0.5 GB (about 9,900 entries). Without them, the restraint tables are empty.
+`REBOXITORY_NMR_DATA` and `REBOXITORY_NMR_RESTRAINTS_V2` point elsewhere if they are not beside
+`divided/mmCIF` (an absolute path, or one relative to `PDB_ARCHIVE`).
 
 PISCES lists are downloaded into `PISCES_DIR`, the only place anything downloaded is written.
 `--pisces latest` (the default) looks up the newest list on the PISCES site. If that list is
@@ -158,6 +179,22 @@ with neighbour, temperature and pH corrections (Kjaergaard & Poulsen 2011; `rand
 (geminal protons, methyl groups and ring sides side by side with their ambiguity codes). Without
 the configuration these tables are empty, and `release.json` says why. `GET /v1/tables` describes
 every column.
+
+### NMR restraints
+
+`distance_restraints` has the distance restraints of every NMR entry that has a restraint file in
+the archive: wwPDB's NMR data file (`nmr_data/<mid>/<id>_nmr-data.str.gz`, NMR-STAR; every
+deposition since about 2020 and part of the older ones) or else the older remediated restraint
+file (`nmr_restraints_v2/<mid>/<id>_mr.str.gz`; entries up to about 2020). Of the 14,971 NMR
+entries (December 2026), about 11,300 have one or the other; the original restraint files
+(`nmr_restraints/*.mr.gz`, in each program's own format) are not read. One row is an atom pair: an
+ambiguous restraint has several rows, alternatives that a query combines as it chooses (an r⁻⁶
+sum, the minimum). Atoms are mapped by the files' `label_asym_id`/`label_seq_id` and atom names;
+the older files' pseudo-atoms (methyls `MG`, `MD1`, ...; `QD`, `QE` of Phe/Tyr) are expanded into
+the hydrogens they stand for, and the depositor's own names are kept. Distances are of the
+deposited coordinates (hydrogens as deposited) in every model, so whether a restraint is
+satisfied is a query. Entries deposited without hydrogens get Reduce's. A new or changed
+restraint file has its entry processed again.
 
 ## The API
 

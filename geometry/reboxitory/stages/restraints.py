@@ -279,8 +279,8 @@ def _frame_tag(frame, tag: str) -> Optional[str]:
 
 
 def distance_lists(entry: pynmrstar.Entry) -> list[dict]:
-    """ The distance restraint lists of a file: [{list_id, framecode, constraint_type, ..., rows}],
-    rows being dicts of the loop's tags (lower case) for each file row. """
+    """ The distance restraint lists of a file: [{list_id, framecode, constraint_type, ..., tags,
+    rows}], tags being the loop's tags (lower case) and rows its rows (lists of strings). """
 
     lists = []
     for frame in entry.get_saveframes_by_category('general_distance_constraints'):
@@ -288,10 +288,9 @@ def distance_lists(entry: pynmrstar.Entry) -> list[dict]:
         info = {'list_id': _int(_frame_tag(frame, 'ID')), 'framecode': frame.name,
                 'constraint_type': _frame_tag(frame, 'Constraint_type'),
                 'potential_type': _frame_tag(frame, 'Potential_type'),
-                'data_file_name': _frame_tag(frame, 'Data_file_name'), 'rows': []}
+                'data_file_name': _frame_tag(frame, 'Data_file_name'), 'tags': [], 'rows': []}
         if loop is not None:
-            tags = [tag.lower() for tag in loop.tags]
-            info['rows'] = [dict(zip(tags, row)) for row in loop.data]
+            info['tags'], info['rows'] = [tag.lower() for tag in loop.tags], loop.data
         lists.append(info)
     return lists
 
@@ -389,8 +388,9 @@ def _rows_of_list(pdb_id: str, label: str, coordinates: str, info: dict, assembl
                   keys: dict) -> list:
     """ The table rows of one list, without distances; each with '_atoms' (two key indexes, or None). """
 
-    rows, member = [], {}
-    for row in info['rows']:
+    rows, member, tags = [], {}, info['tags']
+    for raw in info['rows']:
+        row = dict(zip(tags, raw))
         restraint = _int(row.get('id'))
         member[restraint] = member.get(restraint, 0) + 1
         side1, atoms1 = _side(row, 1, assemblies, residues)
@@ -444,7 +444,7 @@ def restraint_rows(pdb_id: str, path: Path, structure, coordinates: str = 'depos
         list_rows.append(dict(file_row, list_id=info['list_id'], framecode=info['framecode'],
                               constraint_type=info['constraint_type'], potential_type=info['potential_type'],
                               data_file_name=info['data_file_name'],
-                              n_restraints=len({row.get('id') for row in info['rows']}), n_rows=len(these),
+                              n_restraints=len({row['restraint_id'] for row in these}), n_rows=len(these),
                               n_unmapped=sum(1 for row in these if row['_atoms'] is None)))
 
     coords = model_coordinates(structure, keys)

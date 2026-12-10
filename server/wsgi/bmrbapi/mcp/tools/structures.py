@@ -377,6 +377,10 @@ def register() -> None:
             '(Kjaergaard & Poulsen 2011), shift_random_coil (each backbone shift minus its corrected random-coil '
             'value), shift_statistics (by residue, atom and DSSP class) and shift_pairs (geminal protons, Val/Leu '
             'methyls, the two sides of Phe/Tyr rings, with their difference). '
+            'NMR restraints: distance_restraints (one row per atom pair of every deposited distance restraint, '
+            'NOEs and H-bonds, mapped to label_asym_id/label_seq_id and atom names, with bounds and the distance '
+            'in every model as a list, distances[n] for model n; an ambiguous restraint has several rows, which '
+            'you combine, e.g. r^-6 sum) and restraint_lists (each list\'s type and file). '
             'release_info (key, value; values other than text are JSON) says how the release was built: tool '
             'versions, parameters, sets and row counts. Aggregate in SQL rather than fetching rows.'),
         input_schema={

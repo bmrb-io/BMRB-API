@@ -63,7 +63,7 @@ Principles:
 | E | Shift terms per proton, calibrations | `geometry-e-shift-terms` | in progress |
 | F | BMRB shifts in the geometry database, reference shifts | `geometry-f-shifts` | done, merged (not yet run against production Postgres) |
 | G | Ensembles, cross-entry comparisons | `geometry-g-ensembles` | in progress |
-| H | NMR restraints | `geometry-h-restraints` | paused: data surveyed, designed |
+| H | NMR restraints | `geometry-h-restraints` | done: `distance_restraints`, `restraint_lists` (enabled) |
 | I | Deposited protonation states | `geometry-di-sidechains` | done, merged (untested with Reduce) |
 | J | MCP and `/beta` REST endpoints, documentation | `geometry-j-beta-api` | done, merged |
 | K | Integration, deployment, first full ingest | `geometry` | in progress: A–D, F, I, J merged |
@@ -437,16 +437,37 @@ Notes for the next person:
 
 ## H. NMR restraints
 
-**Status:** paused at a checkpoint (2026-12-09): investigation done (below); no code yet.
-`stages/restraints.py` is still the stub, `ENABLED = False`. Branch `geometry-h-restraints`.
-**Serves:** 16 (intra-residue NOEs by rotamer), and NOE-based questions generally.
+**Status:** done (2026-12-10), `ENABLED = True`, branch `geometry-h-restraints`:
+`stages/restraints.py` builds `distance_restraints` (one row per atom pair of every distance
+restraint, mapped to label_asym_id/label_seq_id and atom names, bounds, the distance in every
+model as a list, min/mean/max) and `restraint_lists` (one row per list: type, potential, file,
+counts; or the reason a file gave nothing). Tests: `tests/test_restraints.py` (fixtures in
+`tests/data/h-restraints/`). Not tested here: Reduce (the fallback for entries deposited without
+hydrogens is tested with a stand-in), a full-archive run.
+**Serves:** 16 (intra-residue NOEs by rotamer: join `sidechains` on label_asym_id,
+label_seq_id and model, with `p1_label_seq_id = p2_label_seq_id`), and NOE-based questions
+generally (violations, NOEs consistent with a proton's surroundings).
 
 - [x] Find where the wwPDB archive keeps NMR restraint data and how many entries have it in a
       usable form (findings below, 2026-12-09).
-- [ ] Core hook for extra source files (step 1 of the resume plan).
-- [ ] `distance_restraints` from `nmr_data` files (step 2).
-- [ ] The same from `nmr_restraints_v2` files, with pseudo-atom expansion (step 3).
-- [ ] Tests, cost measurement, `ENABLED = True` (step 4).
+- [x] Core hook for extra source files: `EntryStage.sources`, `stages.stage_sources`, the work
+      cache key's `extra_sources`, `EntryData.sources` (details under Decisions).
+- [x] `distance_restraints` and `restraint_lists` from `nmr_data` files, else `nmr_restraints_v2`
+      files with their pseudo-atoms expanded; distances in every deposited model.
+- [x] Archive paths configurable (`REBOXITORY_NMR_DATA`, `REBOXITORY_NMR_RESTRAINTS_V2`; compose
+      `GEOMETRY_NMR_*`), the mirror's rsync directories in README.md.
+- [x] Tests, cost measurement, `ENABLED = True`; the tables in the `query_structure_geometry`
+      description.
+- [ ] Question table (shared section, at merge): 16 is now answerable for NOEs, with D's
+      rotamers.
+- [ ] First full run on the server: check `restraint_lists` coverage (expect ~11,300 entries),
+      the share of unmapped rows (`n_unmapped`), files pynmrstar can't read (`error`), and the
+      time and memory of the largest entries (2MES).
+- [ ] Perhaps: torsion-angle restraints (`torsion_angle_constraints`) and RDCs, which the same
+      files carry, if a question needs them.
+- [ ] Perhaps: the ~980 NMR entries with only an original `.mr` file (each program's own format)
+      are not read; parsing them is a project of its own (wwPDB's remediation already did it for
+      most).
 
 ### Findings (2026-12-09, from files.wwpdb.org listings; all files dated 2025-09 or later)
 
@@ -504,59 +525,53 @@ Of those, 4,704 (31 %) have `nmr_data`; 11,286 (75 %) have `nmr_data` or `nmr_re
   hydrogen whose name starts with `H<S>` (QD → HD1, HD2; QH1 → HH11, HH12). Anything else
   unexpanded stays unmapped.
 
-### Decisions so far
+### Decisions
 
 - Source preference per entry: `nmr_data` if present, else `nmr_restraints_v2`; one file per
-  entry. Original `.mr` files are not parsed (many formats; the remediated files exist for 92 %
-  of entries with any restraints).
-- Distances from the **deposited** coordinates (re-read from `EntryData.file.block` with
-  `gemmi.make_structure_from_block`, hydrogens kept, first altloc), not Reduce's or the built
-  hydrogens: the restraints were refined against the deposited models, and this is the same
-  with or without Reduce. An atom the deposited model lacks gets null distances.
-- Distances in every model: a `distances` LIST<FLOAT> column (DuckDB lists are 1-based, so
-  `distances[1]` is model 1) plus `d_min/d_mean/d_max`. Estimate: ~20 M rows × ~20 models over
-  the archive (~2 GB of floats before compression); measure before committing to it.
-- How ambiguous members combine (r⁻⁶ sum, r⁻⁶ average, minimum, centre) is the user's choice
-  at query time; document the options in the table description.
-- pynmrstar 3.6.1 (same pin as the API's `server/wsgi/requirements.txt`) is installed in the
-  geometry venv; still to be added to `geometry/pyproject.toml`.
+  entry, which is the entry's `EntryStage.sources`. Original `.mr` files are not parsed.
+  The user decided (2026-12-10) that the server's mirror includes both directories.
+- Mapping: `_Entity_assembly.Asym_ID` = label_asym_id, `Comp_index_ID` = label_seq_id (verified on
+  36 entries, both formats; 2l21's Comp_index 22 is auth 1906). A residue is mapped only if the
+  structure has it with the same residue name (case-insensitive: v2 files have `Qua`). A
+  non-polymer is mapped when its entity assembly names one asym ID with one residue.
+  label_asym_id/label_seq_id/comp_id/atom_id are as the file gives them; auth ids and `atom` come
+  from the structure, so `atom IS NULL` marks what wasn't found.
+- Pseudo-atoms (v2 files; nmr_data files are already expanded) are expanded by the residue's
+  hydrogen names, not a table (`expand_atom`): M<x> = the one methyl group of hydrogens starting
+  H<x>; Q<x>/QQ<x> = all hydrogens starting H<x>; QR and anything ambiguous stay unmapped. Rows
+  from one expanded file row share `member_id`. Checked: 1L2Y's v2 file expands to exactly the
+  atom pairs and bounds of its nmr_data file (test).
+- The depositor's atom name: `Auth_atom_name` (nmr_data), else `Auth_atom_ID` (v2, where
+  Auth_atom_name is empty and Auth_atom_ID holds e.g. `HD1*`).
+- Distances from the deposited coordinates (re-read from `EntryData.file.block`, hydrogens and
+  non-polymers kept, first altloc) in every model (user decision 2026-12-10). An entry deposited
+  without hydrogens (1PIS, older entries) uses `EntryData.structure` instead, i.e. Reduce's
+  hydrogens (`coordinates = 'reduce'`); without Reduce, its hydrogens stay unmeasured.
+  Distances rounded to 0.001 Å; `distances` is LIST<FLOAT>, 1-based in DuckDB.
+- Combining a restraint's rows (r⁻⁶ sum, minimum, centre averaging) is left to the query; the
+  table description gives the r⁻⁶ sum. Check: with the r⁻⁶ sum, 0-12 restraints per entry are
+  violated by > 0.5 Å in most models (1L2Y 0/169, 2L21 2/3276, 9UB0 12/1286).
+- A file pynmrstar can't parse, or one without distance lists, gives a `restraint_lists` row with
+  a null list_id and `error`, not a failed entry.
+- Core changes (minimal): `stages/__init__.py` (`EntryStage.sources`, `stage_sources`),
+  `ingest.py` (`_cache_key` adds `extra_sources` {stage: [{file, size, mtime}]} only when there
+  are any, so other entries' keys are unchanged; the job tuple gets a 9th element, passed to
+  `process_entry` only when non-empty), `structure.py` (`process_entry(..., sources=None)`,
+  `EntryData.sources`), `config.py` (`nmr_data`, `nmr_restraints_v2` settings);
+  `server/docker-compose.yml` and `server/.env.example` (`GEOMETRY_NMR_*`).
+- pynmrstar (>=3.6.1,<4; the API pins 3.6.1) added to `pyproject.toml`.
 
-### Resume plan, in order
+### Cost (measured 2026-12-10, this sandbox, 35 entries)
 
-1. Core hook (minimal, list as a core change in the report):
-   - `stages/__init__.py`: `EntryStage.sources: Callable = None`, `(archive, pdb_id) ->
-     list[Path]`; `stage_sources(archive, pdb_id) -> {stage name: [Path]}` for enabled stages.
-   - `ingest.process_entries`: call it per entry; `_cache_key` adds `extra_sources` (relative
-     path, size, mtime of each) only when non-empty (keys of other entries stay the same); pass
-     the paths in the job tuple to `process_entry(..., sources=...)`.
-   - `structure.py`: `process_entry(..., sources=None)`; `EntryData.sources: dict` (default
-     empty, after `_models`).
-2. `stages/restraints.py`: `sources()` looks for `<divided>/nmr_data/<mid>/<id>_nmr-data.str.gz`
-   then `<divided>/nmr_restraints_v2/<mid>/<id>_mr.str.gz`, `<divided>` being
-   `archive.mmcif_dir.parent` (don't change archive.py). `run()` parses with pynmrstar, maps via
-   `_Entity_assembly`, builds a (models, atoms, 3) array from the deposited structure with NaN for
-   missing atoms, computes all pair distances with numpy.
-   Columns (draft): pdb_id, source (`nmr_data`/`nmr_restraints_v2`), list_id, list_name
-   (framecode), constraint_type, potential_type, restraint_id, member_id, combination_id,
-   logic_code, p1_/p2_ label_asym_id, label_seq_id, auth_asym_id, auth_seq_id (from the model),
-   comp_id, atom (in the structure, null if unmapped), atom_id (as in the file, may be a
-   pseudo-atom), auth_atom (depositor's name); target, lower, upper (Å); mapped (B);
-   distances (list), d_min, d_mean, d_max.
-3. v2 support with the pseudo-atom rule above (one file row → several table rows sharing
-   `member_id`; `atom_id` keeps the pseudo-atom).
-4. Fixtures in `tests/data/restraints/`: `1l2y_nmr-data.str.gz` (9 KB) and `1l2y_mr.str.gz`
-   (7 KB; has methyl pseudo-atoms). Tests in `tests/test_restraints.py`: mapping, expansion,
-   distances against a hand computation, and an end-to-end ingest in a temporary archive showing
-   that touching the restraint file changes the cache key. Measure per-entry cost (2l21, 2mes are
-   in the scratchpad), then `ENABLED = True`.
+- Stage time: median 0.06 s per entry with restraints (read, map, distances); 0.26 s for 2L21
+  (10,894 rows, 20 models); 2.7 s for 7D2O (158,021 rows); 16 s and 2.5 GB peak memory for 2MES
+  (719,247 rows, the largest nmr_data file, 7.8 MB). 22 nmr_data files are over 1 MB. Nothing for
+  entries without a restraint file (two stat calls in the main process).
+- Volume: median ~2,000 rows per entry, 30-90 bytes per row in Parquet (with the per-model list).
+  Estimate for the archive: ~11,300 entries, ~30-40 M rows, ~2-3 GB of Parquet.
 
 Investigation files (scratchpad, may be gone): `/tmp/claude-1000/s/618322661849/scratchpad/h-restraints/`
-(`files_*.txt` listings, `dl/` and `dl2/` downloads, `scripts/mapcheck*.py`).
-
-Open questions for the user:
-- Does the server's archive mirror include `divided/nmr_data` and `divided/nmr_restraints_v2`
-  (~0.8 GB together)? The stage finds nothing without them.
-- Is the per-model `distances` list worth its volume, or are min/mean/max enough?
+(`files_*.txt` listings, `dl/` and `dl2/` downloads, `scripts/`).
 
 ## I. Deposited protonation states
 
