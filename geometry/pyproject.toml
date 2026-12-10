@@ -13,6 +13,7 @@ dependencies = [
     "duckdb>=1.4",
     "biopython>=1.84",
     "pynmrstar>=3.6.1,<4",
+    "psycopg[binary]>=3.2,<4",  # reads BMRB's database (--bmrb postgres)
     "fastapi>=0.115",
     "uvicorn>=0.32",
 ]

@@ -46,7 +46,7 @@ print('\n'.join(p['dependencies'] + p['optional-dependencies']['test']))" > /tmp
  && pip install --no-cache-dir -r /tmp/requirements.txt \
  && apt-get purge -y --auto-remove gcc libc6-dev \
  && rm -rf /var/lib/apt/lists/* /tmp/requirements.txt \
- && python -c "import freesasa, gemmi, duckdb"
+ && python -c "import freesasa, gemmi, duckdb, pynmrstar, psycopg"
 
 COPY README.md ./
 COPY reboxitory ./reboxitory
