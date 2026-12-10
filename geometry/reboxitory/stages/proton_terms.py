@@ -262,16 +262,14 @@ class ChainData:
 # The terms
 # ----------------------------------------------------------------------------------------------------------
 
-def _pairs(tree: cKDTree, points: np.ndarray, radius: float, chunk: int = 2000):
-    """ (point index, tree index) arrays of every pair within radius, in chunks of points. """
+def _pairs(tree: cKDTree, points: np.ndarray, radius: float, chunk: int = 4000):
+    """ (point index, tree index) arrays of every pair within radius, in chunks of points (the pairs
+    are found in C: sparse_distance_matrix). """
 
     for start in range(0, len(points), chunk):
-        lists = tree.query_ball_point(points[start:start + chunk], radius)
-        counts = np.array([len(x) for x in lists], dtype=int)
-        if counts.sum() == 0:
-            continue
-        yield (np.repeat(np.arange(start, start + len(lists)), counts),
-               np.fromiter((j for x in lists for j in x), dtype=int, count=int(counts.sum())))
+        found = cKDTree(points[start:start + chunk]).sparse_distance_matrix(tree, radius, output_type='ndarray')
+        if len(found):
+            yield found['i'].astype(int) + start, found['j'].astype(int)
 
 
 def _angle(u: np.ndarray, v: np.ndarray) -> np.ndarray:
@@ -371,8 +369,9 @@ def context_terms(context, data: dict, rings: list) -> dict:
             vector = points[pi] - q_xyz[qj]
             field = q[qj, None] * vector / (np.linalg.norm(vector, axis=1) ** 3)[:, None]
             neighbour = same & ((q_res[qj] == p_prev[pi]) | (q_res[qj] == p_next[pi]))
-            np.add.at(far, pi[~neighbour], field[~neighbour])
-            np.add.at(near_field, pi[neighbour], field[neighbour])
+            for axis in range(3):
+                far[:, axis] += np.bincount(pi[~neighbour], weights=field[~neighbour, axis], minlength=n)
+                near_field[:, axis] += np.bincount(pi[neighbour], weights=field[neighbour, axis], minlength=n)
     result['e_bond'] = np.sum(far * bond, axis=1) * ESU_PER_E_A2
     result['e_bond_neighbors'] = np.sum(near_field * bond, axis=1) * ESU_PER_E_A2
     result['e_sq'] = np.sum(far * far, axis=1) * ESU_PER_E_A2 ** 2

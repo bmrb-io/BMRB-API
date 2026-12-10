@@ -16,6 +16,10 @@ queries over those tables:
   Lys, with hydrogens from Reduce
 - **ring_protons**: every aromatic C–H proton of every model (NMR ensembles too), with the
   Haigh–Mallion ring-current geometric factor from the other rings, summed by ring type
+- **proton_terms**: every hydrogen of every protein residue in every model, with the same
+  ring-current factors, the electric field along its X–H bond and its nearest hydrogen-bond
+  acceptor; **ring_current_calibrations** and **electric_field_calibrations** hold published
+  constants that turn them into ppm (the view **proton_shift_terms** applies them)
 - **contacts**: every N–H/ring pair with H within 6 Å of the ring centroid in the biological
   assembly, with the distances and angles already measured. A hydrogen bond criterion is a
   `WHERE` clause.
@@ -197,7 +201,7 @@ that run past `REBOXITORY_QUERY_TIMEOUT`.
 
 ## What the numbers mean
 
-- **Model 1, first alternate conformation, polymers only** (`ring_protons`: every model).
+- **Model 1, first alternate conformation, polymers only** (`ring_protons`, `proton_terms`: every model).
   Ligands and water are left out of everything, including solvent accessibility and Reduce.
 - **Hydrogens come from Reduce, never from the file**, so X-ray and NMR entries are treated
   alike. Reduce 4.17 (built in the image) runs on every model with `-NUClear -FLIP`: nuclear
@@ -225,6 +229,19 @@ that run past `REBOXITORY_QUERY_TIMEOUT`.
   is applied: a shift is B · Σ intensity(type) · G(type), with B, the intensities and the sign
   convention of the calibration you choose (for example Case 1995, J Biomol NMR 6:341), so it can
   be changed without reprocessing. The two sides of a Phe/Tyr ring are HD1/HD2 and HE1/HE2.
+- **Shift terms for every proton** (`proton_terms`, every model): the same ring-current factors
+  for every hydrogen (with Reduce; with `--no-reduce` only N–H and aromatic C–H exist); the
+  electric field at the proton along its X→H bond, in statvolt/cm, from AMBER ff14SB charges (Maier
+  et al. 2015, via OpenMM's `protein.ff14SB.xml`, MIT licence:
+  `reboxitory/data/ff14sb_charges.LICENSE`) on the protein atoms of the assembly within 15 Å,
+  Coulomb's law in vacuum, the proton's own residue left out and the residues before and after it
+  kept apart (`e_bond_neighbors`); and the nearest oxygen acceptor (H···O ≤ 3.5 Å, X–H···O ≥ 90°).
+  Methyl and NH₃⁺ protons carry their group's average, one row per proton as BMRB lists them.
+  The calibrations: Case 1995 (the default; ring currents and a C–H field coefficient), SHIFTX
+  2003 (from its source code) and Christensen 2010 (a thesis); each row says where it was read
+  and how it was checked. With this database's sign (G > 0 over a ring face), the shift is
+  δ = −B · Σ intensity · G; the field term is δ = −10⁶ · A · E. The SQL is in
+  `reboxitory/stages/calibrations.py`.
 - **Biological assembly.** Each chain's context is the first assembly in the file that contains
   it, built from the mmCIF operators, or the asymmetric unit if none does or the assembly has
   more than 2 million atoms. Contacts are stored for each N–H in its chain's reference copy

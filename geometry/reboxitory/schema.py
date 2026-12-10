@@ -33,7 +33,7 @@ TABLES = {
             ('title', S, 'Entry title (_struct.title).'),
             ('deposition_date', S, 'Date of the initial deposition, YYYY-MM-DD.'),
             ('n_models', I, 'Models in the file.'),
-            ('n_models_used', I, 'Models processed: ring_protons has every one; the other tables model 1.'),
+            ('n_models_used', I, 'Models processed: ring_protons and proton_terms have every one; the other tables model 1.'),
             ('hydrogens', S, '"reduce" (Reduce -NUClear -FLIP added them, and flipped Asn/Gln/His where it chose to) or '
                              '"built" (N-H and aromatic C-H placed on the heavy atoms; nothing flipped).'),
             ('n_protein_chains', I, 'Protein polymer chains in the asymmetric unit.'),

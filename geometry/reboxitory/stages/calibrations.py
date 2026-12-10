@@ -42,7 +42,7 @@ questions).
 How to use them (copy and adapt). The ring-current shift of a proton, in ppm, under a calibration:
 
     SELECT p.pdb_id, p.model, p.label_asym_id, p.label_seq_id, p.comp_id, p.atom,
-           c.sign * c.b * sum(c.intensity * CASE c.ring_name
+           sum(c.sign * c.b * c.intensity * CASE c.ring_name
                WHEN 'PHE' THEN p.g_phe_assembly WHEN 'TYR' THEN p.g_tyr_assembly
                WHEN 'TRP5' THEN p.g_trp5_assembly WHEN 'TRP6' THEN p.g_trp6_assembly
                WHEN 'HIS' THEN p.g_his_assembly END) AS delta_rc
