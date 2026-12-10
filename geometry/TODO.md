@@ -233,18 +233,27 @@ kept; `stages/protonation.py` is stubbed.
 
 ## J. MCP and `/beta` REST endpoints, documentation
 
-**Status:** paused at a checkpoint (2026-12-09). `/beta` endpoints built and tested, committed on
-`geometry-j-beta-api` (ec310ed). Not done yet: the documentation page and the README note.
+**Status:** done on `geometry-j-beta-api` (2026-12-10): every MCP tool at `/beta/<name>` with a
+listing at `GET /beta`, documented in `documentation/beta.md` (linked from a note at the bottom of
+the README); the RCSB 3D Motif Search pointer; `views/reboxitory.py` removed; the cluster95 /
+cluster30 sets and `release_info` described in the structure tools. Open: keeping the tool
+descriptions current as other workstreams add tables (below).
 
 - [x] Every MCP tool also as a REST endpoint under `/beta/` for people and agents without an MCP
       client: generated from the MCP tool registry (same name, same JSON input schema and
       validation, same result with provenance), so the two can't drift apart.
       (`server/wsgi/bmrbapi/views/beta.py`, `schemas/beta.py`; tests `mcp/tests/test_beta.py`.)
-- [ ] Documentation for the `/beta` endpoints on a new page, linked only from a small note at the
+- [x] Documentation for the `/beta` endpoints on a new page, linked only from a small note at the
       bottom of the main README (so they don't appear on the GitHub front page).
-- [ ] Tool descriptions and server instructions: describe the new tables as they land (the
+      (`documentation/beta.md`: discovery, POST/GET rules, curl examples, provenance, the sets,
+      error statuses, limits. Its tool table is a snapshot; the listing endpoint is authoritative.)
+- [~] Tool descriptions and server instructions: describe the new tables as they land (the
       `query_structure_geometry` description lists them), the sets (all, bmrb, pisces, clusters),
-      and which choices belong to the user.
+      and which choices belong to the user. Done so far: `set_name` (SCOPE_PROPERTIES) and the
+      `chain_sets` line of `query_structure_geometry` name pisces, cluster95, cluster30, bmrb and
+      null (all chains), as workstream A described them, and `release_info` is described. Check the
+      wording against A's `stages/clusters.py` at merge (and whether `chain_sets` holds a "bmrb"
+      set). When tables from B-I land, add them to that description and to `documentation/beta.md`.
 - [x] Question 9 (residues arranged like an active site): point agents to the RCSB's structure
       motif search in the server instructions; nothing to build here. (Checked on rcsb.org
       2026-12-09: the feature is "3D Motif Search", Advanced Search; docs at
@@ -254,34 +263,12 @@ kept; `stages/protonation.py` is stubbed.
       `schemas/reboxitory.py` and its tests: /beta covers entry, nh_pi, exposure, sql and tables;
       the full release details of `/v1/status` are in the `release_info` table, reachable with
       query_structure_geometry SQL.
-- [ ] Mention `release_info` (key/value: tool versions, parameters, counts, sets) in the
+- [x] Mention `release_info` (key/value: tool versions, parameters, counts, sets) in the
       `query_structure_geometry` description, so agents can find what a release holds.
 - [ ] Pre-existing test noise, not from J: `test_structure_tools.TestStatistics.
       test_bmrb_set_follows_exact_links_by_default` reuses one mocked response dict for two calls
       (the tool pops keys from it), so the second call logs a CRITICAL KeyError; the test still
       passes. Fix by answering each request with a fresh copy (as `TestBetaEndpoints.answer` does).
-
-**Resume here (next steps, in order):**
-
-1. Write `documentation/beta.md` (the README's other docs page is `documentation/ENTRY.md`):
-   what `/beta` is (the MCP tools as plain HTTP, at `https://api.bmrb.io/v2/beta/<tool>`, also
-   `/current/beta/`); discovery via `GET /v2/beta/` (keys: about, documentation, how_to_call,
-   instructions, tools[] = MCP tools/list entries plus `path`); POST JSON body vs GET rules (copy
-   from `views/beta.py` QUERY_RULES); curl examples: POST aggregate_shifts
-   `{"residue_types":["PHE","TYR"],"pairs":[["HD1","HD2"],["HE1","HE2"]],"group_by":["residue_type"]}`,
-   GET query_nmrstar `-G --data-urlencode category=NMR_spectrometer --data-urlencode count_by=Manufacturer`,
-   GET get_entry `?entry_id=15000`, and count_nh_pi_contacts (only when the geometry service is
-   configured); the error/status table below; limits (same as MCP: 25 s statement timeout, shared
-   cap of 4 concurrent tool calls, row limits in each schema, the API's 50 req/s rate limit);
-   provenance (show a real block: source, tool, arguments with defaults, snapshot {database,
-   data_as_of, entries_loaded_at, queried_at}, tables, counting_unit, notes, server_version);
-   stability ("beta": may change without a new API version); the MCP connector URL
-   `https://api.bmrb.io/v2/mcp` as the alternative. The listing endpoint is authoritative for
-   the tool list.
-2. Add a small note at the very bottom of `README.md` linking to `documentation/beta.md`; nothing
-   more prominent. (`views/beta.py` DOCUMENTATION already points to
-   `https://github.com/uwbmrb/BMRB-API/blob/master/documentation/beta.md`.)
-3. Run the tests both ways (below), commit, tick the docs checkbox, update this Status line.
 
 **Design decisions (why):**
 
@@ -311,14 +298,13 @@ kept; `stages/protonation.py` is stubbed.
   `/mcp` from logging, only robots.txt, so `/beta` was added to robots.txt likewise. The API's
   rate limit is enforced in front of the app (README), and applies to `/beta` too.
 
-**Tests** (from `server/wsgi`, venv `/tmp/claude-1000/s/618322661849/scratchpad/bmrbapi-venv`;
-needs `bmrbapi/configuration.json`, git-ignored: copy it from the main checkout):
-`python -m unittest discover -s bmrbapi/mcp/tests -t .`. Without Postgres: 111 run, OK, 46 skipped.
-With `eval "$(pg-tmp)"`: 111 run, the REST-vs-MCP fixture tests pass; 3 failures that also fail on
-the base commit (not J): `test_server.TestReadOnlyCursor.test_transaction_settings` and
-`test_settings_do_not_leak...` (pg-tmp's cluster is SQL_ASCII, so SHOW returns bytes), and
-`test_molecule_entry_tools...test_bmrb_pdb_sequences` (the internal sequences endpoint that
-workstream F is removing).
+**Tests** (from `server/wsgi`; needs `bmrbapi/configuration.json`, git-ignored: copy it from the
+main checkout): `python -m unittest discover -s bmrbapi/mcp/tests -t .`. Without Postgres: 111 run,
+OK, 46 skipped. With Postgres: 111 run, 1 error that is not J's
+(`test_molecule_entry_tools...test_bmrb_pdb_sequences`, the internal sequences endpoint workstream F
+is removing). Use a UTF8 cluster: pg-tmp's default cluster is SQL_ASCII, under which two
+`TestReadOnlyCursor` tests fail (SHOW returns bytes); `initdb -E UTF8 --locale=C.UTF-8` on a
+private socket and port also avoids colliding with other agents' pg-tmp on /tmp:5432.
 
 ## K. Integration, deployment, first full ingest
 
