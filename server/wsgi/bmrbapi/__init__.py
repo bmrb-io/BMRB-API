@@ -18,6 +18,7 @@ from bmrbapi.schemas import validate_parameters
 from bmrbapi.utils import querymod
 from bmrbapi.utils.configuration import configuration
 from bmrbapi.utils.connections import RedisConnection, PostgresConnection
+from bmrbapi.views.beta import beta_endpoints
 from bmrbapi.views.db_links import db_endpoints
 from bmrbapi.views.dictionary import dictionary_endpoints
 from bmrbapi.views.entry import entry_endpoints
@@ -37,8 +38,8 @@ application.register_blueprint(internal_endpoints)
 application.register_blueprint(dictionary_endpoints)
 application.register_blueprint(meta_endpoints)
 application.register_blueprint(mcp_endpoints)
-# The Reboxitory endpoints (bmrbapi.views.reboxitory) are not registered: Reboxitory is an alpha,
-#  exploratory project, offered only through the MCP tools for now.
+# The MCP tools as REST endpoints, /beta/<tool>
+application.register_blueprint(beta_endpoints)
 
 # Set debug if running from command line
 if application.debug:
@@ -145,6 +146,8 @@ Disallow: /current/search/chemical_shifts
 Disallow: /v2/search/chemical_shifts
 Disallow: /current/mcp
 Disallow: /v2/mcp
+Disallow: /current/beta
+Disallow: /v2/beta
 """, 200, {'Content-Type': 'text/plain'}
 
 

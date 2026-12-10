@@ -109,7 +109,7 @@ def test_ring_protons(client):
 def test_entry(client):
     body = client.get('/v1/entries/1ubq').json()
     assert body['entry']['method'] == 'X-RAY DIFFRACTION'
-    assert body['chains'][0]['sets'] == ['pisces']
+    assert body['chains'][0]['sets'] == ['cluster30', 'cluster95', 'pisces']
     assert len(body['residues']) == 76
     # Ubiquitin's aromatic residues: Phe4, Phe45, Tyr59, His68
     assert sorted((r['comp_id'], r['auth_seq_id']) for r in body['rings']) == \

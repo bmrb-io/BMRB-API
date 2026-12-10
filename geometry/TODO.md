@@ -72,7 +72,10 @@ Principles:
 
 ## A. Whole-PDB scale, sequence clusters, sets
 
-**Status:** stubbed: `Archive.all_entry_ids()`, `ingest --all`, `stages/clusters.py`.
+**Status:** done on `geometry-a-scale` except what needs the server (a full run, Reduce on the
+largest entries) and query cost at full scale. `ingest --all`, `entity_clusters`, the
+`cluster95`/`cluster30` sets, obsolete entries, the Reduce fallback and dying workers work and are
+tested (built hydrogens; no Reduce or DSSP here).
 **Serves:** every question about "the PDB"; 4 and 7 (counting proteins, not entries).
 
 The PDB is ~230,000 entries (12× the current release), with much larger X-ray and EM
@@ -80,27 +83,63 @@ structures: ~10⁸ residues, ~10⁹ atoms. The server has 400 GB of memory and f
 On it, the current 19,829-entry run processed 934 entries in 205 s and built the release
 (7 tables) in ~90 s (2026-12-09).
 
-- [ ] `Archive.all_entry_ids()` and `reboxitory ingest --all`: every entry in the archive.
-      Entries with no protein are "skipped", as now.
-- [ ] Measure a full run (time per entry by size, memory per worker, release build time per
-      table). If the release build's per-file reads are slow at 230,000 entries × N tables, write
-      per-batch Parquet files instead of per-entry ones.
-- [ ] Very large entries: Reduce reads PDB format (99,999 atoms; chain IDs), so check what
-      happens on the largest entries (ribosomes, capsids); assembly expansion is already capped
-      (`MAX_ASSEMBLY_ATOMS`). Decide the fallback (skip Reduce and build hydrogens? split?) and
-      record it in `entries.error`/`hydrogens`.
-- [ ] Obsolete entries: an entry that leaves the archive must leave the release.
-- [ ] Sequence clusters (`stages/clusters.py`): load the RCSB's weekly MMseqs2 clusters of
-      protein entities at each identity level into `entity_clusters`; download into the PISCES
-      directory, reuse the newest on failure.
-- [ ] Non-redundant sets from clusters: one representative chain per cluster at 95 % (and
-      perhaps 30 %), chosen by a documented rule (such as best resolution, NMR when no X-ray),
-      as `chain_sets` rows (`cluster95`, ...). PISCES is X-ray only, so this is the
-      non-redundant set that includes NMR.
-- [ ] The MCP/statistics `set_name` parameter: document "all" (null), "bmrb", "pisces" and the
-      cluster sets everywhere it appears.
+- [x] `Archive.all_entry_ids()` and `reboxitory ingest --all`: every `<id>.cif.gz` of the divided
+      directory, sorted; other names are logged and left out. `--all` still makes the default
+      PISCES set (the statistics default to it) and the BMRB set.
+- [ ] Measure a full run on the server (time per entry by size, memory per worker, release build
+      time per table). Estimate: here, `read_parquet` of N per-entry files grows linearly at ~0.1 ms
+      per file (60,000 files of 250 rows: 6 s, warm cache); the server's 18,901 entries in 9-17 s per
+      table is ~0.5-0.9 ms per file, so ~2-3.5 min per table at 230,000, perhaps 15-60 min for all
+      tables. Acceptable weekly, so not restructured; if it isn't, write per-batch Parquet files.
+- [~] Very large entries. What was checked (2026-12-09, from Reduce's source,
+      github.com/rlabduke/reduce `libpdb/read_format.i`, `pdb++.h`, and gemmi 0.7.5's PDB writer):
+      Reduce reads atom serials (`%5s`) and residue numbers (`%4s`) as hybrid-36 and chains as two
+      characters (columns 21-22), which is what gemmi writes, so 99,999+ atoms and >62 chains are
+      fine. gemmi's `shorten_chain_names` gives up beyond 3,906 chains (62 + 62²), and takes ~25 s
+      at that many; the largest entry has 2,888 polymer chains (36ZA, 11.2 M atoms; RCSB search,
+      2026-12-09). Coordinates beyond ±9999 Å lose decimals in PDB format; residue names longer
+      than 3 characters are cut, so Reduce's hydrogens for them are not merged (no crash).
+      Decision: `hydrogens.ReduceLimitError` (too many chains, or `REBOXITORY_REDUCE_TIMEOUT`
+      exceeded) makes the ingest process the entry again without Reduce: status `ok`,
+      `entries.hydrogens` = `built`, `entries.error` = "Hydrogens placed without Reduce: ...". Other
+      Reduce failures stay errors. The fallback is cached like any `ok` entry.
+  - [ ] On the server: time Reduce on the largest entries (47 have >1 M atoms, 1,165 >200 k);
+        if many hit the 900 s timeout, skip Reduce above an atom count instead of waiting for it.
+  - [ ] On the server: worker memory on 36ZA, 9AAV (8 M atoms), 9FQR; nothing bounds a worker's
+        time outside Reduce (a hang in Python code holds the run at its end).
+- [x] A worker process that dies (OOM killer) used to break the whole pool and abort the run:
+      `ingest.run_jobs` now submits at most 2 × workers at a time, reruns the jobs of a broken pool
+      one at a time, and records the one that kills its worker again as an error.
+- [x] Obsolete entries: every run looks each entry up in the archive, so one that left it gets no
+      rows (whatever the work cache holds); if it's still listed in a set its error says
+      "Not found in the archive (obsolete: ...)" when the mirror has it in `obsolete/`. Its work
+      cache directory stays on disk (harmless; a few hundred a year).
+- [x] Sequence clusters (`stages/clusters.py`): the RCSB's files are now made with **DIAMOND**
+      (not MMseqs2), at 100, 95, 90, 70, 50, **40** and 30 %, at
+      `https://cdn.rcsb.org/resources/sequence/clusters/clusters-by-entity-<n>.txt` (that path works
+      again, 2026-12-09; listed on rcsb.org/docs/programmatic-access/file-download-services). One
+      cluster per line, largest first; members alphabetical (no representative marked, so no
+      rank column), and they include computed models (AF_..., MA_...), which are dropped.
+      `cluster_id` is the line number, so it changes weekly. Stored gzipped in
+      `PISCES_DIR/rcsb-clusters/clusters-by-entity-<n>_<Last-Modified date>.txt.gz` (6.6 MB each),
+      reused by date, newest local copy when offline, three kept per level. A level with no file at
+      all is left out and recorded in release.json (`release_steps.clusters.errors`); the release
+      doesn't fail. Rows limited to the release's protein entities, with `cluster_size` (PDB
+      entities in the whole cluster). At full scale: 3.9 M rows, 7.4 s, 0.6 GB.
+- [x] Non-redundant sets: `cluster95` (98,141 chains for the whole PDB) and `cluster30` (47,649):
+      one chain per cluster among the release's chains, by method (X-ray, EM, NMR, other), then
+      resolution, then modeled residues, then PDB ID and label_asym_id. Documented in
+      `entity_clusters`, `chain_sets.set_name`, the README and release.json.
+- [~] The `set_name` parameter documented in `api/stats.py`, `api/app.py` and `schema.py`; still to
+      do in `server/wsgi/bmrbapi/mcp/tools/structures.py` (`SCOPE_PROPERTIES.set_name`), left for J
+      to avoid a conflict there: add "cluster95"/"cluster30".
 - [ ] Query cost at full scale: sort orders that make `pdb_id` lookups cheap, query timeouts
       that fail cleanly within uwsgi's 300 s `harakiri`, DuckDB memory/threads for the server.
+
+Notes: `tests/conftest.py` serves the cluster files from `tests/data/a-scale/` for every test
+(session-wide), so no test downloads them; tests that list a chain's sets now see `cluster30` and
+`cluster95` too. Release steps should consume `fetchone()` results fully (`fetchall()`) before
+`con.sql(...)`: DuckDB 2 refuses new work on a connection with an unfinished result.
 
 ## B. Non-polymer atoms and recorded links
 
@@ -346,19 +385,78 @@ cap so no C_TERM, Glu15 without HE2, Lys, Tyr, Arg). Survey script and files (sc
 
 ## J. MCP and `/beta` REST endpoints, documentation
 
-**Status:** stubbed (nothing yet).
+**Status:** done on `geometry-j-beta-api` (2026-12-10): every MCP tool at `/beta/<name>` with a
+listing at `GET /beta`, documented in `documentation/beta.md` (linked from a note at the bottom of
+the README); the RCSB 3D Motif Search pointer; `views/reboxitory.py` removed; the cluster95 /
+cluster30 sets and `release_info` described in the structure tools. Open: keeping the tool
+descriptions current as other workstreams add tables (below).
 
-- [ ] Every MCP tool also as a REST endpoint under `/beta/` for people and agents without an MCP
+- [x] Every MCP tool also as a REST endpoint under `/beta/` for people and agents without an MCP
       client: generated from the MCP tool registry (same name, same JSON input schema and
       validation, same result with provenance), so the two can't drift apart.
-- [ ] Documentation for the `/beta` endpoints on a new page, linked only from a small note at the
+      (`server/wsgi/bmrbapi/views/beta.py`, `schemas/beta.py`; tests `mcp/tests/test_beta.py`.)
+- [x] Documentation for the `/beta` endpoints on a new page, linked only from a small note at the
       bottom of the main README (so they don't appear on the GitHub front page).
-- [ ] Tool descriptions and server instructions: describe the new tables as they land (the
+      (`documentation/beta.md`: discovery, POST/GET rules, curl examples, provenance, the sets,
+      error statuses, limits. Its tool table is a snapshot; the listing endpoint is authoritative.)
+- [~] Tool descriptions and server instructions: describe the new tables as they land (the
       `query_structure_geometry` description lists them), the sets (all, bmrb, pisces, clusters),
-      and which choices belong to the user.
-- [ ] Question 9 (residues arranged like an active site): point agents to the RCSB's structure
-      motif search in the server instructions; nothing to build here.
-- [ ] Retire `bmrbapi/views/reboxitory.py` (never registered) if `/beta` replaces it.
+      and which choices belong to the user. Done so far: `set_name` (SCOPE_PROPERTIES) and the
+      `chain_sets` line of `query_structure_geometry` name pisces, cluster95, cluster30, bmrb and
+      null (all chains), as workstream A described them, and `release_info` is described. Check the
+      wording against A's `stages/clusters.py` at merge (and whether `chain_sets` holds a "bmrb"
+      set). When tables from B-I land, add them to that description and to `documentation/beta.md`.
+- [x] Question 9 (residues arranged like an active site): point agents to the RCSB's structure
+      motif search in the server instructions; nothing to build here. (Checked on rcsb.org
+      2026-12-09: the feature is "3D Motif Search", Advanced Search; docs at
+      https://www.rcsb.org/docs/search-and-browse/advanced-search/3d-motif-search; Search API
+      service `strucmotif`. The old `.../structure-motif-search` docs URL is a 404.)
+- [x] Retire `bmrbapi/views/reboxitory.py` (never registered) if `/beta` replaces it. Removed with
+      `schemas/reboxitory.py` and its tests: /beta covers entry, nh_pi, exposure, sql and tables;
+      the full release details of `/v1/status` are in the `release_info` table, reachable with
+      query_structure_geometry SQL.
+- [x] Mention `release_info` (key/value: tool versions, parameters, counts, sets) in the
+      `query_structure_geometry` description, so agents can find what a release holds.
+- [ ] Pre-existing test noise, not from J: `test_structure_tools.TestStatistics.
+      test_bmrb_set_follows_exact_links_by_default` reuses one mocked response dict for two calls
+      (the tool pops keys from it), so the second call logs a CRITICAL KeyError; the test still
+      passes. Fix by answering each request with a fresh copy (as `TestBetaEndpoints.answer` does).
+
+**Design decisions (why):**
+
+- One core, `mcp.server.run_tool(name, arguments)`: validates, applies defaults, takes a
+  `call_slot`, runs the tool (retrying a replica recovery conflict once), and raises `UnknownTool`
+  or `ToolError(message, status)`. MCP's `call_tool` wraps it (messages unchanged, so MCP clients
+  see no difference); `/beta` maps the same errors to HTTP. A single route `/beta/<name>`
+  dispatching over `TOOLS` (not one rule per tool), so tools registered later, and the structure
+  tools only when configured, appear without extra code.
+- Errors: `{"error": message}` (the API's usual shape) with MCP's exact message. 400 invalid
+  arguments / malformed body / caller-fixable `RequestException` (or its own `status_code`, e.g. a
+  4xx passed through from the geometry service); 404 unknown tool; 503 + `Retry-After: 5` when the
+  shared cap is full or the geometry service is down (`structures._call` now raises
+  `RequestException(..., status_code=503)`; MCP ignores the status); 504 statement timeout (the
+  message says to narrow the query; retrying won't help); 500 unexpected (logged critical, e-mailed,
+  details hidden).
+- GET encoding (schema-driven, `views/beta.query_arguments`): an argument whose schema allows a
+  string stays text (except `null` where null is allowed); other types are parsed as JSON; a value
+  that isn't JSON stays text so validation reports it with MCP's message. Arrays: repeat the
+  parameter (one item each) or give the whole array once as JSON (`[...]`); for arrays of arrays
+  (aggregate_shifts `pairs`) each occurrence is one inner array, `[[...` is the whole array.
+  A non-array parameter given twice is a 400. POST takes only the JSON body (any content type,
+  empty body = no arguments); POST with query parameters is a 400.
+- `GET /beta` and `/beta/` both serve the listing (`strict_slashes=False`: a redirect would lose
+  the `/v2/` prefix behind the proxy). The listing includes the MCP server instructions.
+- Same limits as MCP because it is the same code path; nothing in the app caches or excludes
+  `/mcp` from logging, only robots.txt, so `/beta` was added to robots.txt likewise. The API's
+  rate limit is enforced in front of the app (README), and applies to `/beta` too.
+
+**Tests** (from `server/wsgi`; needs `bmrbapi/configuration.json`, git-ignored: copy it from the
+main checkout): `python -m unittest discover -s bmrbapi/mcp/tests -t .`. Without Postgres: 111 run,
+OK, 46 skipped. With Postgres: 111 run, 1 error that is not J's
+(`test_molecule_entry_tools...test_bmrb_pdb_sequences`, the internal sequences endpoint workstream F
+is removing). Use a UTF8 cluster: pg-tmp's default cluster is SQL_ASCII, under which two
+`TestReadOnlyCursor` tests fail (SHOW returns bytes); `initdb -E UTF8 --locale=C.UTF-8` on a
+private socket and port also avoids colliding with other agents' pg-tmp on /tmp:5432.
 
 ## K. Integration, deployment, first full ingest
 
@@ -368,6 +466,10 @@ cap so no C_TERM, Glu15 without HE2, Lys, Tyr, Arg). Survey script and files (sc
 - [x] Compose: `geometry` and `geometry-ingest` services in `server/docker-compose.yml`;
       `GEOMETRY_URL` for webapi; `server/.env.example`.
 - [x] Stage framework (`reboxitory/stages/`), `EntryData`, stubs, `tests/test_stages.py`.
+- [x] Reduce sees the entry's ligands, metal ions and waters (`hydrogens._add_context`), so metal-
+      and heme-bound His/Cys aren't protonated on the bound atom; only polymer hydrogens are kept.
+      Not yet run with Reduce itself: check on the server (a zinc finger, 4HHB's proximal His) and
+      bump `PIPELINE_VERSION` at the merge.
 - [ ] Merge each workstream branch; resolve schema/description conflicts; bump
       `PIPELINE_VERSION` once per merge that changes per-entry output.
 - [ ] Deploy on the server; first `--all` ingest; check counts and timings here.
@@ -412,13 +514,30 @@ What each needs, by workstream. "Now" means answerable with what is deployed.
 - 2026-12-09: Every MCP tool also gets a REST endpoint under `/beta`, documented on a separate page
   linked from the bottom of the main README.
 - 2026-12-09: Question 9 is redirected to the RCSB's structure motif search.
+- 2026-12-09 (user): Reduce gets the metals, waters (and, by extension, ligands: heme irons) as
+  context. NMR restraint distances are stored for every model. The server's wwPDB mirror should
+  include `divided/nmr_data` and `divided/nmr_restraints_v2`. Group exposure/surroundings (D) for
+  model 1 only, for now. The ff14SB charges (OpenMM's MIT-licensed XML, from AmberTools) may be kept
+  in this GPL-3 repository with attribution.
 - Earlier (Reboxitory): Reduce adds hydrogens; exact BMRB links by default, author links on
   request; no BLAST links; slow exchange is defined by the caller's parameters.
 
 ## Open questions
 
-- Ring-current calibration to offer as the default (Case 1995? Giessner-Prettre & Pullman?), and
-  whether to fit our own (with cross-validation). For the PI.
-- Partial charges for the electric-field term: which force field.
-- Rotamer naming: simple chi bins, or a library with a licence that allows it.
-- NMR restraints: coverage of the archive's restraint files (H, first task).
+- Ring-current calibration: **Case 1995 is now checked against the paper** (J. Biomol. NMR
+  6:341-346, doi:10.1007/BF00197633; the user's copy, not committed). Table 3 (p. 344), Haigh-Mallion
+  column, intensity ± jackknife SD: Phe 1.46 ± 0.04, Tyr 1.24 ± 0.02, His 1.35 ± 0.08, Trp-5 1.32 ±
+  0.08, Trp-6 1.24 ± 0.06; B = 5.455 × 10^-6 Å (p. 343, "the benzene results can be reproduced by
+  setting B = 5.455 x 10^-6 Å"). σ_rc = i·B·G (Eq. 1) is a shielding, positive over the ring face
+  as this database's g is, so δ_rc = −5.455 · Σ i·g ppm. The same table has Johnson-Bovey
+  intensities and Giessner-Prettre & Pullman's "previous" values (Phe 1.00, Tyr 0.94, His 0.53,
+  Trp-5 0.56, Trp-6 1.04), which differ from SHIFTX's. Plan: store SHIFTX (code-checked), Case 1995
+  (paper-checked) and Christensen 2010's DFT set (secondary), default Case 1995 unless the user
+  says otherwise; the analysis can report under each.
+- Electric field: Case 1995 Eq. 6, σ_el = A·E(C-H) (field projected on the C-H bond, Coulomb's law,
+  Amber/Cornell 1995 charges): A = −2.69 ± 0.19 × 10^-12 esu for protein rings (Haigh-Mallion fit;
+  −3.43 ± 0.29 with Johnson-Bovey), Table 3; it quotes Buckingham 1960 (−2 × 10^-12) and
+  Augspurger & Dykstra 1991 (−2.6 × 10^-12 for methane) and says higher-order (E²) terms are very
+  small for these protons. C-H only (methane probe): an N-H value still needs another source.
+- Rotamer naming: plain p/t/m chi bins (D's plan), or a named library (licence unclear). Awaiting
+  the user.

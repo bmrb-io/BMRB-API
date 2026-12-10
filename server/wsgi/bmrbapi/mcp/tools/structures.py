@@ -31,7 +31,10 @@ MATCH_TYPES = {'type': 'array', 'minItems': 1, 'uniqueItems': True, 'default': [
 SCOPE_PROPERTIES = {
     'set_name': {'type': ['string', 'null'], 'default': 'pisces',
                  'description': 'Count only the chains of this set. "pisces" is a non-redundant set of high '
-                                'resolution X-ray chains (<=25% sequence identity, <=2.0 Å). "bmrb" is the chains of '
+                                'resolution X-ray chains (<=25% sequence identity, <=2.0 Å). "cluster95" and '
+                                '"cluster30" are one representative chain per RCSB sequence cluster at 95% or 30% '
+                                'identity (X-ray first, then EM, then NMR, then best resolution, then most modelled '
+                                'residues); unlike pisces they include NMR and EM structures. "bmrb" is the chains of '
                                 'PDB structures linked to BMRB entries (redundant: many entries per protein); '
                                 'bmrb_match_types chooses which links. null counts every processed chain, redundant '
                                 'ones included.'},
@@ -78,12 +81,13 @@ def _provenance(tool_name: str, arguments: dict, release: dict, tables: list, co
 
 def _call(method: str, path: str, json: dict = None, params=None) -> dict:
     """ Calls Reboxitory. An outage is reported to the model as a tool error it can explain, rather than
-    as a failure of BMRB's own (which would e-mail the admins on every call). """
+    as a failure of BMRB's own (which would e-mail the admins on every call). The /beta endpoints give
+    it status 503. """
 
     try:
         return reboxitory.call(method, path, json=json, params=params)
     except reboxitory.ReboxitoryUnavailable as error:
-        raise RequestException(error.message)
+        raise RequestException(error.message, status_code=503)
 
 
 def _scope(arguments: dict) -> dict:
@@ -347,8 +351,8 @@ def register() -> None:
         description=(
             'Runs one read-only SQL SELECT (DuckDB dialect) over the tables the other structure geometry tools use, '
             'for questions they don\'t cover. Call it without sql first to get every table and column explained. '
-            'Tables: entries, chains, chain_sets (which chains are in the non-redundant "pisces" set: join on '
-            'pdb_id and auth_asym_id), residues (dssp, phi, psi, sasa/rsa in chain and assembly), rings (centroid, '
+            'Tables: entries, chains, chain_sets (which chains are in the non-redundant sets "pisces", '
+            '"cluster95" and "cluster30": join on pdb_id and auth_asym_id), residues (dssp, phi, psi, sasa/rsa in chain and assembly), rings (centroid, '
             'normal), donors (N and H coordinates), contacts (N-H/ring pairs with H within 6 Å of the ring '
             'centroid: d_hm, d_nm, height, offset, theta, angle_nhm, angle_nh_normal, interchain, seq_sep), '
             'ring_protons (every aromatic C-H proton of every model, with Haigh-Mallion ring-current factors '
@@ -356,7 +360,8 @@ def register() -> None:
             'mappings: bmrb_links (BMRB entry to PDB entry, match_type exact or author), bmrb_entity_map (BMRB '
             'entity to PDB entity by sequence alignment: identity, coverage, best) and bmrb_residue_map (BMRB '
             'comp_index_id to PDB label_seq_id, joined to the other tables through chains.entity_id). '
-            'Aggregate in SQL rather than fetching rows.'),
+            'release_info (key, value; values other than text are JSON) says how the release was built: tool '
+            'versions, parameters, sets and row counts. Aggregate in SQL rather than fetching rows.'),
         input_schema={
             'type': 'object',
             'properties': {
