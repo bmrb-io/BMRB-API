@@ -169,6 +169,8 @@ class EntryData:
     atom_sasa_chain: dict
     atom_sasa_assembly: dict
     _models: dict = field(default_factory=dict)
+    # Files besides the mmCIF that stages read, {stage name: [Path, ...]} (EntryStage.sources)
+    sources: dict = field(default_factory=dict)
 
     def model_chains(self, model: int) -> list:
         """ The chains of model `model` (1 is the first), as collect_chains gives them; cached. """
@@ -527,7 +529,7 @@ def entity_rows(pdb_id: str, structure: gemmi.Structure, protein_chains: list[Ch
 
 
 def process_entry(pdb_id: str, path: Path, mkdssp: Optional[str], dssp_data_dir: Optional[Path],
-                  reduce: Optional[ReduceSettings] = None) -> dict:
+                  reduce: Optional[ReduceSettings] = None, sources: Optional[dict] = None) -> dict:
     """ All the rows for one entry: {'entry': {...}, 'chains': [...], 'residues': [...], ...}.
     With reduce, Reduce adds the hydrogens (an entry it fails on is an error); without, they are
     placed on the heavy atoms. """
@@ -623,7 +625,7 @@ def process_entry(pdb_id: str, path: Path, mkdssp: Optional[str], dssp_data_dir:
     data = EntryData(pdb_id=pdb_id, file=entry_file, structure=structure, built=built, flips=flips, chains=chains,
                      polymer=polymer, protein_chains=protein_chains, contexts=contexts, context_of=context_of,
                      dssp=dssp, dssp_ok=dssp_ok, atom_sasa_chain=atom_sasa_chain,
-                     atom_sasa_assembly=atom_sasa_assembly)
+                     atom_sasa_assembly=atom_sasa_assembly, sources=dict(sources or {}))
     data._models.update({model + 1: c for model, c in enumerate(_ring_models) if c is not None})
     for stage in entry_stages():
         stage_rows = stage.run(data)

@@ -38,7 +38,7 @@ from reboxitory.hydrogens import REDUCE_FLAGS, ReduceLimitError, reduce_version
 from reboxitory.dssp import prepare_data_dir
 from reboxitory.schema import TABLES, arrow_schema
 from reboxitory.sets import SetChain
-from reboxitory.stages import ReleaseContext, entry_stage_tables, release_steps, stage_parameters
+from reboxitory.stages import ReleaseContext, entry_stage_tables, release_steps, stage_parameters, stage_sources
 
 logger = logging.getLogger(__name__)
 
@@ -61,12 +61,20 @@ def entry_work_dir(settings: Settings, pdb_id: str) -> Path:
     return settings.work_dir / ('v%d' % PIPELINE_VERSION) / pdb_id[1:3].lower() / pdb_id
 
 
-def _cache_key(source: Path, relative: str, dssp: bool, reduce: Optional[str]) -> dict:
-    """ reduce: Reduce's version, or None for hydrogens placed without it. """
+def _cache_key(source: Path, relative: str, dssp: bool, reduce: Optional[str], extra: Optional[dict] = None,
+               archive: Optional[Archive] = None) -> dict:
+    """ reduce: Reduce's version, or None for hydrogens placed without it. extra: the stages' own
+    source files (stages.stage_sources), whose sizes and times join the key when there are any. """
 
     stat = source.stat()
-    return {'pipeline_version': PIPELINE_VERSION, 'source_file': relative, 'source_size': stat.st_size,
-            'source_mtime': int(stat.st_mtime), 'parameters': PARAMETERS, 'dssp': dssp, 'reduce': reduce}
+    key = {'pipeline_version': PIPELINE_VERSION, 'source_file': relative, 'source_size': stat.st_size,
+           'source_mtime': int(stat.st_mtime), 'parameters': PARAMETERS, 'dssp': dssp, 'reduce': reduce}
+    if extra:
+        key['extra_sources'] = {
+            stage: [{'file': archive.relative(path) if archive else str(path), 'size': path.stat().st_size,
+                     'mtime': int(path.stat().st_mtime)} for path in paths]
+            for stage, paths in sorted(extra.items())}
+    return key
 
 
 def _write_entry(work: Path, result: dict, meta: dict) -> None:
@@ -89,17 +97,21 @@ def _process(job: tuple) -> dict:
 
     from reboxitory.structure import NoProteinChains, ReduceSettings, process_entry
 
-    pdb_id, source, relative, work, mkdssp, dssp_dir, reduce, key = job
+    pdb_id, source, relative, work, mkdssp, dssp_dir, reduce, key = job[:8]
+    # The stages' own source files, {stage name: [path, ...]}, passed on only if there are any
+    extra = {stage: [Path(p) for p in paths] for stage, paths in (job[8] if len(job) > 8 else {}).items()}
+    sources = {'sources': extra} if extra else {}
     started = time.time()
     try:
         try:
             result = process_entry(pdb_id, Path(source), mkdssp, Path(dssp_dir) if dssp_dir else None,
-                                   ReduceSettings(**reduce) if reduce else None)
+                                   ReduceSettings(**reduce) if reduce else None, **sources)
             entry = result['entry']
         except ReduceLimitError as error:
             # Too large for Reduce (PDB format, or its time limit): hydrogens placed on the heavy atoms
             #  instead, which entries.hydrogens ("built") and entries.error record
-            result = process_entry(pdb_id, Path(source), mkdssp, Path(dssp_dir) if dssp_dir else None, None)
+            result = process_entry(pdb_id, Path(source), mkdssp, Path(dssp_dir) if dssp_dir else None, None,
+                                   **sources)
             entry = result['entry']
             entry['error'] = '; '.join(filter(None, ['Hydrogens placed without Reduce: %s' % error, entry.get('error')]))
     except NoProteinChains as error:
@@ -175,14 +187,16 @@ def process_entries(settings: Settings, pdb_ids: list[str], force: bool = False,
                                'pipeline_version': PIPELINE_VERSION, 'processed_at': utc_now().isoformat()}
             continue
         relative = archive.relative(source)
-        key = _cache_key(source, relative, use_dssp, version)
+        extra = stage_sources(archive, pdb_id)
+        key = _cache_key(source, relative, use_dssp, version, extra, archive)
         work = entry_work_dir(settings, pdb_id)
         cached = None if force else _cached(work, key)
         if cached:
             results[pdb_id] = cached
         else:
             jobs.append((pdb_id, str(source), relative, str(work), settings.mkdssp if use_dssp else None,
-                         str(dssp_dir) if dssp_dir else None, reduce, key))
+                         str(dssp_dir) if dssp_dir else None, reduce, key,
+                         {stage: [str(p) for p in paths] for stage, paths in extra.items()}))
 
     missing = sum(1 for e in results.values() if e['status'] == 'error')
     logger.info('%d entries: %d reused from the work cache, %d to process, %d not in the archive',
@@ -223,7 +237,7 @@ def process_entries(settings: Settings, pdb_ids: list[str], force: bool = False,
 def _died(job: tuple) -> dict:
     """ The entry of a job whose worker process died (killed for using too much memory, say). """
 
-    pdb_id, source, relative, work, _, _, _, key = job
+    pdb_id, source, relative, work, _, _, _, key = job[:8]
     entry = {'pdb_id': pdb_id, 'status': 'error', 'source_file': relative, 'source_mtime': key['source_mtime'],
              'error': 'The worker process died while processing this entry (out of memory?)',
              'processed_at': utc_now().isoformat(), 'pipeline_version': PIPELINE_VERSION, 'cache_key': key}
