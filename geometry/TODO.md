@@ -66,7 +66,35 @@ Principles:
 | H | NMR restraints | `geometry-h-restraints` | done, merged (untested on the server mirror); torsion angles and RDCs added on `geometry` |
 | I | Deposited protonation states | `geometry-di-sidechains` | done, merged (untested with Reduce) |
 | J | MCP and `/beta` REST endpoints, documentation | `geometry-j-beta-api` | done, merged |
-| K | Integration, deployment, first full ingest | `geometry` | all merged, PIPELINE_VERSION 4; first `--all` run superseded by the restraints change (185c55e); next: redeploy and run it again (every entry reprocessed) |
+| K | Integration, deployment, first full ingest | `geometry` | all merged, PIPELINE_VERSION 4; first `--all` run superseded by later changes (restraints 185c55e, proton_terms' E^2 column and Markley pseudo-atoms after it); next: redeploy and run it again (every entry reprocessed) |
+
+### Resume here (2026-12-10)
+
+Work since the merge is on branch `geometry`, committed; tests: 155 passed, 6 skipped (Reduce,
+DSSP), run with `eval "$(pg-tmp)"` for the Postgres fixtures. Done after the user's answers to the
+open science questions (Decisions, 2026-12-10): structure_pairs partners and NMR-NMR pairs (G);
+pH as the H2O equivalent, pD and pH* converted (F); RCI per residue (G, release step `rci`, the
+port mounted from /projects/BMRB/software/rci/python3/rci3); Buckingham and Musher field sets
+with E^2 terms (E); Markley 1998 pseudo-atoms (H). Every paper asked for is in hand and read
+(Open questions). Still to do from those answers, roughly in order of size:
+
+- [ ] (K) Redeploy and run the full ingest (K's checklist).
+- [ ] (G) Both S² columns in bond_order: with self-pairs (Lange; default) and without,
+      S²' = (N·S² − 1)/(N − 1).
+- [ ] (F) Random-coil sets Schwarzinger 2001 (ja003760i.pdf) and POTENCI (nielsen2018.pdf) beside
+      Kjaergaard & Poulsen, as options in reference_shifts; check every constant against the paper.
+- [ ] (F) Flag doubtful shift referencing (flag, don't exclude).
+- [ ] (F) Load BMRB's measured order parameters (Order_param loops).
+- [ ] (F) The API's MCP tools (server/.../mcp/semantics.py) report pH as deposited: bring them in
+      step with bmrb_shift_lists.ph? Ask the user.
+- [ ] (C) C-H…π by Brandl et al. 2001 (Decisions, (C)): open choices on the amide, carboxylate and
+      guanidinium planes, and whether occupancy/B filter or are columns.
+- [ ] (B+C) Every assembly that lists the chain, tagged with assembly_id (now: the first assembly).
+- [ ] (E) Formal charges for metals, ligands and modified residues from the CCD; water only with
+      its hydrogens.
+- [ ] (E) Ligand and nucleic-acid rings (MOLMOL's model = Case 1995; nucleic-acid intensities
+      checked, Open questions), size-based intensities for rings with none, and the own residue's
+      ring and field contributions stored apart (MOLMOL's total = default + own).
 
 ---
 
@@ -423,9 +451,16 @@ Decisions and notes for the next person:
 
 - Default calibration: Case 1995 for now (`calibrations.DEFAULT_RING_CURRENT`); the user may choose
   otherwise.
-- Electric-field coefficients beyond Case's C-H: N-H, O-H and E² terms need a checked source
-  (Buckingham 1960; Sitkoff & Case 1997/1998; Ösapay & Case 1991). Until then `proton_shift_terms`
-  has no field shift for them.
+- [x] Electric-field coefficients beyond Case's C-H (2026-12-10, the user's choice of Buckingham
+  and Musher, both read): `buckingham1960` (-2e-12 E - 1e-18 E^2, Eq. 13 p. 303, for any X-H bond;
+  confirmed for C-H only) for C-H, N-H, O-H, S-H, the default for all but C-H; `musher1962`
+  (-2.9e-12 E - 7.38e-19 E^2, Eq. 22 p. 37, C-H theory). Neither paper, nor Kotowycz & Schaefer
+  1967, measures N-H or O-H: Buckingham's hydrogen-atom estimate is all there is (Musher's own 1961
+  O-H model is withdrawn in his footnote 12). New proton_terms column `e_sq_with_neighbors` (the
+  E^2 of the same field as e_bond + e_bond_neighbors; e_sq leaves out i±1), so an entry
+  reprocesses. proton_shift_terms.delta_el is now the default set per bond (was: the field set of
+  the ring calibration's name, so C-H under case1995 only); the new view proton_field_shifts has
+  every set, linear and E^2 apart. Sitkoff & Case 1997/1998 and Ösapay & Case 1991 not read.
 
 ## F. BMRB shifts in the geometry database, reference shifts
 
@@ -474,9 +509,10 @@ a tool per question joining across two databases (decided 2026-12-09).
       University of Copenhagen calculator (the authors' own) and the NIDDK copy agree exactly.
 - [ ] More random-coil tables (Schwarzinger 2001, POTENCI) if wanted: the tables carry a `source`
       column, and `shift_random_coil` would need one row per source or a choice.
-- [ ] Chemical shift referencing (Chem_shift_reference: DSS/TSP, indirect ratios) per list, if
-      queries need to exclude badly referenced lists; pD/pH* sample conditions (only "pH" is read,
-      as in the MCP tools).
+- [ ] Chemical shift referencing (Chem_shift_reference: DSS/TSP, indirect ratios) per list: the
+      user wants doubtful referencing flagged, not excluded (Resume here).
+- [x] pD/pH* sample conditions (2026-12-10): read and converted to the H2O-equivalent pH
+      (Decisions, (F)); the MCP tools still report pH as deposited.
 - [ ] J: describe the new tables in the MCP `query_structure_geometry` description and the
       `/v1/tables` notes (`api/app.py`, not changed here).
 
@@ -518,7 +554,7 @@ bond_order, backbone) and `stages/structure_pairs.py` enabled, tested on 1L2Y, 1
 - [x] `backbone`: N, CA, C per residue, every model of multi-model entries, model 1 otherwise.
 - [x] `structure_pairs`: NMR chains against non-NMR chains of their 95 % cluster, aligned by
       sequence, CA and N-CA-C RMSD (all aligned and core; model 1 and mean over models).
-- [x] `structure_pairs` with the user's rules (2026-12-10, uncommitted until asked): best-resolution
+- [x] `structure_pairs` with the user's rules (2026-12-10, deb52c5): best-resolution
       partner per non-NMR method plus shared-BMRB partners; chains: both of exactly two deposited
       copies, else the first; NMR-NMR pairs (every other NMR entry, each pair once, every model on
       every model, core = in both cores); new columns nmr_b, n_models_b, rmsd_*_min/_max.
@@ -531,10 +567,11 @@ bond_order, backbone) and `stages/structure_pairs.py` enabled, tested on 1L2Y, 1
 - [ ] Both S² versions (user, 2026-12-10): add the one without self-pairs, (N·S² − 1)/(N − 1),
       as a column; Lange's stays the default.
 - [x] RCI (Berjanskii & Wishart 2005) per residue from BMRB shifts, as another flexibility
-      estimate (2026-12-10, uncommitted until asked): `stages/rci.py`, tables rci_residues and
+      estimate (2026-12-10, 6ac0f45): `stages/rci.py`, tables rci_residues and
       rci_lists, a release step after bmrb_shifts. The Wishart lab's program, ported to Python 3
-      (the user's ~/git/rci-python3, local git; on the server it is to be copied to
-      /projects/BMRB/software/rci/python3, which the box can't write). Compose mounts
+      (the user's ~/git/rci-python3, local git; the user copied that repository to
+      /projects/BMRB/software/rci/python3, so the program is in its rci3/, checked identical and
+      passing tests/test_rci.py with REBOXITORY_TEST_RCI_DIR=that path, 2026-12-10). Compose mounts
       GEOMETRY_RCI_DIR at /rci (REBOXITORY_RCI_DIR); without it the tables are empty. Input from
       bmrb_shifts/bmrb_sequences per list and entity_assembly_id, in RCI's -sh format (no
       NMR-STAR 2.1, the user's decision); non-standard residues left out. Port validated: 167
@@ -677,12 +714,17 @@ Of those, 4,704 (31 %) have `nmr_data`; 11,286 (75 %) have `nmr_data` or `nmr_re
 - Pseudo-atoms seen (20 files): only methyls `MB, MG, MG1, MG2, MD, MD1, MD2, ME` and symmetric
   groups `QD, QE` (Phe/Tyr), `QH1, QH2` (Arg); methylene pairs are already OR members. 10-35 %
   of atom references are pseudo-atoms, so expansion is needed for distances.
-- Expansion rule (structural, needs no literature table; the IUPAC 1998 recommendations PDF
-  could not be downloaded to check names against): `M<S>` = the three hydrogens of the residue's
-  one methyl whose hydrogen names start with `H<S>` (group by name minus the last character, keep
-  the group of 3: Thr MG → HG21-23, not HG1; Ile MG → HG21-23; Ile MD → HD11-13); `Q<S>` = every
-  hydrogen whose name starts with `H<S>` (QD → HD1, HD2; QH1 → HH11, HH12). Anything else
-  unexpanded stays unmapped.
+- Expansion rule: `M<S>` = the three hydrogens of the residue's one methyl whose hydrogen names
+  start with `H<S>` (group by name minus the last character, keep the group of 3: Thr MG →
+  HG21-23, not HG1; Ile MG → HG21-23; Ile MD → HD11-13); `Q<S>` = every hydrogen named `H<S>` and
+  then digits (QD → HD1, HD2; QH1 → HH11, HH12), or for a primed `<S>`, `H<S>` and `H<S>'` (Q5' →
+  H5', H5''). Anything else unexpanded stays unmapped.
+- Checked against Markley et al. 1998 Table 1 (2026-12-10, the user's PDFs of both printings; the
+  Pure Appl Chem text extraction loses the names, the J Mol Biol one doesn't). Three fixes to the
+  first rule ("every hydrogen starting with H<S>"), now `restraints.PSEUDO_ATOMS` and the digits
+  rule: Ile QG is the γ1-methylene only (HG12, HG13), not all five γ hydrogens; QR is all ring
+  hydrogens of Phe (HD1, HD2, HE1, HE2, HZ) and Tyr (HD1, HD2, HE1, HE2), was unmapped; G Q2 and C
+  Q4 took the sugar's H2'/H2'' and H4' too. Every other Table 1 entry matched the rule.
 
 ### Decisions
 
@@ -894,9 +936,16 @@ private socket and port also avoids colliding with other agents' pg-tmp on /tmp:
       --no-deps geometry python -m pytest` (the skipped Reduce tests: hetero context, a zinc finger,
       4HHB's proximal His, Reduce's N-terminal and Pro hydrogen names against the ff14SB charge
       templates, protonation of the chain termini); then `--limit 500`, check timings and sizes.
-- [ ] Redeploy with 185c55e or later (`git pull`, `docker compose up --build -d`: webapi too, for the
-      MCP description) and start the `--all` ingest again. The restraints stage's parameters
-      changed, so every entry is processed again; the work cache stays in `work/v4`.
+- [ ] Redeploy with the latest `geometry` commit (`git pull`, `docker compose up --build -d`: webapi
+      too, for the MCP description) and start the `--all` ingest again. The restraints and
+      proton_terms parameters changed, so every entry is processed again; the work cache stays in
+      `work/v4`. New since the first attempt: the `rci` release step (compose mounts
+      GEOMETRY_RCI_DIR, default /projects/BMRB/software/rci/python3/rci3, at /rci; set it in
+      server/.env if the server's .env predates it), bmrb_shift_lists' pH columns, the field sets.
+      After the run check: `SELECT split_part(status, ':', 1), count(*) FROM rci_lists GROUP BY 1`
+      (mostly ok; the 167-list validation failed 8, non-standard residues or one shift), the time
+      the rci step took (release.json), and `SELECT ph_conversion, count(*) FROM bmrb_shift_lists
+      GROUP BY 1` (BMRB 2026-12-10: ~350 pH*, ~165 pD).
 - What the first `--all` attempt (started 2026-12-10, stopped for the restraints change) showed.
   The full reprocess settles the first three; nothing needs deleting by hand:
   - Cα-only models (2XYY, 3IYH, 1AAT, 1F6G, 1RH2, 1A1D, 1ABN, …: "Reduce added no hydrogens") failed;
@@ -970,7 +1019,7 @@ branch (none of it deployed yet, and nothing yet run with Reduce or at full scal
   entries with nothing else) are not processed.
 - 2026-12-10 (user), answers to the open science questions (two rounds the same day).
   - (E) Field coefficients: use Buckingham 1960 and Musher 1962 (J. Chem. Phys. 37:34, "estimates
-    for k1 and k2"). Both still have to be read before any value is stored.
+    for k1 and k2"). Read and stored 2026-12-10 (Open questions (E)).
   - (E) Case 1995 stays the default ring-current calibration.
   - (E) Metals, ligands and non-standard residues get their nominal formal charges (the CCD's
     per-atom formal charge; MSE, SEP etc. the parent residue's charges plus the formal charge of
@@ -984,7 +1033,7 @@ branch (none of it deployed yet, and nothing yet run with Reduce or at full scal
     SourceForge git, branch Unix, 2026-12-10) is Case 1995: Haigh-Mallion with B = 5.4548e-6 Å,
     Phe 1.46, Tyr 1.24, His 1.35, Trp-5 1.32, Trp-6 1.24, field A = -2.69e-12 esu, the same as
     our case1995 rows, plus Johnson-Bovey and nucleic-acid ring intensities (GUA, ADE, CYT, THY,
-    URA; field A -3.11/-2.98e-12) to check against Case 1995 before storing. MOLMOL lists every
+    URA; field A -3.11/-2.98e-12), checked against Case 1995 Table 3 on 2026-12-10 (Open questions). MOLMOL lists every
     contribution to a shift, so (user) store the own residue's ring and field contributions
     separately: the default leaves them out, and adding them back gives MOLMOL's total (MOLMOL
     keeps an HN's own ring and, for the field, an HN's own residue). MOLMOL's licence forbids reusing its source, so the method is
@@ -1007,6 +1056,7 @@ branch (none of it deployed yet, and nothing yet run with Reduce or at full scal
     the BMRB shifts, as another per-residue flexibility estimate. The user's copy is in
     /projects/BMRB/software/rci/ (see G).
   - (H) Expand all pseudo-atoms. Keep Reduce's hydrogens for entries deposited without them.
+    Done: the expansion now follows Markley 1998 Table 1 (H, Expansion rule).
   - (F) Offer Schwarzinger 2001 and POTENCI random-coil sets as options.
   - (F) Flag doubtful shift referencing; don't exclude. Convert pH/pD/pH* with a formula, after
     checking the sample's solvent. Formula (user: pick between Glasoe & Long 1960 and Krężel & Bal
@@ -1014,14 +1064,15 @@ branch (none of it deployed yet, and nothing yet run with Reduce or at full scal
     needs, the H2O-equivalent pH (protonation states), where Glasoe & Long give pD. Its abstract
     (J Inorg Biochem 98:161-166, PMID 14659645, read 2026-12-10): "A linear correlation between
     pH-meter readings in equivalent D2O and H2O solutions ... pKH = 0.929 pKH* + 0.42". So a pH*
-    reading becomes 0.929 · pH* + 0.42. A value recorded as pD needs Glasoe & Long's pD = pH* +
-    0.40 undone first: that constant needs the paper (not in hand), until then such values aren't
-    converted. Label rules: pD if Type or Val_units says pD, pH* if either says pH*, and "pH" in a
+    reading becomes 0.929 · pH* + 0.42. A value recorded as pD has Glasoe & Long's pD = pH* +
+    0.40 undone first (checked against the paper 2026-12-10: Eq. 1, 25 °C, the same 0.40 with four
+    glass electrodes in acid and base), then the same conversion. Label rules: pD if Type or Val_units says pD, pH* if either says pH*, and "pH" in a
     sample whose solvent is all D2O is taken as pH* (flagged as assumed). BMRB, 2026-12-10:
     16,624 rows pH/pH, ~350 with pH* in Type or units, ~165 with pD. Documented to endpoint users.
-    Done (2026-12-10, uncommitted until asked): bmrb_shift_lists.ph is the H2O equivalent, with
+    Done (2026-12-10): bmrb_shift_lists.ph is the H2O equivalent, with
     ph_deposited(_type/_units), ph_scale(_assumed), ph_conversion, solvent_systems,
-    solvent_source, d2o_only; table ph_conversions holds the constants and citation. The API's own
+    solvent_source, d2o_only; table ph_conversions holds the constants and citations (pD by
+    Glasoe & Long then Krężel & Bal since 2026-12-10). The API's own
     MCP tools (server/.../mcp/semantics.py) still report pH as deposited: bring them in step?
   - (F) Load BMRB's measured order parameters.
 - 2026-12-09 (user): Reduce gets the metals, waters (and, by extension, ligands: heme irons) as
@@ -1034,11 +1085,15 @@ branch (none of it deployed yet, and nothing yet run with Reduce or at full scal
 
 ## Open questions
 
-Answered by the user on 2026-12-10: see Decisions. In hand (repository root, not committed):
-Schwarzinger et al. 2001 (ja003760i.pdf), Nielsen & Mulder 2018 POTENCI (nielsen2018.pdf),
-Kotowycz & Schaefer 1967 (reaction field). Still needed: Buckingham 1960, Musher 1962, Markley et
-al. 1998, Glasoe & Long 1960 (only for values recorded as pD), where the RCI port is mounted (G),
-and Case 1995's nucleic-acid intensities checked against the paper.
+Answered by the user on 2026-12-10: see Decisions. Every paper asked for is in hand (repository
+root, not committed, named by DOI with | for /): Schwarzinger et al. 2001 (ja003760i.pdf), Nielsen
+& Mulder 2018 POTENCI (nielsen2018.pdf), Kotowycz & Schaefer 1967, Buckingham 1960, Musher 1961 and
+1962, Markley et al. 1998 (both printings), Glasoe & Long 1960, Case 1995. Read 2026-12-10 and
+used: Buckingham, Musher 1962, Kotowycz & Schaefer (E fields), Markley (H pseudo-atoms), Glasoe &
+Long (F pD), Case 1995's nucleic-acid intensities, which match MOLMOL's file exactly (Table 3,
+"This paper": Haigh-Mallion Gua-5 1.00, Gua-6 0.51, Ade-5 1.14, Ade-6 0.90, Cyt 0.37, Thy 0.35,
+Ura 0.30, A -3.11e-12; Johnson-Bovey 0.81, 0.49, 0.95, 0.83, 0.31, 0.28, 0.24, A -2.98e-12), for
+the nucleic-acid/ligand ring work, not stored yet.
 
 - (E) `proton_terms` for the whole PDB is ~10^9 rows (~45 GB Parquet, ~20 CPU-hours). If too much,
   cap the models of large ensembles first.

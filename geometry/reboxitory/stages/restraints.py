@@ -25,11 +25,16 @@ mapped only if the structure has it with the same residue name (case aside). Ato
 name of the structure (IUPAC/PDB), except for pseudo-atoms, which nmr_data files have already
 expanded into explicit alternatives and nmr_restraints_v2 files keep: M<x> for a methyl, Q<x> for a
 group (QD, QE of Phe/Tyr; QH1, QH2 of Arg; ...). These are expanded here by the hydrogen names of
-the residue in the deposited structure, with no table of names:
+the residue in the deposited structure, following Markley et al. 1998 (IUPAC recommendations,
+Table 1; PSEUDO_ATOMS):
   M<x>   the three hydrogens of the residue's one methyl whose names start with H<x> (the names
          grouped by all but their last character, the group of three): Ala MB -> HB1-3, Thr MG ->
-         HG21-23 (not HG1), Ile MG -> HG21-23, Ile MD -> HD11-13, Leu MD1 -> HD11-13.
-  Q<x>, QQ<x>   every hydrogen whose name starts with H<x>: Phe QD -> HD1, HD2; Arg QH1 -> HH11, HH12.
+         HG21-23 (not HG1), Ile MG -> HG21-23, Ile MD -> HD11-13, Leu MD1 -> HD11-13, T M7 -> H71-73.
+  Q<x>, QQ<x>   every hydrogen named H<x> and then digits: Phe QD -> HD1, HD2; Arg QH1 -> HH11,
+         HH12; Val QG -> all six; G Q2 -> H21, H22 (not the sugar's H2', H2''). For a primed
+         <x>, H<x> and H<x>' : Q5' -> H5', H5''.
+  Table 1's exceptions to that, by residue (PSEUDO_ATOMS): Ile QG is the gamma-1 methylene only
+         (HG12, HG13, not the methyl), and QR is all ring hydrogens of Phe and Tyr.
 Anything else the residue doesn't have is left unmapped (atom null).
 
 A torsion-angle restraint needs four definite atoms: an atom name that stands for several (a
@@ -260,7 +265,7 @@ TABLES = {
     },
 }
 
-PARAMETERS = {'sources': [label for _, _, _, label in SOURCES], 'pseudo_atoms': 'expanded by hydrogen names (M, Q, QQ)',
+PARAMETERS = {'sources': [label for _, _, _, label in SOURCES], 'pseudo_atoms': 'expanded by hydrogen names (M, Q, QQ) and Markley 1998 Table 1',
               'kinds': ['distance', 'torsion', 'rdc']}
 
 
@@ -303,15 +308,33 @@ def source_label(path: Path) -> str:
 # Pseudo-atoms
 # ------------------------------------------------------------------------------------------------------------
 
-def expand_atom(name: str, atoms: set, hydrogens: list) -> list[str]:
+# Markley et al. 1998, Table 1 ("Pseudoatoms for the common amino acids and nucleotides"): the
+#  pseudo-atoms that are not "every hydrogen named H<x> and digits". Checked against the table in both
+#  printings (J Mol Biol 280:933-952, p. 939, doi:10.1006/jmbi.1998.1852; Pure Appl Chem 70:117-142,
+#  p. 125, doi:10.1351/pac199870010117), 2026-12-10.
+PSEUDO_ATOMS = {
+    ('ILE', 'QG'): ('HG12', 'HG13'),  # "g1-methylene"
+    ('PHE', 'QR'): ('HD1', 'HD2', 'HE1', 'HE2', 'HZ'),  # "all ring"
+    ('TYR', 'QR'): ('HD1', 'HD2', 'HE1', 'HE2'),
+}
+PSEUDO_ATOMS_CITATION = ('Markley JL, Bax A, Arata Y, Hilbers CW, Kaptein R, Sykes BD, Wright PE, Wüthrich K '
+                         '(1998) Recommendations for the presentation of NMR structures of proteins and nucleic '
+                         'acids. J Mol Biol 280:933-952 (Table 1). doi:10.1006/jmbi.1998.1852')
+
+
+def expand_atom(name: str, atoms: set, hydrogens: list, comp: Optional[str] = None) -> list[str]:
     """ The structure's atoms that a restraint file's atom name stands for: itself, if the residue has
     it; the hydrogens of a pseudo-atom (module docstring); or none. hydrogens: the residue's
-    hydrogen names, in file order. """
+    hydrogen names, in file order; comp: its residue name. """
 
     if name in atoms:
         return [name]
     if len(name) < 2:
         return []
+    special = PSEUDO_ATOMS.get(((comp or '').upper(), name))
+    if special:
+        members = [h for h in hydrogens if h in special]
+        return members if len(members) == len(special) else []
     if name[0] == 'M':
         prefix = 'H' + name[1:]
         groups = {}
@@ -322,9 +345,12 @@ def expand_atom(name: str, atoms: set, hydrogens: list) -> list[str]:
         return methyls[0] if len(methyls) == 1 else []
     if name[0] == 'Q':
         stem = name[2:] if name.startswith('QQ') else name[1:]
-        if not stem or stem == 'R':  # QR (a whole ring) isn't a prefix of hydrogen names
+        if not stem or stem == 'R':  # QR (a whole ring): only Phe and Tyr's (PSEUDO_ATOMS)
             return []
-        return [h for h in hydrogens if h.startswith('H' + stem)]
+        prefix = 'H' + stem
+        if stem.endswith("'"):
+            return [h for h in hydrogens if h in (prefix, prefix + "'")]
+        return [h for h in hydrogens if h.startswith(prefix) and h[len(prefix):].isdigit()]
     return []
 
 
@@ -518,7 +544,7 @@ def _side(row: dict, n: int, assemblies: dict, residues: Residues) -> tuple[dict
     if info is None or atom_id is None:
         return columns, []
     key_seq = seq if is_polymer else None
-    return columns, [((asym, key_seq, name), name) for name in expand_atom(atom_id, info[3], info[4])]
+    return columns, [((asym, key_seq, name), name) for name in expand_atom(atom_id, info[3], info[4], comp)]
 
 
 def _common(pdb_id: str, label: str, coordinates: str, info: dict, row: dict, restraint, member: int) -> dict:

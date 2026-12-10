@@ -242,8 +242,10 @@ def test_ph_scales(release):
                                     'shift list experiments', True)
     # Labelled pH*: converted, not assumed
     assert rows[('207', 2)][0] == pytest.approx(0.929 * 7.0 + 0.42) and rows[('207', 2)][3:5] == ('pH*', False)
-    # Labelled pD by its unit: not converted; "... or 100% D2O" names two D2O fractions, so not D2O-only
-    assert rows[('207', 3)][0] is None and rows[('207', 3)][3:6] == ('pD', False, 'not converted')
+    # Labelled pD by its unit: back to pH* (Glasoe & Long), then Krężel & Bal; "... or 100% D2O" names two
+    #  D2O fractions, so not D2O-only
+    assert rows[('207', 3)][0] == pytest.approx(0.929 * (7.4 - 0.40) + 0.42)
+    assert rows[('207', 3)][3:6] == ('pD', False, 'glasoe_long_1960+krezel_bal_2004')
     assert rows[('207', 3)][8] is False
     # No samples linked: the entry's, one of which is H2O, so not D2O-only; "pH*" units count
     assert rows[('208', 1)][:6] == (6.0, 6.0, 'pH', 'pH', False, 'as deposited')
@@ -253,7 +255,7 @@ def test_ph_scales(release):
     assert con.execute("SELECT ph, ph_scale, ph_scale_assumed, ph_conversion FROM bmrb_shift_lists "
                        "WHERE entry_id = '206'").fetchone() == (None, None, False, None)
     assert con.execute("SELECT conversion, slope, intercept FROM ph_conversions").fetchall() == \
-        [('krezel_bal_2004', 0.929, 0.42)]
+        [('krezel_bal_2004', 0.929, 0.42), ('glasoe_long_1960', 1.0, -0.40)]
 
 
 def test_shifts_with_geometry(release):

@@ -66,8 +66,27 @@ def test_expand_atom():
     assert expand('MB', ['HA', 'HB1', 'HB2', 'HB3']) == ['HB1', 'HB2', 'HB3']
     assert expand('QD', ['HB2', 'HB3', 'HD1', 'HD2', 'HE1', 'HE2', 'HZ']) == ['HD1', 'HD2']
     assert expand('QH1', ['HE', 'HH11', 'HH12', 'HH21', 'HH22']) == ['HH11', 'HH12']
-    assert expand('QR', ['HD1', 'HD2', 'HE1', 'HE2', 'HZ']) == []
+    assert expand('QR', ['HD1', 'HD2', 'HE1', 'HE2', 'HZ']) == []  # no residue name: not a prefix
     assert expand('HB2', ['HB3']) == []
+    # Markley et al. 1998 Table 1
+    with_comp = lambda name, names, comp: restraints.expand_atom(name, set(names), names, comp)
+    assert with_comp('QG', ile, 'ILE') == ['HG12', 'HG13']  # the gamma-1 methylene, not the methyl
+    assert with_comp('QG', ile, None) == ['HG12', 'HG13', 'HG21', 'HG22', 'HG23']
+    assert with_comp('QG1', ile, 'ILE') == ['HG12', 'HG13'] and with_comp('QG2', ile, 'ILE') == ['HG21', 'HG22', 'HG23']
+    val = ['H', 'HA', 'HB', 'HG11', 'HG12', 'HG13', 'HG21', 'HG22', 'HG23']
+    assert with_comp('QG', val, 'VAL') == val[3:]
+    phe = ['H', 'HA', 'HB2', 'HB3', 'HD1', 'HD2', 'HE1', 'HE2', 'HZ']
+    tyr = ['H', 'HA', 'HB2', 'HB3', 'HD1', 'HD2', 'HE1', 'HE2', 'HH']
+    assert with_comp('QR', phe, 'PHE') == phe[4:] and with_comp('QR', tyr, 'TYR') == tyr[4:8]
+    assert with_comp('QR', phe[:-1], 'PHE') == []  # a ring hydrogen missing: unmapped
+    dg = ["H5'", "H5''", "H4'", "H3'", "H2'", "H2''", "H1'", 'H8', 'H1', 'H21', 'H22']
+    dc = ["H5'", "H5''", "H4'", "H3'", "H2'", "H2''", "H1'", 'H6', 'H5', 'H41', 'H42']
+    assert with_comp('Q2', dg, 'DG') == ['H21', 'H22']  # not H2', H2''
+    assert with_comp('Q4', dc, 'DC') == ['H41', 'H42']  # not H4'
+    assert with_comp("Q5'", dg, 'DG') == ["H5'", "H5''"] and with_comp("Q2'", dg, 'DG') == ["H2'", "H2''"]
+    assert with_comp('M7', ['H6', 'H71', 'H72', 'H73', 'H3'], 'DT') == ['H71', 'H72', 'H73']
+    assert with_comp('QZ', ['HE2', 'HE3', 'HZ1', 'HZ2', 'HZ3'], 'LYS') == ['HZ1', 'HZ2', 'HZ3']
+    assert with_comp('QD', ['HB2', 'HB3', 'HD21', 'HD22'], 'ASN') == ['HD21', 'HD22']
 
 
 def test_nmr_data_file(deposited):

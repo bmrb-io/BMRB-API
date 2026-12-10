@@ -100,7 +100,7 @@ services:
       - /projects/BMRB/public/api/configuration.json:/config/configuration.json:ro
       # RCI (the Wishart lab's program, ported to Python 3; not in this repository, as it has no
       #  licence): stages/rci.py runs it on every BMRB shift list. Without it the RCI tables are empty
-      - "${GEOMETRY_RCI_DIR:-/projects/BMRB/software/rci/python3}:/rci:ro"
+      - "${GEOMETRY_RCI_DIR:-/projects/BMRB/software/rci/python3/rci3}:/rci:ro"
       # Postgres's socket directory, as for webapi
       - "${POSTGRES_SOCKET_DIR:-/var/run/postgresql}:/var/run/postgresql"
     # The host's network, not the compose one: the ingest needs nothing on that network, and this

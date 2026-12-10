@@ -136,7 +136,10 @@ TABLES = {
                                     'amide H this includes the preceding carbonyl). Add it to e_bond for the field of '
                                     'everything but the own residue.'),
             ('e_sq', F, 'Squared magnitude of the field behind e_bond (not only its bond component), '
-                        '(statvolt/cm)^2, for E^2 terms.'),
+                        '(statvolt/cm)^2.'),
+            ('e_sq_with_neighbors', F, 'Squared magnitude of the field behind e_bond + e_bond_neighbors (everything '
+                                       'but the own residue), (statvolt/cm)^2: the E^2 term that goes with the '
+                                       'linear term of e_bond + e_bond_neighbors (proton_field_shifts).'),
             ('hb_acceptor', S, 'Nearest oxygen acceptor with H...O <= %g Å and X-H...O >= %g degrees, outside the '
                                'proton\'s own residue: label_asym_id:label_seq_id:atom:operator (operator of its '
                                'assembly copy). Null if none. Oxygens of protein residues only (backbone O, OXT, '
@@ -157,6 +160,7 @@ TABLES = {
 PARAMETERS = {'ring_current_cutoff': RING_CURRENT_CUTOFF, 'field_cutoff': FIELD_CUTOFF,
               'hbond_max_distance': HBOND_MAX_DISTANCE, 'hbond_min_angle': HBOND_MIN_ANGLE,
               'charges': 'ff14SB via OpenMM protein.ff14SB.xml',
+              'field_columns': 'e_bond, e_bond_neighbors, e_sq, e_sq_with_neighbors',
               'charges_sha256': hashlib.sha256(CHARGES_FILE.read_bytes()).hexdigest()}
 
 _TEMPLATES = None
@@ -383,6 +387,7 @@ def context_terms(context, data: dict, rings: list) -> dict:
     result['e_bond'] = np.sum(far * bond, axis=1) * ESU_PER_E_A2
     result['e_bond_neighbors'] = np.sum(near_field * bond, axis=1) * ESU_PER_E_A2
     result['e_sq'] = np.sum(far * far, axis=1) * ESU_PER_E_A2 ** 2
+    result['e_sq_with_neighbors'] = np.sum((far + near_field) ** 2, axis=1) * ESU_PER_E_A2 ** 2
 
     # Nearest acceptor
     hb = np.full(n, -1)
@@ -456,7 +461,7 @@ def model_rows(pdb_id: str, model: int, structure, chains: list, built: bool) ->
         for row, (subchain, i) in enumerate(owners):
             groups.setdefault((subchain, data[subchain].p_res[i], data[subchain].p_heavy[i]), []).append(row)
         averaged = np.zeros(len(owners), dtype=bool)
-        numeric = G_COLUMNS + ['e_bond', 'e_bond_neighbors', 'e_sq']
+        numeric = G_COLUMNS + ['e_bond', 'e_bond_neighbors', 'e_sq', 'e_sq_with_neighbors']
         for members in groups.values():
             if len(members) != 3:
                 continue
@@ -487,7 +492,7 @@ def model_rows(pdb_id: str, model: int, structure, chains: list, built: bool) ->
                           d_nearest_ring=_float(terms['d_nearest_ring'][row]))
             record.update({column: float(terms[column][row]) for column in G_COLUMNS})
             record.update(e_bond=float(terms['e_bond'][row]), e_bond_neighbors=float(terms['e_bond_neighbors'][row]),
-                          e_sq=float(terms['e_sq'][row]),
+                          e_sq=float(terms['e_sq'][row]), e_sq_with_neighbors=float(terms['e_sq_with_neighbors'][row]),
                           hb_acceptor=label[0] if label else None, hb_comp_id=label[1] if label else None,
                           hb_seq_sep=label[2] - residue.label_seq if same_copy else None,
                           hb_interchain=(not same_copy) if label else None,

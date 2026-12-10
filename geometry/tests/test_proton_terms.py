@@ -152,6 +152,7 @@ def test_field_by_brute_force(deposited):
         assert row['e_bond'] == pytest.approx(far @ u * scale, rel=1e-6, abs=1e-3)
         assert row['e_bond_neighbors'] == pytest.approx(near @ u * scale, rel=1e-6, abs=1e-3)
         assert row['e_sq'] == pytest.approx(far @ far * scale ** 2, rel=1e-6)
+        assert row['e_sq_with_neighbors'] == pytest.approx((far + near) @ (far + near) * scale ** 2, rel=1e-6)
 
 
 def test_hydrogen_bonds_and_field_sign(entries):
@@ -189,7 +190,16 @@ def test_calibration_sign():
     assert case['PHE']['intensity'] == 1.46 and case['PHE']['b'] == 5.455
     assert all(r['verification'] in ('publication', 'source code', 'secondary') for r in rows)
     fields = calibrations.field_rows()
-    assert [(f['calibration'], f['bond'], f['a']) for f in fields] == [('case1995', 'C-H', -2.69e-12)]
+    assert {(f['calibration'], f['bond']): (f['a'], f['b_sq']) for f in fields} == {
+        ('case1995', 'C-H'): (-2.69e-12, None),
+        ('buckingham1960', 'C-H'): (-2e-12, -1e-18), ('buckingham1960', 'N-H'): (-2e-12, -1e-18),
+        ('buckingham1960', 'O-H'): (-2e-12, -1e-18), ('buckingham1960', 'S-H'): (-2e-12, -1e-18),
+        ('musher1962', 'C-H'): (-2.9e-12, -7.38e-19)}
+    # One default per bond: Case for C-H, Buckingham for the rest
+    assert {f['bond']: f['calibration'] for f in fields if f['is_default']} == {
+        'C-H': 'case1995', 'N-H': 'buckingham1960', 'O-H': 'buckingham1960', 'S-H': 'buckingham1960'}
+    assert sum(f['is_default'] for f in fields) == 4
+    assert all(f['verification'] == 'publication' and f['citation'] for f in fields)
 
 
 @pytest.fixture(scope='module')
@@ -214,7 +224,7 @@ def test_release(release):
     con, use_reduce, path = release
     assert con.execute("SELECT count(*) FROM proton_terms WHERE pdb_id = '1L2Y'").fetchone()[0] > 0
     assert con.execute('SELECT count(*) FROM ring_current_calibrations').fetchone()[0] == 45
-    assert con.execute('SELECT count(*) FROM electric_field_calibrations').fetchone()[0] == 1
+    assert con.execute('SELECT count(*) FROM electric_field_calibrations').fetchone()[0] == 6
     # The view: one row per proton and ring-current calibration, its columns as documented
     n = con.execute('SELECT count(*) FROM proton_terms').fetchone()[0]
     assert con.execute('SELECT count(*) FROM proton_shift_terms').fetchone()[0] == 3 * n
@@ -232,11 +242,29 @@ def test_release(release):
         WHERE pdb_id = '1L2Y' AND is_default ORDER BY ALL""").fetchall()
     assert [r[:3] for r in recipe] == [r[:3] for r in view]
     assert all(a[3] == pytest.approx(b[3], abs=1e-4) for a, b in zip(recipe, view))
-    # Electric-field shifts only for C-H
-    assert con.execute("SELECT count(*) FROM proton_shift_terms WHERE delta_el IS NOT NULL AND bond <> 'C-H'"
-                       ).fetchone()[0] == 0
-    assert con.execute("SELECT count(*) FROM proton_shift_terms WHERE delta_el IS NOT NULL AND calibration = "
-                       "'case1995'").fetchone()[0] > 0
+    # Electric field: every proton, under the default set for its bond (Case's C-H, no E^2; Buckingham's N-H,
+    #  with E^2), the field of everything but the own residue
+    assert con.execute('SELECT count(*) FROM proton_shift_terms WHERE delta_el IS NULL').fetchone()[0] == 0
+    fields = con.execute("""
+        SELECT p.bond, s.field_calibration, s.delta_el, p.e_bond + p.e_bond_neighbors, p.e_sq_with_neighbors
+        FROM proton_shift_terms AS s JOIN proton_terms AS p USING (pdb_id, model, label_asym_id, label_seq_id, atom,
+                                                                  assembly_id)
+        WHERE s.is_default AND p.bond IN ('C-H', 'N-H')""").fetchall()
+    assert {(bond, calibration) for bond, calibration, *_ in fields} == {('C-H', 'case1995'), ('N-H', 'buckingham1960')}
+    for bond, _, delta, e, e_sq in fields:
+        expected = -1e6 * -2.69e-12 * e if bond == 'C-H' else -1e6 * (-2e-12 * e - 1e-18 * e_sq)
+        assert delta == pytest.approx(expected, rel=1e-9, abs=1e-9)
+    # Every set for the bond: three for C-H, one for N-H and O-H
+    counts = dict(con.execute('SELECT bond, count(*) FROM proton_terms GROUP BY ALL').fetchall())
+    assert con.execute('SELECT count(*) FROM proton_field_shifts').fetchone()[0] == \
+        3 * counts.get('C-H', 0) + sum(n for bond, n in counts.items() if bond != 'C-H')
+    columns = [c[0] for c in con.execute('SELECT * FROM proton_field_shifts LIMIT 0').description]
+    assert columns == [c[0] for c in calibrations.TABLES['proton_field_shifts']['columns']]
+    musher = con.execute("""SELECT delta_el_linear, delta_el_sq, delta_el FROM proton_field_shifts
+        WHERE calibration = 'musher1962' AND delta_el_sq <> 0 LIMIT 5""").fetchall()
+    assert musher and all(sq > 0 and total == pytest.approx(lin + sq) for lin, sq, total in musher)
+    assert con.execute("SELECT count(*) FROM proton_field_shifts WHERE calibration = 'case1995' "
+                       "AND delta_el_sq IS NOT NULL").fetchone()[0] == 0
     info = json.loads(dict(con.execute('SELECT key, value FROM release_info').fetchall())['release_steps'])
     assert info['calibrations']['default_ring_current'] == calibrations.DEFAULT_RING_CURRENT
 
@@ -289,5 +317,5 @@ def test_charge_on_top_of_a_proton(deposited):
     residues[8]['O'][0].pos = proton.pos  # residue 9's carbonyl O on top of residue 3's proton
     chains = structure.collect_chains(st, 0)
     rows = proton_terms.model_rows('1L2Y', 1, st, chains, built=False)
-    for column in ('e_bond', 'e_bond_neighbors', 'e_sq'):
+    for column in ('e_bond', 'e_bond_neighbors', 'e_sq', 'e_sq_with_neighbors'):
         assert all(np.isfinite(r[column]) for r in rows), column

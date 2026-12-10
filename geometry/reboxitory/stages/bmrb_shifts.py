@@ -17,8 +17,9 @@ pH (user, 2026-12-10): bmrb_shift_lists.ph is the H2O-equivalent pH. A value lab
 type or its unit), or labelled pH in a sample whose solvent is all D2O (at least D2O_ONLY_PERCENT
 % D2O in every sample behind the list), is a pH-meter reading in D2O, converted with Krężel & Bal
 (2004): pH = 0.929 pH* + 0.42 (PH_CONVERSIONS, checked against the paper's abstract, PMID
-14659645). A value labelled pD is not converted: undoing pD = pH* + 0.40 needs Glasoe & Long
-(1960), not yet checked. The value, its labels and the solvents are kept beside it.
+14659645). A value labelled pD (in its type or unit) is taken back to the pH-meter reading it was
+made from, pH* = pD - 0.40 (Glasoe & Long 1960, checked against the paper), and converted the same
+way. The value, its labels and the solvents are kept beside it.
 """
 
 import logging
@@ -37,7 +38,8 @@ ENABLED = True
 
 LD = pa.list_(D)
 
-# H2O-equivalent pH from a pH-meter reading in D2O (pH*): pH = slope * pH* + intercept
+# The conversions to the H2O-equivalent pH, each to_scale = slope * from_scale + intercept: a pH-meter
+#  reading in D2O (pH*) by Krężel & Bal; a pD back to its pH* by Glasoe & Long, then by Krężel & Bal
 PH_CONVERSIONS = [
     {'conversion': 'krezel_bal_2004', 'from_scale': 'pH*', 'to_scale': 'pH (H2O equivalent)', 'slope': 0.929,
      'intercept': 0.42,
@@ -45,8 +47,14 @@ PH_CONVERSIONS = [
                  'Biochem 98:161-166. doi:10.1016/j.jinorgbio.2003.10.001',
      'checked': 'Against the abstract (PubMed 14659645, 2026-12-10): "A linear correlation between pH-meter '
                 'readings in equivalent D2O and H2O solutions ... pKH=0.929pKH*+0.42".'},
+    {'conversion': 'glasoe_long_1960', 'from_scale': 'pD', 'to_scale': 'pH*', 'slope': 1.0, 'intercept': -0.40,
+     'citation': 'Glasoe PK, Long FA (1960) Use of glass electrodes to measure acidities in deuterium oxide. J Phys '
+                 'Chem 64:188-190. doi:10.1021/j100830a521',
+     'checked': 'Against the paper (2026-12-10), Eq. 1: "pD = pH meter reading + 0.40", the meter standardized '
+                'with H2O buffers; 25 °C, the same 0.40 with four glass electrodes, in acid and base (Tables I, II).'},
 ]
 KREZEL_BAL = PH_CONVERSIONS[0]
+GLASOE_LONG = PH_CONVERSIONS[1]
 # A sample this much D2O or more counts as D2O (a "pH" measured in it is a pH* reading); our threshold
 D2O_ONLY_PERCENT = 90
 
@@ -97,8 +105,9 @@ SHIFT_TABLES = {
             ('assigned_chem_shift_list_id', I, 'Assigned_chem_shift_list_ID.'),
             ('sample_condition_list_id', I, 'The sample condition list the conditions come from.'),
             ('ph', D, 'pH, H2O equivalent: as deposited for a pH; for a pH* (a pH-meter reading in D2O, labelled '
-                      'so or assumed: ph_scale) %s * pH* + %s (Krężel & Bal 2004, ph_conversions); null for a pD '
-                      '(not converted yet) or when none was deposited.' % (KREZEL_BAL['slope'], KREZEL_BAL['intercept'])),
+                      'so or assumed: ph_scale) %s * pH* + %s (Krężel & Bal 2004); for a pD, first pH* = pD %s '
+                      '(Glasoe & Long 1960). Constants and citations: ph_conversions. Null when none was '
+                      'deposited.' % (KREZEL_BAL['slope'], KREZEL_BAL['intercept'], GLASOE_LONG['intercept'])),
             ('ph_deposited', D, 'The pH-type value as deposited (Sample_condition_variable of type pH, pH* or pD; '
                                 'pH first if there are several).'),
             ('ph_deposited_type', S, 'Its Type as deposited ("pH", "pH*" or "pD").'),
@@ -107,7 +116,7 @@ SHIFT_TABLES = {
                             'either says pH*, or if it says pH and every sample behind the list is at least %d %% '
                             'D2O (ph_scale_assumed); else "pH".' % D2O_ONLY_PERCENT),
             ('ph_scale_assumed', B, 'ph_scale is "pH*" only because the sample is D2O (the value was labelled pH).'),
-            ('ph_conversion', S, 'How ph was obtained: "as deposited", "krezel_bal_2004", or "not converted" (pD).'),
+            ('ph_conversion', S, 'How ph was obtained: "as deposited", "krezel_bal_2004" (a pH*), or "glasoe_long_1960+krezel_bal_2004" (a pD).'),
             ('solvent_systems', LS, 'Sample.Solvent_system (free text) of the samples behind the list (see '
                                     'solvent_source), such as "90% H2O/10% D2O".'),
             ('solvent_source', S, '"shift list experiments" (samples of the experiments linked to the list) or "all '
@@ -409,12 +418,14 @@ converted AS (
   FROM scales
 )
 SELECT l.entry_id, l.assigned_chem_shift_list_id, l.sample_condition_list_id,
-       CASE l.ph_scale WHEN 'pH' THEN l.ph WHEN 'pH*' THEN {slope} * l.ph + {intercept} END AS ph,
+       CASE l.ph_scale WHEN 'pH' THEN l.ph WHEN 'pH*' THEN {slope} * l.ph + {intercept}
+                       WHEN 'pD' THEN {slope} * ({pd_slope} * l.ph + {pd_intercept}) + {intercept} END AS ph,
        l.ph AS ph_deposited, l.ph_deposited_type, l.ph_deposited_units,
        CASE WHEN l.ph IS NOT NULL THEN l.ph_scale END AS ph_scale,
        l.ph IS NOT NULL AND l.ph_scale_assumed AS ph_scale_assumed,
        CASE WHEN l.ph IS NULL THEN NULL WHEN l.ph_scale = 'pH' THEN 'as deposited'
-            WHEN l.ph_scale = 'pH*' THEN '{conversion}' ELSE 'not converted' END AS ph_conversion,
+            WHEN l.ph_scale = 'pH*' THEN '{conversion}' WHEN l.ph_scale = 'pD' THEN '{pd_conversion}+{conversion}'
+       END AS ph_conversion,
        l.solvent_systems, l.solvent_source, l.d2o_only,
        l.temperature_k, l.temperature_raw,
        CASE WHEN l.temperature_k < {implausible} THEN 'recorded in K but below {implausible} K; probably °C' END
@@ -431,7 +442,8 @@ ORDER BY l.entry_id, l.assigned_chem_shift_list_id""".format(
     pressure_units=_text('c8'), ionic_units=_text('c10'), source=_text('c13'), experiments=_int('c14'),
     implausible=IMPLAUSIBLE_TEMPERATURE_K, columns=', '.join("'c%d': 'VARCHAR'" % i for i in range(1, 20)),
     ph_type=_text('c16'), ph_units=_text('c17'), solvent_source=_text('c19'), d2o_only=D2O_ONLY_PERCENT,
-    slope=KREZEL_BAL['slope'], intercept=KREZEL_BAL['intercept'], conversion=KREZEL_BAL['conversion'])
+    slope=KREZEL_BAL['slope'], intercept=KREZEL_BAL['intercept'], conversion=KREZEL_BAL['conversion'],
+    pd_slope=GLASOE_LONG['slope'], pd_intercept=GLASOE_LONG['intercept'], pd_conversion=GLASOE_LONG['conversion'])
 
 
 def _copy_out(connection, query: str, path: Path) -> None:

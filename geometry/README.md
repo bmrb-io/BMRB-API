@@ -19,7 +19,8 @@ queries over those tables:
 - **proton_terms**: every hydrogen of every protein residue in every model, with the same
   ring-current factors, the electric field along its X–H bond and its nearest hydrogen-bond
   acceptor; **ring_current_calibrations** and **electric_field_calibrations** hold published
-  constants that turn them into ppm (the view **proton_shift_terms** applies them)
+  constants that turn them into ppm (the views **proton_shift_terms** and **proton_field_shifts**
+  apply them)
 - **contacts**: every N–H/ring pair with H within 6 Å of the ring centroid in the biological
   assembly, with the distances and angles already measured. A hydrogen bond criterion is a
   `WHERE` clause.
@@ -189,9 +190,9 @@ pH is given as its H2O equivalent, so samples in H2O and in D2O can be compared 
 states). A pH-meter reading in D2O (pH*) is converted with Krężel & Bal (2004), pH = 0.929 pH* +
 0.42 (`ph_conversions` holds the constants and the citation). A value counts as pH* when its type
 or unit says so, or when it says pH and every sample behind the list is at least 90 % D2O (by the
-samples' `Solvent_system` text; `ph_scale_assumed` marks these). Values recorded as pD are not
-converted yet (`ph` is null; it would need Glasoe & Long's pD = pH* + 0.40, not yet checked
-against the paper). The deposited value, its type and unit, the scale it was taken as, the
+samples' `Solvent_system` text; `ph_scale_assumed` marks these). A value recorded as pD is first
+taken back to the meter reading it came from with Glasoe & Long (1960), pH* = pD − 0.40, then
+converted the same way. The deposited value, its type and unit, the scale it was taken as, the
 conversion and the solvents are all columns of `bmrb_shift_lists`, so a query can apply its own
 rule. The API's MCP tools still report pH as deposited.
 
@@ -221,7 +222,9 @@ entries (December 2026), about 11,300 have one or the other; the original restra
 ambiguous restraint has several rows, alternatives that a query combines as it chooses (an r⁻⁶
 sum, the minimum). Atoms are mapped by the files' `label_asym_id`/`label_seq_id` and atom names;
 the older files' pseudo-atoms (methyls `MG`, `MD1`, ...; `QD`, `QE` of Phe/Tyr) are expanded into
-the hydrogens they stand for, and the depositor's own names are kept. Distances are of the
+the hydrogens they stand for, as the IUPAC recommendations define them (Markley et al. 1998,
+Table 1: Ile `QG` is the γ1-methylene only, `QR` all of a Phe or Tyr ring's hydrogens, G `Q2` the
+amino hydrogens and not H2′/H2″), and the depositor's own names are kept. Distances are of the
 deposited coordinates (hydrogens as deposited) in every model, so whether a restraint is
 satisfied is a query. Torsion-angle restraints (TALOS-style backbone phi/psi, chi angles from J
 couplings, ...) come with the dihedral in every model and how far it is outside the allowed range
@@ -305,10 +308,14 @@ that run past `REBOXITORY_QUERY_TIMEOUT`.
   Coulomb's law in vacuum, the proton's own residue left out and the residues before and after it
   kept apart (`e_bond_neighbors`); and the nearest oxygen acceptor (H···O ≤ 3.5 Å, X–H···O ≥ 90°).
   Methyl and NH₃⁺ protons carry their group's average, one row per proton as BMRB lists them.
-  The calibrations: Case 1995 (the default; ring currents and a C–H field coefficient), SHIFTX
-  2003 (from its source code) and Christensen 2010 (a thesis); each row says where it was read
-  and how it was checked. With this database's sign (G > 0 over a ring face), the shift is
-  δ = −B · Σ intensity · G; the field term is δ = −10⁶ · A · E. The SQL is in
+  The ring-current calibrations: Case 1995 (the default), SHIFTX 2003 (from its source code) and
+  Christensen 2010 (a thesis). The electric-field sets: Case 1995 (C–H, fitted with its ring
+  currents; the default for C–H), Buckingham 1960 (−2×10⁻¹² E − 10⁻¹⁸ E², an estimate from a model
+  hydrogen atom that Buckingham states for any X–H bond and confirmed for C–H only; the default
+  for N–H, O–H and S–H, for which no other published value was found) and Musher 1962 (theory for
+  C–H, −2.9×10⁻¹² E − 7.38×10⁻¹⁹ E²). Each row says where it was read and how it was checked.
+  With this database's sign (G > 0 over a ring face), the shift is δ = −B · Σ intensity · G; the
+  field term is δ = −10⁶ · (A · E + B₂ · E²), E² from `e_sq_with_neighbors`. The SQL is in
   `reboxitory/stages/calibrations.py`.
 - **Biological assembly.** Each chain's context is the first assembly in the file that contains
   it, built from the mmCIF operators, or the asymmetric unit if none does or the assembly has

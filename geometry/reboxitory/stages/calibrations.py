@@ -33,11 +33,29 @@ memory. The sets:
                    SHIFTX's code. Its published form (Christensen, Sauer & Jensen 2011, J Chem Theory
                    Comput 7:2078) was not read.
 
+Electric-field sets besides case1995 (the user's choice, 2026-12-10: Buckingham and Musher):
+
+  buckingham1960   Buckingham AD (1960) Can J Chem 38:300-307, doi:10.1139/v60-040. Eq. 13 and the
+                   text after it (p. 303): "the change in sigma arising from the action of an electric
+                   field on an XH bond is approximately -2 x 10^-12 E_z - 10^-18 E^2", from a model H
+                   atom near a point charge (Marshall & Pople's E^2 result). An order-of-magnitude
+                   estimate stated for any X-H bond, confirmed by the paper's measurements for C-H only
+                   (p-nitrotoluene, -2.6e-12, p. 306). The only published coefficient read for N-H, O-H
+                   and S-H, so the default for those bonds.
+  musher1962       Musher JI (1962) J Chem Phys 37:34-39, doi:10.1063/1.1732970. Eq. 22 (p. 37):
+                   delta sigma = -2.9 x 10^-12 E_z - 7.38 x 10^-19 E^2: the linear term is the mean of
+                   his two theoretical C-H values (perturbation -3.1 sp3 / -3.08 sp2, variation -2.59;
+                   Table I, which also lists experimental values from -2 to -3.4), the E^2 term the
+                   exact hydrogen-atom value. Derived for C-H bonds; his footnote 12 calls his earlier
+                   O-H model (J Chem Phys 35:1989, 1961) incorrect, so no O-H value is taken from it.
+
+Kotowycz & Schaefer (1967, Can J Chem 45:1093) was read too: reaction-field values of k for C-H
+from -0.3 to -3.4 x 10^-12 esu (about -3e-12 suggested), nothing for N-H or O-H; not a set here.
+
 Not included: SHIFTX's electric-field coefficient (Es.c: EPSILON = -1.0E-12, linear term only; its
 comment quotes Buckingham 1960 as 2E-12 and -1.0E-18 E^2), because it goes with SHIFTX's own crude
 charges (backbone C, O, N and side-chain carboxyl O only), a 3 Å cutoff and the i±1 residues left
-out, not with ff14SB charges; no N-H, O-H or E^2 coefficient has been checked (TODO.md E, open
-questions).
+out, not with ff14SB charges.
 
 How to use them (copy and adapt). The ring-current shift of a proton, in ppm, under a calibration:
 
@@ -52,15 +70,17 @@ How to use them (copy and adapt). The ring-current shift of a proton, in ppm, un
     GROUP BY ALL
 
 (the _chain columns for rings of the proton's own chain copy only; for ring_protons, which has no
-proton_kind, join on c.proton_kind = 'other'). The electric-field shift, where a coefficient exists:
+proton_kind, join on c.proton_kind = 'other'). The electric-field shift:
 
-    SELECT ..., -1e6 * e.a * (p.e_bond + p.e_bond_neighbors) AS delta_el
+    SELECT ..., -1e6 * (e.a * (p.e_bond + p.e_bond_neighbors)
+                        + coalesce(e.b_sq, 0) * p.e_sq_with_neighbors) AS delta_el
     FROM proton_terms AS p JOIN electric_field_calibrations AS e ON e.bond = p.bond
-    WHERE e.calibration = 'case1995'
+    WHERE e.is_default
 
-(sigma = a·E is a shielding, so the shift is its negative, times 1e6 for ppm; drop e_bond_neighbors
-to leave out the residues before and after). The view proton_shift_terms does both for every
-calibration. To compare with BMRB, join bmrb_shifts_mapped to chains (pdb_id, entity_id =
+(sigma = a·E + b_sq·E^2 is a shielding, so the shift is its negative, times 1e6 for ppm; use e_bond
+and e_sq to leave out the residues before and after). The view proton_shift_terms does both, the
+ring current for every ring-current calibration and the field under the default set for each bond;
+proton_field_shifts has the field under every set. To compare with BMRB, join bmrb_shifts_mapped to chains (pdb_id, entity_id =
 pdb_entity_id), then to proton_terms on (pdb_id, label_asym_id, label_seq_id) and atom = atom_id;
 subtract a random-coil or statistical reference (shift_random_coil, shift_statistics) from the
 observed shift first.
@@ -76,7 +96,9 @@ ENABLED = True
 
 # The calibration views and tools use unless the user chooses another; one place to change it
 DEFAULT_RING_CURRENT = 'case1995'
-DEFAULT_ELECTRIC_FIELD = 'case1995'
+# Per bond: Case's fitted C-H value; Buckingham's X-H estimate, the only one, for the rest
+DEFAULT_ELECTRIC_FIELD = {'C-H': 'case1995', 'N-H': 'buckingham1960', 'O-H': 'buckingham1960',
+                          'S-H': 'buckingham1960'}
 
 RINGS = ('PHE', 'TYR', 'TRP5', 'TRP6', 'HIS')
 KINDS = ('amide', 'alpha', 'other')
@@ -88,6 +110,10 @@ SHIFTX = 'Neal S, Nip AM, Zhang H, Wishart DS (2003) Rapid and accurate calculat
 CHRISTENSEN = 'Christensen AS (2010) Inferential protein structure determination and refinement using fast, electronic ' \
               'structure based backbone amide chemical shift predictions. MSc thesis, University of Copenhagen. ' \
               'arXiv:1508.00808'
+BUCKINGHAM = 'Buckingham AD (1960) Chemical shifts in the nuclear magnetic resonance spectra of molecules containing ' \
+             'polar groups. Can J Chem 38:300-307. doi:10.1139/v60-040'
+MUSHER = 'Musher JI (1962) Linear variation of proton magnetic shielding with electric field. J Chem Phys 37:34-39. ' \
+         'doi:10.1063/1.1732970'
 
 # (calibration, citation, source, verification, notes, {proton kind: b}, {ring: (intensity, sd)})
 RING_SETS = [
@@ -117,14 +143,26 @@ RING_SETS = [
      {'PHE': (1.18, None), 'TYR': (0.93, None), 'HIS': (1.22, None), 'TRP5': (0.97, None), 'TRP6': (1.18, None)}),
 ]
 
-# (calibration, bond, a (esu), a_sd, citation, source, verification, notes)
+# (calibration, bond, a (esu), a_sd, b_sq (esu), citation, source, verification, notes)
+_BUCKINGHAM_NOTES = ('An order-of-magnitude estimate from a model hydrogen atom near a point charge, stated for any X-H '
+                     'bond; the paper\'s measurements confirm it for C-H only (p-nitrotoluene in solvents, -2.6e-12, '
+                     'p. 306). No other published coefficient was read for N-H, O-H or S-H.')
 FIELD_SETS = [
-    ('case1995', 'C-H', -2.69e-12, 0.19e-12, CASE1995, 'Eq. 6 and Table 3 (protein rings, Haigh-Mallion fit)',
+    ('case1995', 'C-H', -2.69e-12, 0.19e-12, None, CASE1995, 'Eq. 6 and Table 3 (protein rings, Haigh-Mallion fit)',
      'publication',
      'sigma_el = A * E(C-H), the field from Coulomb\'s law with Amber (Cornell et al. 1995) charges, projected on the '
      'C-H bond. Fitted to methane near aromatic rings (C-H only). Case quotes Buckingham 1960 (-2e-12) and Augspurger '
      '& Dykstra 1991 (-2.6e-12); with the Johnson-Bovey model the fit gives -3.43 +/- 0.29e-12. Higher-order (E^2) '
      'terms are very small for these protons, per the paper.'),
+] + [
+    ('buckingham1960', bond, -2e-12, None, -1e-18, BUCKINGHAM,
+     'Eq. 13 and the text after it (p. 303): "approximately -2 x 10^-12 E_z - 10^-18 E^2" for an XH bond',
+     'publication', _BUCKINGHAM_NOTES) for bond in ('C-H', 'N-H', 'O-H', 'S-H')
+] + [
+    ('musher1962', 'C-H', -2.9e-12, None, -7.38e-19, MUSHER, 'Eq. 22 (p. 37)', 'publication',
+     'Theory for C-H bonds: the linear term is the mean of his perturbation (-3.1e-12 sp3, -3.08e-12 sp2) and '
+     'variation (-2.59e-12) values, the E^2 term the exact hydrogen-atom value. Table I lists experimental values '
+     'from about -2e-12 to -3.4e-12.'),
 ]
 
 TABLES = {
@@ -158,16 +196,20 @@ TABLES = {
     'electric_field_calibrations': {
         'description': 'Published electric-field (Buckingham) shielding coefficients, one row per calibration and '
                        'bond type: sigma = a * E_bond, so the shift in ppm is -1e6 * a * E_bond with E_bond in '
-                       'statvolt/cm along X->H (proton_terms.e_bond + e_bond_neighbors, or e_bond alone). Only '
-                       'coefficients that were checked are here: Case 1995\'s for C-H. There is none for N-H, O-H or '
-                       'S-H protons or for E^2 terms, so no electric-field shift for them (proton_terms still has '
-                       'their fields).',
+                       'statvolt/cm along X->H (proton_terms.e_bond + e_bond_neighbors, or e_bond alone), plus '
+                       '-1e6 * b_sq * E^2 (proton_terms.e_sq_with_neighbors) where the set has an E^2 term. Sets: '
+                       '"case1995" (C-H, fitted to DFT with the Haigh-Mallion ring currents; no E^2 term), '
+                       '"buckingham1960" (an estimate for any X-H bond from a model hydrogen atom, confirmed for C-H '
+                       'only; the only published value for N-H, O-H and S-H), "musher1962" (theory for C-H). '
+                       'is_default marks one set per bond: case1995 for C-H, buckingham1960 for the others. The '
+                       'view proton_field_shifts applies every set.',
         'order': 'calibration, bond',
         'columns': [
             ('calibration', S, 'Short name, such as "case1995" (the same name as its ring-current set when they '
                                'were fitted together).'),
-            ('is_default', B, 'The calibration used when the user names none (%s).' % DEFAULT_ELECTRIC_FIELD),
-            ('bond', S, 'proton_terms.bond: "C-H".'),
+            ('is_default', B, 'The calibration used for this bond when the user names none (%s).'
+                              % ', '.join('%s: %s' % item for item in DEFAULT_ELECTRIC_FIELD.items())),
+            ('bond', S, 'proton_terms.bond: "C-H", "N-H", "O-H" or "S-H".'),
             ('a', D, 'Linear coefficient A, esu (statvolt^-1 cm): sigma = A * E_bond.'),
             ('a_sd', D, 'Its uncertainty as published, or null.'),
             ('b_sq', D, 'Coefficient of E^2 (sigma += b_sq * E^2), esu; null where none was checked.'),
@@ -185,10 +227,11 @@ VIEWS = {
         'description': 'View: proton_terms with the ring-current and electric-field shifts in ppm under every '
                        'calibration, one row per proton and ring-current calibration (filter on calibration, or '
                        'is_default). delta_rc_chain and delta_rc_assembly: sign * b * sum(intensity * g) with the '
-                       'chain or assembly g. delta_el: -1e6 * a * (e_bond + e_bond_neighbors), the field of '
-                       'everything but the proton\'s own residue, from the electric-field set of the same name '
-                       'and bond; null where there is none (every N-H and O-H, and calibrations without one). '
-                       'Positive is downfield.',
+                       'chain or assembly g. delta_el: the electric-field shift under the default set for the '
+                       'proton\'s bond (electric_field_calibrations.is_default: case1995 for C-H, buckingham1960 '
+                       'for N-H, O-H, S-H), -1e6 * (a * (e_bond + e_bond_neighbors) + b_sq * e_sq_with_neighbors), '
+                       'the field of everything but the proton\'s own residue; the same under every ring-current '
+                       'calibration (proton_field_shifts has the other sets). Positive is downfield.',
         'columns': [c for c in proton_terms.TABLES['proton_terms']['columns']
                     if c[0] in ('pdb_id', 'model', 'label_asym_id', 'label_seq_id', 'auth_asym_id', 'auth_seq_id',
                                 'ins_code', 'comp_id', 'atom', 'heavy_atom', 'bond', 'proton_kind', 'group_averaged',
@@ -197,7 +240,8 @@ VIEWS = {
             ('is_default', B, 'The default ring-current calibration.'),
             ('delta_rc_chain', D, 'Ring-current shift from the rings of the proton\'s own chain copy, ppm.'),
             ('delta_rc_assembly', D, 'Ring-current shift from the rings of the whole assembly, ppm.'),
-            ('delta_el', D, 'Electric-field shift, ppm, or null.'),
+            ('delta_el', D, 'Electric-field shift under the default set for the bond, ppm.'),
+            ('field_calibration', S, 'The electric-field set delta_el is from.'),
         ],
         'sql': """
 WITH c AS (
@@ -214,10 +258,37 @@ SELECT p.pdb_id, p.model, p.label_asym_id, p.label_seq_id, p.auth_asym_id, p.aut
                        + c.i_trp6 * p.g_trp6_chain + c.i_his * p.g_his_chain) AS delta_rc_chain,
        c.sign * c.b * (c.i_phe * p.g_phe_assembly + c.i_tyr * p.g_tyr_assembly + c.i_trp5 * p.g_trp5_assembly
                        + c.i_trp6 * p.g_trp6_assembly + c.i_his * p.g_his_assembly) AS delta_rc_assembly,
-       -1e6 * e.a * (p.e_bond + p.e_bond_neighbors) AS delta_el
+       -1e6 * (e.a * (p.e_bond + p.e_bond_neighbors) + coalesce(e.b_sq, 0) * p.e_sq_with_neighbors) AS delta_el,
+       e.calibration AS field_calibration
 FROM proton_terms AS p
 JOIN c ON c.proton_kind = p.proton_kind
-LEFT JOIN electric_field_calibrations AS e ON e.calibration = c.calibration AND e.bond = p.bond""",
+LEFT JOIN electric_field_calibrations AS e ON e.is_default AND e.bond = p.bond""",
+    },
+    'proton_field_shifts': {
+        'view': True,
+        'description': 'View: the electric-field shift of every proton in proton_terms under every electric-field '
+                       'set for its bond (electric_field_calibrations), with the linear and E^2 parts apart: '
+                       'delta_el_linear = -1e6 * a * (e_bond + e_bond_neighbors), delta_el_sq = -1e6 * b_sq * '
+                       'e_sq_with_neighbors (null for a set without an E^2 term), delta_el their sum, all from the '
+                       'field of everything but the proton\'s own residue. Positive is downfield.',
+        'columns': [c for c in proton_terms.TABLES['proton_terms']['columns']
+                    if c[0] in ('pdb_id', 'model', 'label_asym_id', 'label_seq_id', 'auth_asym_id', 'auth_seq_id',
+                                'ins_code', 'comp_id', 'atom', 'heavy_atom', 'bond', 'proton_kind', 'group_averaged',
+                                'assembly_id')] + [
+            ('calibration', S, 'electric_field_calibrations.calibration.'),
+            ('is_default', B, 'The default set for this bond.'),
+            ('delta_el_linear', D, 'Shift from the linear term, ppm.'),
+            ('delta_el_sq', D, 'Shift from the E^2 term, ppm; null if the set has none.'),
+            ('delta_el', D, 'Their sum, ppm.'),
+        ],
+        'sql': """
+SELECT p.pdb_id, p.model, p.label_asym_id, p.label_seq_id, p.auth_asym_id, p.auth_seq_id, p.ins_code, p.comp_id,
+       p.atom, p.heavy_atom, p.bond, p.proton_kind, p.group_averaged, p.assembly_id, e.calibration, e.is_default,
+       -1e6 * e.a * (p.e_bond + p.e_bond_neighbors) AS delta_el_linear,
+       -1e6 * e.b_sq * p.e_sq_with_neighbors AS delta_el_sq,
+       -1e6 * (e.a * (p.e_bond + p.e_bond_neighbors) + coalesce(e.b_sq, 0) * p.e_sq_with_neighbors) AS delta_el
+FROM proton_terms AS p
+JOIN electric_field_calibrations AS e ON e.bond = p.bond""",
     },
 }
 
@@ -239,9 +310,9 @@ def ring_rows() -> list[dict]:
 
 
 def field_rows() -> list[dict]:
-    return [dict(calibration=calibration, is_default=calibration == DEFAULT_ELECTRIC_FIELD, bond=bond, a=a, a_sd=sd,
-                 b_sq=None, citation=citation, source=source, verification=verification, notes=notes)
-            for calibration, bond, a, sd, citation, source, verification, notes in FIELD_SETS]
+    return [dict(calibration=calibration, is_default=DEFAULT_ELECTRIC_FIELD.get(bond) == calibration, bond=bond, a=a,
+                 a_sd=sd, b_sq=b_sq, citation=citation, source=source, verification=verification, notes=notes)
+            for calibration, bond, a, sd, b_sq, citation, source, verification, notes in FIELD_SETS]
 
 
 def _create(con, name: str, rows: list) -> None:
