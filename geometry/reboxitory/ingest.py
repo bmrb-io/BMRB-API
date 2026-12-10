@@ -13,6 +13,7 @@ symlink to the release the API serves; it is switched only once a release is com
 import collections
 import concurrent.futures
 import datetime
+import itertools
 import json
 import logging
 import os
@@ -33,7 +34,7 @@ from reboxitory.archive import Archive
 from reboxitory.bmrb import RESIDUE_MAP_SQL, SET_NAME as BMRB_SET, BmrbLinks, bmrb_entities_table, build_maps
 from reboxitory.chemistry import CH_BOND_LENGTH, NH_BOND_LENGTH
 from reboxitory.config import CONTACT_CUTOFF, RING_CURRENT_CUTOFF, SASA_CONTEXT, SASA_PROBE, Settings
-from reboxitory.hydrogens import REDUCE_FLAGS, reduce_version
+from reboxitory.hydrogens import REDUCE_FLAGS, ReduceLimitError, reduce_version
 from reboxitory.dssp import prepare_data_dir
 from reboxitory.schema import TABLES, arrow_schema
 from reboxitory.sets import SetChain
@@ -91,9 +92,16 @@ def _process(job: tuple) -> dict:
     pdb_id, source, relative, work, mkdssp, dssp_dir, reduce, key = job
     started = time.time()
     try:
-        result = process_entry(pdb_id, Path(source), mkdssp, Path(dssp_dir) if dssp_dir else None,
-                               ReduceSettings(**reduce) if reduce else None)
-        entry = result['entry']
+        try:
+            result = process_entry(pdb_id, Path(source), mkdssp, Path(dssp_dir) if dssp_dir else None,
+                                   ReduceSettings(**reduce) if reduce else None)
+            entry = result['entry']
+        except ReduceLimitError as error:
+            # Too large for Reduce (PDB format, or its time limit): hydrogens placed on the heavy atoms
+            #  instead, which entries.hydrogens ("built") and entries.error record
+            result = process_entry(pdb_id, Path(source), mkdssp, Path(dssp_dir) if dssp_dir else None, None)
+            entry = result['entry']
+            entry['error'] = '; '.join(filter(None, ['Hydrogens placed without Reduce: %s' % error, entry.get('error')]))
     except NoProteinChains as error:
         result = {table: [] for table in ENTRY_TABLES}
         entry = {'pdb_id': pdb_id, 'status': 'skipped', 'error': str(error)}
@@ -113,7 +121,8 @@ def _cached(work: Path, key: dict) -> Optional[dict]:
     except (OSError, ValueError):
         return None
     # Failures are tried again; an entry without protein chains won't have any until its file changes
-    if entry.get('status') in ('ok', 'skipped') and entry.get('cache_key') == key:
+    if entry.get('status') in ('ok', 'skipped') and entry.pop('cache_key', None) == key:
+        # Without its key, which is large and not needed again: 230,000 of them would take ~0.5 GB
         return entry
     return None
 
@@ -158,7 +167,11 @@ def process_entries(settings: Settings, pdb_ids: list[str], force: bool = False,
     for pdb_id in pdb_ids:
         source = archive.entry_path(pdb_id)
         if source is None:
-            results[pdb_id] = {'pdb_id': pdb_id, 'status': 'error', 'error': 'Not found in the archive',
+            # Such as an obsolete entry still listed in a set: it gets no rows, whatever the work cache holds
+            error = 'Not found in the archive'
+            if archive.obsolete_path(pdb_id):
+                error += ' (obsolete: it is in the archive\'s obsolete directory)'
+            results[pdb_id] = {'pdb_id': pdb_id, 'status': 'error', 'error': error,
                                'pipeline_version': PIPELINE_VERSION, 'processed_at': utc_now().isoformat()}
             continue
         relative = archive.relative(source)
@@ -175,28 +188,92 @@ def process_entries(settings: Settings, pdb_ids: list[str], force: bool = False,
     logger.info('%d entries: %d reused from the work cache, %d to process, %d not in the archive',
                 len(pdb_ids), len(results) - missing, len(jobs), missing)
     if jobs:
-        started, done, failed, skipped = time.time(), 0, 0, 0
-        with concurrent.futures.ProcessPoolExecutor(max_workers=settings.workers, max_tasks_per_child=200) as pool:
-            for entry in pool.map(_process, jobs, chunksize=4):
-                results[entry['pdb_id']] = entry
-                done += 1
-                if entry['status'] == 'skipped':
-                    skipped += 1
-                    logger.debug('%s skipped: %s', entry['pdb_id'], entry['error'])
-                elif entry['status'] != 'ok':
-                    failed += 1
-                    logger.warning('%s: %s', entry['pdb_id'], entry['error'])
-                if done % 100 == 0 or done == len(jobs):
-                    elapsed = time.time() - started
-                    logger.info('Processed %d/%d (%d failed, %d without protein chains), %.0f s elapsed, about %.0f s '
-                                'left', done, len(jobs), failed, skipped, elapsed,
-                                elapsed / done * (len(jobs) - done))
+        started, counts = time.time(), collections.Counter()
+
+        def report(entry: dict) -> None:
+            entry.pop('cache_key', None)
+            results[entry['pdb_id']] = entry
+            counts['done'] += 1
+            if entry['status'] == 'skipped':
+                counts['skipped'] += 1
+                logger.debug('%s skipped: %s', entry['pdb_id'], entry['error'])
+            elif entry['status'] != 'ok':
+                counts['failed'] += 1
+                logger.warning('%s: %s', entry['pdb_id'], entry['error'])
+            done = counts['done']
+            if done % 1000 == 0 or done == len(jobs) or (done % 100 == 0 and len(jobs) < 10000):
+                elapsed = time.time() - started
+                logger.info('Processed %d/%d (%d failed, %d without protein chains), %.0f s elapsed, about %.0f s '
+                            'left', done, len(jobs), counts['failed'], counts['skipped'], elapsed,
+                            elapsed / done * (len(jobs) - done))
+
+        run_jobs(jobs, settings.workers, report)
     summary = collections.Counter(e['status'] for e in results.values())
     logger.info('%d ok, %d failed, %d skipped (no protein chains)', summary['ok'], summary['error'], summary['skipped'])
+    if use_reduce:
+        built = sum(1 for e in results.values() if e['status'] == 'ok' and e.get('hydrogens') == 'built')
+        if built:
+            logger.info('  %6d ok with hydrogens placed without Reduce (too large for it; see entries.error)', built)
     errors = collections.Counter(_error_kind(e['error']) for e in results.values() if e['status'] == 'error')
     for kind, count in errors.most_common(10):
         logger.info('  %6d failed: %s', count, kind)
     return results
+
+
+def _died(job: tuple) -> dict:
+    """ The entry of a job whose worker process died (killed for using too much memory, say). """
+
+    pdb_id, source, relative, work, _, _, _, key = job
+    entry = {'pdb_id': pdb_id, 'status': 'error', 'source_file': relative, 'source_mtime': key['source_mtime'],
+             'error': 'The worker process died while processing this entry (out of memory?)',
+             'processed_at': utc_now().isoformat(), 'pipeline_version': PIPELINE_VERSION, 'cache_key': key}
+    _write_entry(Path(work), {table: [] for table in ENTRY_TABLES}, entry)
+    return entry
+
+
+def _run_pool(jobs: list, workers: int, report, function=None) -> tuple[list, list]:
+    """ Runs the jobs in a process pool, at most twice as many submitted as there are workers, and
+    reports each entry. If a worker process dies, the pool breaks: returns (the jobs submitted but
+    not reported, which one of killed it; the jobs not submitted). Both are empty otherwise. """
+
+    function = function or _process
+    queue, in_flight = iter(jobs), {}
+    with concurrent.futures.ProcessPoolExecutor(max_workers=workers, max_tasks_per_child=200) as pool:
+        while True:
+            for job in itertools.islice(queue, max(0, 2 * workers - len(in_flight))):
+                in_flight[pool.submit(function, job)] = job
+            if not in_flight:
+                return [], []
+            done, _ = concurrent.futures.wait(in_flight, return_when=concurrent.futures.FIRST_COMPLETED)
+            broken = False
+            for future in done:
+                try:
+                    entry = future.result()
+                except concurrent.futures.process.BrokenProcessPool:
+                    broken = True
+                    continue
+                del in_flight[future]
+                report(entry)
+            if broken:
+                return list(in_flight.values()), list(queue)
+
+
+def run_jobs(jobs: list, workers: int, report, function=None) -> None:
+    """ Runs every job, reporting each entry. A worker process that dies (the kernel kills the largest
+    process when memory runs out) breaks the pool and every job in it: those jobs are then run again
+    one at a time, so that the one that kills its worker again is reported as an error and the
+    others are processed, and the rest go on in a new pool. """
+
+    pending = list(jobs)
+    while pending:
+        suspects, pending = _run_pool(pending, workers, report, function)
+        if suspects:
+            logger.warning('A worker process died; running the %d entries it may have been processing one at a time',
+                           len(suspects))
+        for job in suspects:
+            again, _ = _run_pool([job], 1, report, function)
+            if again:
+                report(_died(job))
 
 
 def _error_kind(error: str) -> str:
@@ -328,8 +405,10 @@ SELECT * FROM (
         for step in release_steps():
             started = time.time()
             step.run(context)
-            missing = [t for t in step.tables
-                       if not con.execute('SELECT count(*) FROM duckdb_tables() WHERE table_name = ?', [t]).fetchall()[0][0]]
+            # A definition marked 'view' is a view over other tables
+            missing = [t for t, d in step.tables.items() if not con.execute(
+                'SELECT count(*) FROM %s WHERE %s = ?' % (('duckdb_views()', 'view_name') if d.get('view')
+                                                          else ('duckdb_tables()', 'table_name')), [t]).fetchall()[0][0]]
             if missing:
                 raise RuntimeError('Release step %s did not create %s' % (step.name, ', '.join(missing)))
             logger.info('Release step %s: %s, in %.0f s', step.name,
@@ -365,7 +444,7 @@ SELECT * FROM (
         con.execute('CREATE TABLE release_info (key VARCHAR, value VARCHAR)')
         con.executemany('INSERT INTO release_info VALUES (?, ?)',
                         [[k, json.dumps(v) if not isinstance(v, str) else v] for k, v in info.items()])
-        for table in list(TABLES) + ['release_info']:
+        for table in [t for t in TABLES if not TABLES[t].get('view')] + ['release_info']:
             con.execute("COPY %s TO '%s' (FORMAT parquet, COMPRESSION zstd)"
                         % (table, building / 'parquet' / ('%s.parquet' % table)))
         con.execute('CHECKPOINT')

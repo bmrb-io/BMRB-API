@@ -538,7 +538,8 @@ def process_entry(pdb_id: str, path: Path, mkdssp: Optional[str], dssp_data_dir:
         raise NoProteinChains()
     flips, built = {}, reduce is None
     if reduce is not None:
-        flips = add_reduce_hydrogens(structure, reduce.reduce, reduce.het_dict, reduce.timeout)
+        flips = add_reduce_hydrogens(structure, reduce.reduce, reduce.het_dict, reduce.timeout,
+                                     context=entry_file.hetero)
     chains = collect_chains(structure)
     polymer = {chain.subchain: chain for chain in chains}
     protein_chains = [chain for chain in chains if chain.is_protein]

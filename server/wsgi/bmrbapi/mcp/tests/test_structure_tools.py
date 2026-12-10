@@ -1,6 +1,6 @@
 #!/usr/bin/env python3
-""" Tests for the structure geometry tools and the (unregistered) /reboxitory endpoints, with Reboxitory's HTTP
-responses mocked: what is sent to it, what comes back, and how its errors and outages surface.
+""" Tests for the structure geometry tools, through MCP and /beta, with Reboxitory's HTTP responses
+mocked: what is sent to it, what comes back, and how its errors and outages surface.
 
 Run from server/wsgi:  python -m unittest discover -s bmrbapi/mcp/tests -t .
 
@@ -8,21 +8,19 @@ Needs no database or Redis. (Reboxitory has tests of its own, against real struc
 """
 
 import contextlib
+import copy
 import json
 import logging
 import unittest
 from unittest import mock
 
 import requests
-from flask import Flask
 
 from bmrbapi import application
-from bmrbapi.exceptions import APIException
 from bmrbapi.mcp import TOOLS
 from bmrbapi.mcp.server import instructions
 from bmrbapi.mcp.tools import structures
 from bmrbapi.utils.configuration import configuration
-from bmrbapi.views.reboxitory import reboxitory_endpoints
 
 RELEASE = {'release_id': '20261207T000000Z', 'built_at': '2026-12-07T00:00:00+00:00', 'pipeline_version': 1,
            'sets': {'pisces': 'cullpdb_pc25.0_res0.0-2.0_len40-10000_R0.25_Xray_d2026_11_11_chains9228'}}
@@ -239,48 +237,66 @@ class TestSqlAndEntries(StructureToolsTestCase):
         self.assertTrue(self.mcp('get_structure_geometry', {'pdb_id': '1UBQ', 'entry_id': '15000'})['isError'])
 
 
-class TestRestEndpoints(StructureToolsTestCase):
-    """ The /reboxitory REST endpoints are not offered (Reboxitory is alpha, MCP only), but their code is
-    kept; it is tested here on an application of its own. """
+class TestBetaEndpoints(StructureToolsTestCase):
+    """ The structure tools at /beta/<name> (bmrbapi.views.beta): only when configured, with the geometry
+    service's errors and outages mapped to HTTP statuses. """
 
-    def setUp(self):
-        super().setUp()
-        app = Flask(__name__)
-        app.register_blueprint(reboxitory_endpoints)
-        app.register_error_handler(APIException, lambda error: error.to_response())
-        self.rest = app.test_client()
+    def answer(self, body: dict):
+        """ Reboxitory answers every request with a fresh copy of body (the tools pop keys from it). """
+        self.requests.side_effect = lambda *args, **kwargs: response(200, copy.deepcopy(body))
 
-    def test_not_served_by_the_api(self):
-        for path in ('/reboxitory/status', '/reboxitory/entry/1UBQ'):
-            self.assertEqual(self.client.get(path).status_code, 404)
-        self.assertEqual(self.client.post('/reboxitory/sql', json={'sql': 'SELECT 1'}).status_code, 404)
+    def test_listed_only_when_registered(self):
+        listed = {t['name'] for t in self.client.get('/beta/').json['tools']}
+        self.assertTrue(set(structures.TOOL_NAMES) <= listed)
+        for name in structures.TOOL_NAMES:
+            TOOLS.pop(name)
+        listed = {t['name'] for t in self.client.get('/beta/').json['tools']}
+        self.assertFalse(set(structures.TOOL_NAMES) & listed)
+        self.assertEqual(self.client.get('/beta/query_structure_geometry').status_code, 404)
         self.requests.assert_not_called()
 
-    def test_entry_passes_through(self):
-        body = {'entry': {'pdb_id': '1UBQ'}, 'chains': [], 'release': RELEASE}
-        self.requests.return_value = response(200, body)
-        reply = self.rest.get('/reboxitory/entry/1UBQ?include=rings&chain=A')
-        self.assertEqual(reply.status_code, 200)
-        self.assertEqual(reply.json, body)
-        self.assertEqual(self.sent()[3], [('include', 'rings'), ('chain', 'A')])
+    def test_result_matches_mcp(self):
+        self.answer({'columns': ['n'], 'rows': [[7]], 'row_count': 1, 'truncated': False, 'elapsed_ms': 3,
+                     'release': RELEASE})
+        arguments = {'sql': 'SELECT count(*) AS n FROM rings', 'max_rows': 5}
+        rest = self.client.post('/beta/query_structure_geometry', json=arguments)
+        self.assertEqual(rest.status_code, 200)
+        rest, mcp = rest.get_json(), self.mcp('query_structure_geometry', arguments)['structuredContent']
+        for result in (rest, mcp):
+            result['provenance']['snapshot'].pop('queried_at')
+        self.assertEqual(rest, mcp)
+        # And by GET, with the same arguments as query parameters
+        got = self.client.get('/beta/query_structure_geometry?sql=SELECT%20count(*)%20AS%20n%20FROM%20rings'
+                              '&max_rows=5')
+        self.assertEqual(got.status_code, 200)
+        self.assertEqual(self.sent()[2], {'sql': 'SELECT count(*) AS n FROM rings', 'max_rows': 5})
 
-    def test_errors_keep_their_status_and_message(self):
-        self.requests.return_value = response(404, {'error': '9ZZZ is not in this release.'})
-        reply = self.rest.get('/reboxitory/entry/9ZZZ')
-        self.assertEqual((reply.status_code, reply.json['error']), (404, '9ZZZ is not in this release.'))
+    def test_get_with_arrays_and_null(self):
+        self.answer({'counting_unit': 'one residue', 'histogram_bins': None, 'groups': [], 'request': {},
+                     'release': RELEASE})
+        reply = self.client.get('/beta/residue_exposure_stats?residues=PHE&residues=TYR&set_name=null'
+                                '&histogram=true&exposed_threshold=0.3')
+        self.assertEqual(reply.status_code, 200, reply.json)
+        body = self.sent()[2]
+        self.assertEqual((body['residues'], body['scope'], body['histogram'], body['exposed_threshold']),
+                         (['PHE', 'TYR'], {'set_name': None}, True, 0.3))
+        self.assertEqual(self.client.get('/beta/residue_exposure_stats?residues=["TRP"]&group_by=["comp_id","dssp"]')
+                         .status_code, 200)
+        self.assertEqual((self.sent()[2]['residues'], self.sent()[2]['group_by']), (['TRP'], ['comp_id', 'dssp']))
 
-        self.requests.side_effect = requests.Timeout('slow')
-        reply = self.rest.post('/reboxitory/sql', json={'sql': 'SELECT 1'})
+    def test_service_errors_keep_their_status_and_message(self):
+        self.requests.return_value = response(400, {'error': 'Catalog Error: Table with name nope does not exist!'})
+        reply = self.client.post('/beta/query_structure_geometry', json={'sql': 'SELECT * FROM nope'})
+        self.assertEqual(reply.status_code, 400)
+        self.assertEqual(reply.json['error'], self.mcp('query_structure_geometry',
+                                                       {'sql': 'SELECT * FROM nope'})['content'][0]['text'])
+
+    def test_an_outage_is_503(self):
+        self.requests.side_effect = requests.ConnectionError('refused')
+        reply = self.client.post('/beta/query_structure_geometry', json={'sql': 'SELECT 1'})
         self.assertEqual(reply.status_code, 503)
         self.assertIn('not reachable', reply.json['error'])
-
-    def test_post_body(self):
-        self.requests.return_value = response(200, {'groups': [], 'release': RELEASE})
-        reply = self.rest.post('/reboxitory/exposure', json={'residues': ['TRP']})
-        self.assertEqual(reply.status_code, 200)
-        self.assertEqual(self.sent()[2], {'residues': ['TRP']})
-        self.assertEqual(self.rest.post('/reboxitory/nh_pi', data='[1, 2]', content_type='application/json')
-                         .status_code, 400)
+        self.assertEqual(reply.headers.get('Retry-After'), '5')
 
 
 class TestNotConfigured(StructureToolsTestCase):
