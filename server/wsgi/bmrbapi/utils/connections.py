@@ -56,8 +56,11 @@ def _get_pool(ets: bool = False, write_access: bool = False) -> ConnectionPool:
                 dbname=configuration['postgres']['database'],
                 port=configuration['postgres']['port'],
             )
-        _pools[key] = ConnectionPool(conninfo, min_size=2, max_size=20, open=True)
-        logger.info("Created connection pool '%s' (min=2, max=20)", key)
+        # Every process that uses these pools (uWSGI workers, reload workers) is single threaded, so it needs one
+        # connection at a time; the headroom above that is only for nested PostgresConnection blocks. One pool is
+        # made per process, so the sizes here are multiplied by the number of processes against max_connections.
+        _pools[key] = ConnectionPool(conninfo, min_size=1, max_size=4, open=True)
+        logger.info("Created connection pool '%s' (min=1, max=4)", key)
     return _pools[key]
 
 

@@ -121,8 +121,10 @@ opt.add_option("--flush", action="store_true", dest="flush", default=False,
                help="Flush all keys in the DB prior to reloading. This will interrupt service until the DB is rebuilt! "
                     "(So only use it on the staging DB.)")
 opt.add_option("--verbose", action="store_true", dest="verbose", default=False, help="Be verbose")
-opt.add_option("--processors", action="store", dest="processors", type="int", default=None,
-               help="Number of processors to use for multiprocessing. Defaults to all available processors.")
+# Each worker process holds its own Postgres connection, so the default is capped to stay within max_connections
+opt.add_option("--processors", action="store", dest="processors", type="int", default=min(os.cpu_count() or 1, 32),
+               help="Number of processors to use for multiprocessing. Defaults to the number of available "
+                    "processors, at most 32, since each one holds a Postgres connection.")
 # Parse the command line input
 (options, cmd_input) = opt.parse_args()
 
