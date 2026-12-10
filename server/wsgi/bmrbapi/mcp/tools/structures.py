@@ -48,7 +48,8 @@ SCOPE_PROPERTIES = {
 }
 
 METHOD_NOTES = [
-    'Computed by Reboxitory from wwPDB mmCIF files: model 1 (ring_protons: every model), first alternate '
+    'Computed by Reboxitory from wwPDB mmCIF files: model 1 unless a table has a model column (ring_protons, '
+    'sidechains, protonation, proton_terms and the ensemble tables cover every model), first alternate '
     'conformation, polymer chains only (ligands and water left out).',
     'Hydrogens come from Reduce (-NUClear -FLIP: nuclear positions; Asn/Gln/His flipped where Reduce chose to, '
     'recorded in residues.reduce_flipped and reduce_flip_category), not from the files; PDB/IUPAC names.',
@@ -383,6 +384,12 @@ def register() -> None:
             'order parameter), backbone (N, CA, C coordinates per residue and model); structure_pairs (each NMR '
             'chain against X-ray/EM chains of its 95 % sequence cluster: aligned residues, CA and backbone RMSD, '
             'full and core, model 1 and mean over models; capped per NMR entity, n_partners_method counts all). '
+            'Shift terms: proton_terms (every hydrogen of every model: ring-current factors g_<ring>_<chain|assembly>, '
+            'the electric field along the X-H bond from ff14SB charges, the nearest oxygen acceptor), '
+            'ring_current_calibrations (case1995 = default, shiftx2003, christensen2010: intensity per ring type '
+            'and B, each with its citation and how it was checked), electric_field_calibrations (Case 1995, C-H only) '
+            'and the view proton_shift_terms (ring-current and field shifts in ppm under every calibration, '
+            'positive downfield; filter on calibration or is_default). '
             'release_info (key, value; values other than text are JSON) says how the release was built: tool '
             'versions, parameters, sets and row counts. Aggregate in SQL rather than fetching rows.'),
         input_schema={

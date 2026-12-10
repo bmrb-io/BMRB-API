@@ -60,13 +60,13 @@ Principles:
 | B | Non-polymer atoms and recorded links | `geometry-bc-interactions` | done, merged (untested with Reduce) |
 | C | Interactions | `geometry-bc-interactions` | done, merged (untested with Reduce) |
 | D | Side-chain groups, chi angles, rotamers | `geometry-di-sidechains` | done, merged (untested with Reduce) |
-| E | Shift terms per proton, calibrations | `geometry-e-shift-terms` | in progress |
+| E | Shift terms per proton, calibrations | `geometry-e-shift-terms` | done, merged (untested with Reduce) |
 | F | BMRB shifts in the geometry database, reference shifts | `geometry-f-shifts` | done, merged (not yet run against production Postgres) |
 | G | Ensembles, cross-entry comparisons | `geometry-g-ensembles` | done, merged (full scale untested) |
 | H | NMR restraints | `geometry-h-restraints` | in progress |
 | I | Deposited protonation states | `geometry-di-sidechains` | done, merged (untested with Reduce) |
 | J | MCP and `/beta` REST endpoints, documentation | `geometry-j-beta-api` | done, merged |
-| K | Integration, deployment, first full ingest | `geometry` | in progress: A–D, F, G, I, J merged |
+| K | Integration, deployment, first full ingest | `geometry` | in progress: A–G, I, J merged; H running |
 
 ---
 
@@ -727,12 +727,12 @@ branch (none of it deployed yet, and nothing yet run with Reduce or at full scal
 | 11 | Arg/Lys salt bridges; buried and unpaired; shifts | C + F | yes |
 | 12 | Asn/Gln NH2: exposure, H-bonds; vs CH2/NH2 shifts and NH2 proton differences | C + D + F | yes |
 | 13 | Glu/Asp buried H-bonds and salt bridges; shifts | C + F | yes |
-| 14 | Atoms with ring-current shift > X ppm vs their shifts | E + F | aromatic protons only (E in progress) |
+| 14 | Atoms with ring-current shift > X ppm vs their shifts | E + F | yes (`proton_shift_terms`) |
 | 15 | Side-chain order parameters | G (ensemble S²), F (shift-based), BMRB's measured S² | partly (`bond_order`: ensemble S² of N-H, CA-HA, CA-CB, methyl axes; BMRB measured S² not loaded) |
 | 16 | Buried side chains by rotamer; shifts and intra-residue NOEs per rotamer | D + F + H | rotamers and shifts yes; NOEs not yet (H) |
-| 17 | Shifts with random-coil, neighbour and secondary-structure effects removed; the rest from ring currents, H-bonds, electrostatics | E + F | random coil yes; rest needs E |
+| 17 | Shifts with random-coil, neighbour and secondary-structure effects removed; the rest from ring currents, H-bonds, electrostatics | E + F | yes (random coil, ring currents, C-H field; N-H field needs a coefficient) |
 | 18 | His protonation vs shifts; consistent across models; metal sites | B + C + I + F | yes |
-| R | Ring flips in slow exchange explained by ring currents? | `ring_protons` + E (calibrations) + F | geometry yes; calibrations in E |
+| R | Ring flips in slow exchange explained by ring currents? | `ring_protons` + E (calibrations) + F | yes (`proton_shift_terms`, three calibrations) |
 
 ## Decisions
 
@@ -754,6 +754,13 @@ branch (none of it deployed yet, and nothing yet run with Reduce or at full scal
   request; no BLAST links; slow exchange is defined by the caller's parameters.
 
 ## Open questions
+
+- (E) Metal ions and ligands carry no charge in the field terms; a metal's field is large. Add them?
+- (E) N-H, O-H and E² field coefficients need a checked source (Buckingham 1960, Sitkoff & Case
+  1997, Ösapay & Case 1991). For the PI.
+- (E) `proton_terms` for the whole PDB is ~10^9 rows (~45 GB Parquet, ~20 CPU-hours). If too much,
+  cap the models of large ensembles first.
+- (E, done at merge) Views are no longer counted at release time (`counts` leaves them out).
 
 - (G) `backbone` for every residue of the PDB is ~4.5 GB per release: keep it all, CA only, or only
   clusters with an NMR entry?

@@ -100,7 +100,8 @@ def tables():
     for name, table in described.items():
         table['rows'] = counts.get(name)
     return {'tables': described, 'release': _release_block(),
-            'notes': ['Rows describe model 1 of each entry (ring_protons: every model), first alternate conformation, '
+            'notes': ['Rows describe model 1 of each entry unless a table has a model column (ring_protons, sidechains, '
+                      'protonation, proton_terms, ensemble tables: every model), first alternate conformation, '
                       'ligands and water left out. Hydrogens come from Reduce (entries.hydrogens).',
                       'Join residues, rings, donors and contacts to chain_sets on (pdb_id, auth_asym_id) to restrict '
                       'to a non-redundant set: "pisces" (X-ray only), "cluster95" or "cluster30" (one chain per '

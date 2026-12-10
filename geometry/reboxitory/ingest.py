@@ -412,10 +412,13 @@ SELECT * FROM (
             if missing:
                 raise RuntimeError('Release step %s did not create %s' % (step.name, ', '.join(missing)))
             logger.info('Release step %s: %s, in %.0f s', step.name,
-                        ', '.join('%s %d' % (t, con.execute('SELECT count(*) FROM %s' % t).fetchall()[0][0])
-                                  for t in step.tables), time.time() - started)
+                        ', '.join('%s %s' % (t, 'view' if d.get('view') else
+                                             con.execute('SELECT count(*) FROM %s' % t).fetchall()[0][0])
+                                  for t, d in step.tables.items()), time.time() - started)
 
-        counts = {table: con.execute('SELECT count(*) FROM %s' % table).fetchone()[0] for table in TABLES}
+        # Not views: counting one runs its whole join (proton_shift_terms: ~10^9 rows), and it has no size
+        counts = {table: con.execute('SELECT count(*) FROM %s' % table).fetchone()[0] for table in TABLES
+                  if not TABLES[table].get('view')}
         sets = {}
         for set_name, source, chains, entries in con.execute(
                 'SELECT set_name, any_value(source), count(*), count(DISTINCT pdb_id) FROM chain_sets '
