@@ -17,13 +17,12 @@ class Settings:
     #  Default: <data_dir>/pisces
     pisces_dir: Optional[Path] = field(default_factory=lambda: Path(os.environ['REBOXITORY_PISCES_DIR'])
                              if os.environ.get('REBOXITORY_PISCES_DIR') else None)
-    # BMRB-PDB links with BMRB entity sequences (a URL or file) to process along with any other sets
+    # BMRB-PDB links with BMRB entity sequences to process along with any other sets: "postgres" (read
+    #  from BMRB's database, below), or a JSON file (or URL) of the same document
     bmrb_links: str = field(default_factory=lambda: os.environ.get('REBOXITORY_BMRB_LINKS', ''))
-    # The BMRB API's key for Reboxitory (its configuration's "internal-api-keys"), sent with the
-    #  request for those links: the endpoint isn't public, and answers only local addresses otherwise
-    bmrb_api_key: str = field(default_factory=lambda: os.environ.get('REBOXITORY_BMRB_API_KEY', ''))
     # The BMRB API's configuration file (its "postgres" settings), for reading BMRB's database
-    #  directly: the BMRB links ("--bmrb postgres") and the shifts (reboxitory.bmrb_db)
+    #  directly: the BMRB links ("--bmrb postgres") and the shifts (reboxitory.bmrb_db,
+    #  stages/bmrb_shifts.py)
     bmrb_api_config: Path = field(default_factory=lambda: Path(os.environ.get('BMRB_API_CONFIG',
                                                                               '/config/configuration.json')))
     mkdssp: str = field(default_factory=lambda: os.environ.get('REBOXITORY_MKDSSP', 'mkdssp'))

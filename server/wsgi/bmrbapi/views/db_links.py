@@ -2,7 +2,6 @@ from flask import Blueprint, Response, request, jsonify
 
 import bmrbapi.views.sql.db_links as sql_statements
 from bmrbapi.exceptions import RequestException
-from bmrbapi.utils.decorators import require_local_or_key
 from bmrbapi.utils.connections import PostgresConnection
 
 # Set up the blueprint
@@ -75,25 +74,6 @@ def bmrb_pdb_map():
     """ Returns a list of the BMRB-PDB mappings."""
 
     return mapping_helper('bmrb_pdb')
-
-
-@db_endpoints.route('/mappings/bmrb/pdb/sequences')
-@require_local_or_key('reboxitory')
-def bmrb_pdb_sequences_internal():
-    """ For Reboxitory, which maps BMRB residues onto PDB structures; only from local addresses
-    (configuration "local-ips") or with Reboxitory's key (the X-BMRB-API-Key header; configuration
-    "internal-api-keys"), and left out of the endpoint list, for now. Every exact (deposited
-    together) and author (named by the depositors) BMRB<->PDB link: "links" lists each at the level
-    it is known (entity_id is null for a link of the whole entry), and "entities" the residues of
-    every protein entity of the linked BMRB entries, by Comp_index_ID. The BLAST links are left
-    out: that search has not been rerun in years. """
-
-    with PostgresConnection(real_dict_cursor=True) as cur:
-        cur.execute(sql_statements.bmrb_pdb_sequence_links)
-        links = cur.fetchall()
-        cur.execute(sql_statements.bmrb_pdb_sequence_entities)
-        entities = cur.fetchall()
-    return jsonify({'links': links, 'entities': entities})
 
 
 @db_endpoints.route('/protein/uniprot')

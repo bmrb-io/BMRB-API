@@ -5,7 +5,7 @@ import json
 import logging
 import sys
 
-from reboxitory.bmrb import SET_NAME as BMRB_SET, bmrb_request_headers, parse_bmrb_links
+from reboxitory.bmrb import SET_NAME as BMRB_SET, links_from_document, parse_bmrb_links
 from reboxitory.config import Settings
 from reboxitory.sets import DEFAULT_PISCES_PATTERN, parse_id_list, parse_pisces, read_source, resolve_pisces
 
@@ -44,13 +44,15 @@ def _ingest(args, settings: Settings) -> int:
         set_texts['%s-%s' % (set_name, name)] = text
 
     if bmrb_source == 'postgres':
-        from reboxitory.bmrb_db import read_links
+        from reboxitory.bmrb_db import describe_source, read_links_document
 
-        bmrb = read_links(settings)
-        set_texts['bmrb-links.json'] = json.dumps({'links': bmrb.links}, default=str)
+        # Saved with the release in the form --bmrb FILE reads, so the release can be rebuilt offline
+        document = read_links_document(settings)
+        bmrb = links_from_document(document, describe_source(settings))
+        set_texts['bmrb-links.json'] = json.dumps(document)
         logging.info('BMRB links: %d links to %d PDB entries', len(bmrb.links), len(bmrb.pdb_ids()))
     elif bmrb_source:
-        text, name = read_source(bmrb_source, bmrb_request_headers(bmrb_source, settings.bmrb_api_key))
+        text, name = read_source(bmrb_source)
         bmrb = parse_bmrb_links(text, source=name)
         set_texts['bmrb-links.json'] = text
         logging.info('BMRB links: %d links to %d PDB entries', len(bmrb.links), len(bmrb.pdb_ids()))
@@ -113,8 +115,8 @@ def main(argv=None) -> int:
                              'chain ("1ABC" or "1ABC A"). Repeatable.')
     ingest.add_argument('--bmrb', metavar='FILE_OR_URL',
                         help='BMRB-PDB links with BMRB entity sequences: "postgres" to read them from BMRB\'s '
-                             'database (BMRB_API_CONFIG), or the BMRB API\'s /mappings/bmrb/pdb/sequences, '
-                             'or a file saved from it. Every linked PDB entry is processed, BMRB residues are mapped '
+                             'database (BMRB_API_CONFIG), or a JSON file of the same (such as the '
+                             'sets/bmrb-links.json an earlier release saved). Every linked PDB entry is processed, BMRB residues are mapped '
                              'onto PDB residues, and the "bmrb" set is made. Default: REBOXITORY_BMRB_LINKS, if set. '
                              'Given here, it replaces the default PISCES list unless --pisces is given too.')
     ingest.add_argument('--all', action='store_true',

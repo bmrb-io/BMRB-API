@@ -209,31 +209,78 @@ live.
 
 ## F. BMRB shifts in the geometry database, reference shifts
 
-**Status:** stubbed: `reboxitory/bmrb_db.py`, `stages/bmrb_shifts.py`,
-`stages/reference_shifts.py`; `ingest --bmrb postgres` calls `bmrb_db.read_links`.
+**Status:** done on `geometry-f-shifts`, tested (fixture Postgres, and the real archive of
+2026-12-04 loaded from BMRB's relational CSVs). `--bmrb postgres` reads links from BMRB's database;
+the API's `/mappings/bmrb/pdb/sequences` and service key are gone. Release steps `bmrb_shifts` and
+`reference_shifts` are ENABLED. Not yet run with DSSP or Reduce, nor on the production database.
 **Serves:** the shift side of nearly every question: 1, 2, 5, 6, 10-18.
 
 Shifts are copied into the geometry database at release time (BMRB releases weekly anyway), so
 any shift can be joined to any geometry in one SQL query through `bmrb_residue_map`, instead of
 a tool per question joining across two databases (decided 2026-12-09).
 
-- [ ] `bmrb_db.connect/read_links`: read the BMRB-PDB links and entity sequences straight from
-      BMRB's PostgreSQL with the API's `configuration.json` (`BMRB_API_CONFIG`), read-only; the
-      same rows the API's `/mappings/bmrb/pdb/sequences` gives.
-- [ ] Then remove that endpoint and the service-key mechanism (`require_local_or_key`,
-      `has_service_key`, `internal-api-keys`, `X-BMRB-API-Key`) from the API, and the key and
-      header code from `reboxitory` (`bmrb_request_headers`, `bmrb_api_key`), with their tests
-      and documentation.
-- [ ] `bmrb_shifts` and `bmrb_shift_lists`: every assigned shift of protein entities, and each
-      shift list's conditions (temperature, pH, pressure, ionic strength; spectrometer fields if
-      cheap), keeping list identity and ambiguity codes.
-- [ ] `random_coil_shifts`: a published random-coil table with neighbour corrections (licence
-      and citation checked).
-- [ ] `shift_statistics`: mean and SD by residue, atom and DSSP class of the mapped residue,
-      from this release's data, so "unusual" can be a z-score.
-- [ ] Views for comparing paired protons: geminal pairs (CH2, NH2, Val/Leu methyls) and the two
-      sides of aromatic rings, with both ambiguity codes, so stereo-assignment is a visible
-      choice.
+- [x] `bmrb_db.connect/read_links`: read the BMRB-PDB links and entity sequences straight from
+      BMRB's PostgreSQL with the API's `configuration.json` (`BMRB_API_CONFIG`), read-only
+      (read-only session, one REPEATABLE READ snapshot). Checked identical to the endpoint's
+      output on the real archive (14,094 links, 10,274 entities). The links document is saved
+      with each release as `sets/bmrb-links.json`; `--bmrb FILE` reads it back (offline runs).
+- [x] Removed the endpoint and the service-key mechanism from the API (`bmrb_pdb_sequences_internal`,
+      its SQL, `require_local_or_key`, `has_service_key`, `API_KEY_HEADER`, `test_access.py`, the
+      endpoint test) and the key/header code from `reboxitory` (`bmrb_request_headers`,
+      `bmrb_api_key`, `API_KEY_HEADER`, `LOOPBACK`, `read_source` headers). `PDB_LINKS` stays in
+      the API (MCP tools use it); `bmrb_db.PDB_LINKS` is a copy: keep the two in step.
+      `require_local` (2019) and `local-ips` stay. `internal-api-keys` was never in the example
+      configuration or docs.
+- [x] `bmrb_shifts` (every assigned shift of every BMRB protein entity, linked or not: 12.3 M
+      rows; list ID, Atom_chem_shift.ID, entity_assembly_id, isotope, ambiguity code and set),
+      `bmrb_shift_lists` (pH, temperature in K with the API's conversion and flag, pressure and
+      ionic strength as number + unit, field strengths in MHz with their source, experiment
+      count, n_shifts), `bmrb_sequences` (every protein residue, for neighbours and coverage),
+      and the view `bmrb_shifts_mapped` (shift + PDB residue key + match_types).
+- [x] `random_coil_shifts` + `random_coil_corrections`: Kjaergaard & Poulsen 2011 (citations in
+      `stages/reference_shifts.py`), and `shift_random_coil`: every backbone shift with its
+      sequence-, temperature- and pH-corrected random-coil value and delta (checked against a
+      line-by-line port of the authors' calculator in tests). Alpha-synuclein (6968) comes out
+      among the entries with the smallest median |delta|, as it should.
+- [x] `shift_statistics`: n, entries, mean, SD, median, MAD by residue and atom over all shifts,
+      and over mapped shifts in total and by DSSP code (exact links; one PDB entity per BMRB
+      entity: best, most identical, identity, lowest IDs; first chain).
+- [x] `shift_pair_atoms` + `shift_pairs`: geminal CH2 and NH2 protons, Val/Leu methyl groups
+      (carbons and first protons), Arg NH1/NH2, Phe/Tyr ring sides, with both ambiguity codes and
+      the signed difference (1.57 M rows).
+- [ ] Open (for BMRB): may the Kjaergaard-Poulsen values be redistributed in this table? They are
+      published scientific data, cited; the NIDDK copy's terms restrict redistributing its
+      software. The publications themselves weren't available to check the numbers against: the
+      University of Copenhagen calculator (the authors' own) and the NIDDK copy agree exactly.
+- [ ] More random-coil tables (Schwarzinger 2001, POTENCI) if wanted: the tables carry a `source`
+      column, and `shift_random_coil` would need one row per source or a choice.
+- [ ] Chemical shift referencing (Chem_shift_reference: DSS/TSP, indirect ratios) per list, if
+      queries need to exclude badly referenced lists; pD/pH* sample conditions (only "pH" is read,
+      as in the MCP tools).
+- [ ] J: describe the new tables in the MCP `query_structure_geometry` description and the
+      `/v1/tables` notes (`api/app.py`, not changed here).
+
+Notes for the next person:
+- Release cost, measured on the full archive (12.3 M shifts) with a 40-entry structure release:
+  the `bmrb_shifts` step 15 s (COPY out of PostgreSQL as text, 550 MB of temporary CSV in the
+  building release directory, deleted; then TRY_CAST in DuckDB), `reference_shifts` 9 s. About
+  220 MB more Parquet per release (`shift_random_coil` 135 MB, `bmrb_shifts` 65 MB). No per-entry
+  cost (both are release steps). Text is converted in DuckDB because `web.convert_to_numeric` is
+  plpgsql with an exception block, slow over 10^7 rows.
+- Without a readable `BMRB_API_CONFIG` the shift tables are created empty and release.json's
+  `release_steps.bmrb_shifts.note` says why (tests, offline runs). With a configuration that
+  can't connect, the release fails: deliberately.
+- Core change: `ingest.py` accepts a table definition marked `'view': True` (checked in
+  `duckdb_views()`, not exported to Parquet). `bmrb_shifts_mapped` is the only one.
+- Duplicate policy, as the MCP tools: in `shift_random_coil`, `shift_statistics` and
+  `shift_pairs` each atom counts once per list and assembly copy; conflicting duplicates are left
+  out (pairs: value null, `conflicting` true). `bmrb_shifts` keeps every row.
+- Temperature and field-strength SQL is repeated from the API's `mcp/semantics.py` (keep in step).
+- In the real archive 2,408 shifts have no residue in `bmrb_sequences` (Comp_index_ID outside
+  Entity_poly_seq); 1,366 have no Entity_assembly_ID; 1.85 M have no ambiguity code.
+- Tests: `tests/test_reference_shifts.py` (no Postgres) and `tests/test_bmrb_shifts.py` (skipped
+  without PGHOST). In claude-box another agent's pg-tmp may already hold /tmp:5432; start your own
+  cluster on another port/socket directory.
 
 ## G. Ensembles, cross-entry comparisons
 

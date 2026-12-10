@@ -81,7 +81,9 @@ reboxitory ingest --pisces latest --pisces-pattern cullpdb_pc50.0_res0.0-2.5_len
 # extra sets: PDB IDs, one per line, optionally with an author chain ("1D3Z" or "1D3Z A")
 reboxitory ingest --pisces latest --ids nmr=/data/nmr_pdb_ids.txt
 # the PDB entries linked to BMRB entries, and the residue maps (see below)
-reboxitory ingest --pisces latest --bmrb http://<bmrb-api-host>/v2/mappings/bmrb/pdb/sequences
+reboxitory ingest --pisces latest --bmrb postgres
+# the same links from the copy an earlier release saved (offline)
+reboxitory ingest --pisces latest --bmrb /data/releases/current/sets/bmrb-links.json
 # the whole PDB: every entry of the divided mmCIF directory (the PISCES set and the BMRB links
 #  are still made, as without --all)
 reboxitory ingest --all
@@ -123,8 +125,8 @@ every model for `ring_protons`.
 `--bmrb` (or `REBOXITORY_BMRB_LINKS`; the compose file sets `postgres` by default) gives every
 link between a BMRB entry and a PDB entry, and the sequence of every protein entity of the linked
 BMRB entries. `postgres` reads them from BMRB's database with the API's configuration file
-(`BMRB_API_CONFIG`); a URL of the API's `/mappings/bmrb/pdb/sequences`, or a file saved from it,
-also works until that endpoint is removed (TODO.md, F). Links are `exact`
+(`BMRB_API_CONFIG`, its `postgres` block; read-only), and each release saves them as
+`sets/bmrb-links.json`, which `--bmrb FILE` reads back. Links are `exact`
 (deposited together) or `author` (named by the depositors); BMRB's BLAST links are not used, as
 that search hasn't been rerun in years. Every linked PDB entry is processed. With `REBOXITORY_BMRB_LINKS` set, a
 plain `reboxitory ingest` processes both the PISCES list and the BMRB-linked entries.
@@ -141,6 +143,21 @@ The `bmrb` set is the protein chains of the mapped PDB entities. For that set, t
 endpoints take `scope.bmrb_match_types`, which defaults to `["exact"]`: only structures deposited
 with the BMRB entry. `GET /v1/bmrb/{entry_id}` (`match_types` also defaults to `exact`) gives an
 entry's mapped PDB entities and chains, and with `residues=true` the residue map.
+
+### BMRB chemical shifts
+
+When `BMRB_API_CONFIG` can be read, each release also copies from BMRB's database every assigned
+chemical shift of every protein entity in BMRB (`bmrb_shifts`, about 12 million rows; linked to a
+PDB entry or not), each shift list's conditions (`bmrb_shift_lists`: pH, temperature in K, pressure,
+ionic strength, field strengths, as the API's MCP tools report them) and the protein sequences
+(`bmrb_sequences`), so a shift joins to any geometry in one query: `bmrb_shifts_mapped` (a view)
+adds the PDB residue key to each shift. Reference tables are built from them: random-coil shifts
+with neighbour, temperature and pH corrections (Kjaergaard & Poulsen 2011; `random_coil_shifts`,
+`random_coil_corrections`, and `shift_random_coil` with every backbone shift's secondary shift),
+`shift_statistics` (by residue, atom and DSSP class of the mapped residue) and `shift_pairs`
+(geminal protons, methyl groups and ring sides side by side with their ambiguity codes). Without
+the configuration these tables are empty, and `release.json` says why. `GET /v1/tables` describes
+every column.
 
 ## The API
 
