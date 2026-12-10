@@ -56,17 +56,17 @@ Principles:
 
 | | Workstream | Branch | Status |
 |---|---|---|---|
-| A | Whole-PDB scale, sequence clusters, sets | `geometry-a-scale` | stubbed |
-| B | Non-polymer atoms and recorded links | `geometry-bc-interactions` | stubbed (data kept in `EntryData`) |
-| C | Interactions | `geometry-bc-interactions` | stubbed |
-| D | Side-chain groups, chi angles, rotamers | `geometry-di-sidechains` | stubbed |
-| E | Shift terms per proton, calibrations | `geometry-e-shift-terms` | stubbed |
-| F | BMRB shifts in the geometry database, reference shifts | `geometry-f-shifts` | stubbed |
-| G | Ensembles, cross-entry comparisons | `geometry-g-ensembles` | stubbed |
-| H | NMR restraints | `geometry-h-restraints` | stubbed |
-| I | Deposited protonation states | `geometry-di-sidechains` | stubbed |
-| J | MCP and `/beta` REST endpoints, documentation | `geometry-j-beta-api` | stubbed |
-| K | Integration, deployment, first full ingest | `geometry` | in progress |
+| A | Whole-PDB scale, sequence clusters, sets | `geometry-a-scale` | done, merged (needs a full run on the server) |
+| B | Non-polymer atoms and recorded links | `geometry-bc-interactions` | in progress |
+| C | Interactions | `geometry-bc-interactions` | in progress |
+| D | Side-chain groups, chi angles, rotamers | `geometry-di-sidechains` | in progress |
+| E | Shift terms per proton, calibrations | `geometry-e-shift-terms` | paused: designed, sources checked |
+| F | BMRB shifts in the geometry database, reference shifts | `geometry-f-shifts` | done, merged (not yet run against production Postgres) |
+| G | Ensembles, cross-entry comparisons | `geometry-g-ensembles` | paused: designed |
+| H | NMR restraints | `geometry-h-restraints` | paused: data surveyed, designed |
+| I | Deposited protonation states | `geometry-di-sidechains` | in progress |
+| J | MCP and `/beta` REST endpoints, documentation | `geometry-j-beta-api` | done, merged |
+| K | Integration, deployment, first full ingest | `geometry` | in progress: A, F, J merged |
 
 ---
 
