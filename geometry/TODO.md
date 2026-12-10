@@ -827,9 +827,20 @@ private socket and port also avoids colliding with other agents' pg-tmp on /tmp:
       and heme-bound His/Cys aren't protonated on the bound atom; only polymer hydrogens are kept.
       Not yet run with Reduce itself: check on the server (a zinc finger, 4HHB's proximal His) and
       bump `PIPELINE_VERSION` at the merge.
-- [ ] Merge each workstream branch; resolve schema/description conflicts; bump
-      `PIPELINE_VERSION` once per merge that changes per-entry output.
-- [ ] Deploy on the server; first `--all` ingest; check counts and timings here.
+- [x] Merged A–J into `geometry` (2026-12-10); `PIPELINE_VERSION` 4; the MCP description lists
+      every table; views are no longer counted at release time. Geometry suite 141 passed, 6 skipped
+      (Reduce, DSSP); API MCP tests pass except the two read-only-cursor tests that fail only on a
+      SQL_ASCII pg-tmp cluster.
+- [ ] Deploy on the server: `docker compose config`, then `docker compose up --build -d`; the mirror
+      must include `divided/nmr_data` and `divided/nmr_restraints_v2` (geometry/README.md).
+- [ ] On the server, before the full run, with real Reduce and DSSP: `docker compose run --rm
+      --no-deps geometry python -m pytest` (the skipped Reduce tests: hetero context, a zinc finger,
+      4HHB's proximal His, Reduce's N-terminal and Pro hydrogen names against the ff14SB charge
+      templates, protonation of the chain termini); then `--limit 500`, check timings and sizes.
+- [ ] First `--all` ingest; check counts, timings and disk (estimates: interactions ~5×10^8 rows,
+      proton_terms ~10^9 rows / ~45 GB, backbone ~4.5 GB, restraints ~2–3 GB per release).
+- [ ] Remove the `.worktrees/` checkouts and the `geometry-*` workstream branches once merged here
+      is confirmed good.
 - [ ] Retire the old `reboxitory` repository (point its README here).
 
 ---
