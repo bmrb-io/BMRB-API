@@ -57,16 +57,16 @@ Principles:
 | | Workstream | Branch | Status |
 |---|---|---|---|
 | A | Whole-PDB scale, sequence clusters, sets | `geometry-a-scale` | done, merged (needs a full run on the server) |
-| B | Non-polymer atoms and recorded links | `geometry-bc-interactions` | in progress |
-| C | Interactions | `geometry-bc-interactions` | in progress |
+| B | Non-polymer atoms and recorded links | `geometry-bc-interactions` | done, merged (untested with Reduce) |
+| C | Interactions | `geometry-bc-interactions` | done, merged (untested with Reduce) |
 | D | Side-chain groups, chi angles, rotamers | `geometry-di-sidechains` | done, merged (untested with Reduce) |
 | E | Shift terms per proton, calibrations | `geometry-e-shift-terms` | in progress |
 | F | BMRB shifts in the geometry database, reference shifts | `geometry-f-shifts` | done, merged (not yet run against production Postgres) |
-| G | Ensembles, cross-entry comparisons | `geometry-g-ensembles` | paused: designed |
+| G | Ensembles, cross-entry comparisons | `geometry-g-ensembles` | in progress |
 | H | NMR restraints | `geometry-h-restraints` | paused: data surveyed, designed |
 | I | Deposited protonation states | `geometry-di-sidechains` | done, merged (untested with Reduce) |
 | J | MCP and `/beta` REST endpoints, documentation | `geometry-j-beta-api` | done, merged |
-| K | Integration, deployment, first full ingest | `geometry` | in progress: A, D, F, I, J merged |
+| K | Integration, deployment, first full ingest | `geometry` | in progress: A–D, F, I, J merged |
 
 ---
 
@@ -581,29 +581,30 @@ private socket and port also avoids colliding with other agents' pg-tmp on /tmp:
 
 ## The questions
 
-What each needs, by workstream. "Now" means answerable with what is deployed.
+What each needs, by workstream. "Merged?" means answerable with what is merged into the `geometry`
+branch (none of it deployed yet, and nothing yet run with Reduce or at full scale).
 
-| # | Question (short) | Needs | Now? |
+| # | Question (short) | Needs | Merged? |
 |---|---|---|---|
-| 1 | Amide N-H positioned for N-H…π; how many with unusual HN shifts | `contacts` + F | geometry yes, shifts no |
+| 1 | Amide N-H positioned for N-H…π; how many with unusual HN shifts | `contacts` + F | yes |
 | 2 | Tyr/Phe in slow exchange; by 10 °C temperature bins | `aromatic_ring_flip_stats` | yes (check binning) |
 | 3 | Surface-exposed aromatic rings | `residues.rsa_*` | yes |
-| 4 | NMR structures with X-ray counterparts; backbone RMSD | A (clusters) + G | no |
-| 5 | BMRB entries with many residues near random coil (IDPs/IDRs) | F | no |
-| 6 | Free Cys; exposed; metal-bound; Cβ/Hβ shifts | B + C + D + F | no |
-| 7 | Proteins with ≤5 Tyr; surface vs buried | `entities`, `residues` + A (clusters, to count proteins) | entries yes, proteins no |
-| 8 | Val/Leu/Ile methyls exposed; methyls with no other side-chain proton within 5 Å | D | no |
+| 4 | NMR structures with X-ray counterparts; backbone RMSD | A (clusters) + G | clusters yes; G not yet |
+| 5 | BMRB entries with many residues near random coil (IDPs/IDRs) | F | yes |
+| 6 | Free Cys; exposed; metal-bound; Cβ/Hβ shifts | B + C + D + F | yes |
+| 7 | Proteins with ≤5 Tyr; surface vs buried | `entities`, `residues` + A (clusters, to count proteins) | yes |
+| 8 | Val/Leu/Ile methyls exposed; methyls with no other side-chain proton within 5 Å | D | yes (model 1) |
 | 9 | Residue clusters like DHFR's active site | RCSB structure motif search (J points there) | redirect |
-| 10 | Thr/Ser/Tyr OH: H-bonds, OH-π, water, metals; vs CB/HB shifts | B + C + F | no |
-| 11 | Arg/Lys salt bridges; buried and unpaired; shifts | C + F | no |
-| 12 | Asn/Gln NH2: exposure, H-bonds; vs CH2/NH2 shifts and NH2 proton differences | C + D + F | no |
-| 13 | Glu/Asp buried H-bonds and salt bridges; shifts | C + F | no |
-| 14 | Atoms with ring-current shift > X ppm vs their shifts | E + F | aromatic protons only |
-| 15 | Side-chain order parameters | G (ensemble S²), F (shift-based), BMRB's measured S² | partly |
-| 16 | Buried side chains by rotamer; shifts and intra-residue NOEs per rotamer | D + F + H | no |
-| 17 | Shifts with random-coil, neighbour and secondary-structure effects removed; the rest from ring currents, H-bonds, electrostatics | E + F | no |
-| 18 | His protonation vs shifts; consistent across models; metal sites | B + C + I + F | no |
-| R | Ring flips in slow exchange explained by ring currents? | `ring_protons` + E (calibrations) + F | geometry yes |
+| 10 | Thr/Ser/Tyr OH: H-bonds, OH-π, water, metals; vs CB/HB shifts | B + C + F | yes (ligand rings not perceived) |
+| 11 | Arg/Lys salt bridges; buried and unpaired; shifts | C + F | yes |
+| 12 | Asn/Gln NH2: exposure, H-bonds; vs CH2/NH2 shifts and NH2 proton differences | C + D + F | yes |
+| 13 | Glu/Asp buried H-bonds and salt bridges; shifts | C + F | yes |
+| 14 | Atoms with ring-current shift > X ppm vs their shifts | E + F | aromatic protons only (E in progress) |
+| 15 | Side-chain order parameters | G (ensemble S²), F (shift-based), BMRB's measured S² | partly (G not yet) |
+| 16 | Buried side chains by rotamer; shifts and intra-residue NOEs per rotamer | D + F + H | rotamers and shifts yes; NOEs not yet (H) |
+| 17 | Shifts with random-coil, neighbour and secondary-structure effects removed; the rest from ring currents, H-bonds, electrostatics | E + F | random coil yes; rest needs E |
+| 18 | His protonation vs shifts; consistent across models; metal sites | B + C + I + F | yes |
+| R | Ring flips in slow exchange explained by ring currents? | `ring_protons` + E (calibrations) + F | geometry yes; calibrations in E |
 
 ## Decisions
 
@@ -625,6 +626,12 @@ What each needs, by workstream. "Now" means answerable with what is deployed.
   request; no BLAST links; slow exchange is defined by the caller's parameters.
 
 ## Open questions
+
+- (B+C) Which assembly a chain's surroundings come from: the core takes the first assembly listing
+  the chain, so a Zn on a symmetry axis (4INS) sees one of its three His. Prefer the largest, or
+  the author-defined one?
+- (B+C) Ligand aromatic rings (for X-H…π and cation-π) and ligand charges (for salt bridges): worth
+  adding from the Chemical Component Dictionary?
 
 - Ring-current calibration: **Case 1995 is now checked against the paper** (J. Biomol. NMR
   6:341-346, doi:10.1007/BF00197633; the user's copy, not committed). Table 3 (p. 344), Haigh-Mallion
