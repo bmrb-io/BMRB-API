@@ -66,7 +66,7 @@ Principles:
 | H | NMR restraints | `geometry-h-restraints` | done, merged (untested on the server mirror); torsion angles and RDCs added on `geometry` |
 | I | Deposited protonation states | `geometry-di-sidechains` | done, merged (untested with Reduce) |
 | J | MCP and `/beta` REST endpoints, documentation | `geometry-j-beta-api` | done, merged |
-| K | Integration, deployment, first full ingest | `geometry` | all merged, PIPELINE_VERSION 4; next: deploy and first full ingest on the server |
+| K | Integration, deployment, first full ingest | `geometry` | all merged, PIPELINE_VERSION 4; first `--all` run superseded by the restraints change (185c55e); next: redeploy and run it again (every entry reprocessed) |
 
 ---
 
@@ -622,7 +622,8 @@ Of those, 4,704 (31 %) have `nmr_data`; 11,286 (75 %) have `nmr_data` or `nmr_re
 - Distance restraints: saveframes of category `general_distance_constraints`, loop
   `_Gen_dist_constraint`; list attributes `Constraint_type` (NOE, hydrogen bond, general
   distance, "NOE (lower bound)", ...) and `Potential_type` (square-well-parabolic,
-  upper-bound-parabolic, lower-bound-parabolic, ...). Also torsion and RDC saveframes (not used).
+  upper-bound-parabolic, lower-bound-parabolic, ...). Also torsion and RDC saveframes (read since
+  2026-12-10: see Decisions below).
 - One row per atom pair: `Index_ID` (row), `ID` (restraint), `Combination_ID` (rare, ~1 %),
   `Member_ID`, `Member_logic_code` (`OR` for ambiguous/expanded members, else `.`).
   Bounds: `Target_val`, `Distance_lower_bound_val`, `Distance_upper_bound_val` (either bound can
@@ -869,27 +870,29 @@ private socket and port also avoids colliding with other agents' pg-tmp on /tmp:
       --no-deps geometry python -m pytest` (the skipped Reduce tests: hetero context, a zinc finger,
       4HHB's proximal His, Reduce's N-terminal and Pro hydrogen names against the ff14SB charge
       templates, protonation of the chain termini); then `--limit 500`, check timings and sizes.
-- [ ] After the first `--all` ingest (started 2026-12-10, without the two fixes below):
+- [ ] Redeploy with 185c55e or later (`git pull`, `docker compose up --build -d`: webapi too, for the
+      MCP description) and start the `--all` ingest again. The restraints stage's parameters
+      changed, so every entry is processed again; the work cache stays in `work/v4`.
+- What the first `--all` attempt (started 2026-12-10, stopped for the restraints change) showed.
+  The full reprocess settles the first three; nothing needs deleting by hand:
   - Cα-only models (2XYY, 3IYH, 1AAT, 1F6G, 1RH2, 1A1D, 1ABN, …: "Reduce added no hydrogens") failed;
-    `has_backbone` now skips them ("Only Cα atoms …"). Failures are retried, so the next ingest
-    with the new image settles them by itself.
+    `has_backbone` now skips them ("Only Cα atoms …").
   - A charge on top of a proton (overlapping atoms) gave a NaN field (numpy "invalid value in
     divide" in proton_terms). Now charges closer than `FIELD_MIN_DISTANCE` (0.5 Å) are left out.
-    Deliberately not in the stage's cache-key parameters (that would reprocess every entry), so
-    reprocess only the affected entries: list them with
-    `SELECT DISTINCT pdb_id FROM proton_terms WHERE NOT (isfinite(e_bond) AND isfinite(e_sq) AND
-    isfinite(e_bond_neighbors)) OR e_sq > 2.3e13 OR abs(e_bond_neighbors) > 4.8e6` (a field of
-    1 e/Å², a unit charge at 1 Å, is beyond any real one), delete their
-    `<data>/work/v4/<mid>/<ID>/entry.json`, and run the ingest again.
+    Check after the run that none are left: `SELECT DISTINCT pdb_id FROM proton_terms WHERE NOT
+    (isfinite(e_bond) AND isfinite(e_sq) AND isfinite(e_bond_neighbors)) OR e_sq > 2.3e13 OR
+    abs(e_bond_neighbors) > 4.8e6` (a field of 1 e/Å², a unit charge at 1 Å, is beyond any real
+    one). If a later fix like this one must not reprocess everything, delete only the affected
+    entries' `<data>/work/v4/<mid>/<ID>/entry.json` and run the ingest again.
   - Some nmr_restraints_v2 files (1AFO, 1AJY, 1AMB, ...) have two `_Constraint_file` loops in their
     `constraint_statistics` saveframe, which pynmrstar refuses ("cannot read ... two loops with the
-    same category"); the entry was ok but without restraints, and cached. `read_star` now drops
-    that saveframe and parses again. Reprocess the affected entries the same way: `SELECT DISTINCT
-    pdb_id FROM restraint_lists WHERE error LIKE 'Cannot read the file%'`, delete their entry.json.
-  - mkdssp timed out (300 s, `DSSP_TIMEOUT`) on giant EM assemblies (10LL, 11EQ, 12US: 40,000-
-    70,000 residues). They are ok without DSSP (`dssp_error`) and cached, so not retried. Decide:
-    longer timeout for them, DSSP per chain above some size, or leave it.
-  - Startup took 14.5 min before processing began (the cache check: a stat of every archive file
+    same category"). `read_star` now drops that saveframe and parses again. Check after the run:
+    `SELECT DISTINCT pdb_id FROM restraint_lists WHERE error LIKE 'Cannot read the file%'`.
+  - [ ] mkdssp timed out (300 s, `DSSP_TIMEOUT`) on giant EM assemblies (10LL, 11EQ, 12US: 40,000-
+    70,000 residues). They are ok without DSSP (`dssp_error`) and cached, so not retried; the rerun
+    will time out on them again. Decide: longer timeout for them, DSSP per chain above some size,
+    or leave it.
+  - [ ] Startup took 14.5 min before processing began (the cache check: a stat of every archive file
     plus two restraint-file checks per entry, on the archive mount). Listing the restraint
     directories once instead of two stats per entry would help.
 - [ ] First `--all` ingest; check counts, timings and disk (estimates: interactions ~5×10^8 rows,
