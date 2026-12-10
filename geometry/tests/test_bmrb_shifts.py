@@ -1,0 +1,246 @@
+""" BMRB's database read directly (reboxitory.bmrb_db, stages/bmrb_shifts.py): the links, and a
+release with shifts joined to geometry.
+
+Needs a PostgreSQL server where the PG* user may create databases (claude-box: eval "$(pg-tmp)");
+skipped when PGHOST is not set. A database of BMRB tables laid out as dbloader loads them (every
+column text) is made for the module and dropped afterwards. The link rows are those of the BMRB API's
+own fixture (server/wsgi/bmrbapi/mcp/tests/test_molecule_entry_tools.py), and the expected links
+are what its /mappings/bmrb/pdb/sequences endpoint returned for them.
+"""
+
+import json
+import os
+import shutil
+from pathlib import Path
+
+import duckdb
+import gemmi
+import pytest
+
+psycopg = pytest.importorskip('psycopg')
+
+from reboxitory import bmrb_db  # noqa: E402
+from reboxitory.config import Settings  # noqa: E402
+from reboxitory.ingest import build_release, process_entries  # noqa: E402
+
+pytestmark = pytest.mark.skipif(not os.environ.get('PGHOST'), reason='PGHOST is not set')
+
+DATA = Path(__file__).parent / 'data'
+DATABASE = 'reboxitory_test_shifts_%d' % os.getpid()
+
+CONVERT_TO_NUMERIC = '''
+CREATE FUNCTION web.convert_to_numeric(text) RETURNS numeric AS $func$
+BEGIN
+    RETURN $1::numeric;
+EXCEPTION WHEN OTHERS THEN
+   RETURN NULL;
+END
+$func$ LANGUAGE plpgsql IMMUTABLE;'''
+
+TABLES = {
+    'Entity': ['Entry_ID', 'ID', 'Name', 'Polymer_type'],
+    'Entity_poly_seq': ['Entry_ID', 'Entity_ID', 'Comp_index_ID', 'Mon_ID'],
+    'Related_entries': ['Entry_ID', 'Database_name', 'Database_accession_code', 'Relationship'],
+    'Entity_db_link': ['Entry_ID', 'Entity_ID', 'Database_code', 'Accession_code', 'Author_supplied', 'Entry_mol_code',
+                       'Seq_identity', 'Seq_query_to_submitted_percent', 'Entry_details'],
+    'Assembly_db_link': ['Entry_ID', 'Database_code', 'Accession_code', 'Author_supplied', 'Entry_details'],
+    'Atom_chem_shift': ['Entry_ID', 'Assigned_chem_shift_list_ID', 'ID', 'Entity_assembly_ID', 'Entity_ID',
+                        'Comp_index_ID', 'Comp_ID', 'Atom_ID', 'Atom_type', 'Atom_isotope_number', 'Val', 'Val_err',
+                        'Ambiguity_code', 'Ambiguity_set_ID'],
+    'Assigned_chem_shift_list': ['Entry_ID', 'ID', 'Sample_condition_list_ID'],
+    'Sample_condition_variable': ['Entry_ID', 'Sample_condition_list_ID', 'Type', 'Val', 'Val_units'],
+    'Chem_shift_experiment': ['Entry_ID', 'Assigned_chem_shift_list_ID', 'Experiment_ID'],
+    'Experiment': ['Entry_ID', 'ID', 'NMR_spectrometer_ID'],
+    'NMR_spectrometer': ['Entry_ID', 'ID', 'Field_strength'],
+}
+
+
+def _ubiquitin() -> list[str]:
+    structure = gemmi.read_structure(str(DATA / '1UBQ.cif.gz'))
+    structure.setup_entities()
+    return list(structure.entities[0].full_sequence)
+
+
+def _shift(entry, list_id, ordinal, index, comp, atom, value, ambiguity='1', assembly='1', entity='1'):
+    return (entry, list_id, str(ordinal), assembly, entity, str(index), comp, atom, atom[0], None, value, None,
+            ambiguity, None)
+
+
+def _rows() -> dict:
+    ubiquitin = _ubiquitin()
+    shifts = [
+        # 201, list 1 (25 °C): ubiquitin Phe4 (comp_index_id 4) and Phe45, Ile3 and Gln2's NH2
+        _shift('201', '1', 1, 2, 'GLN', 'HE21', '7.50', '2'), _shift('201', '1', 2, 2, 'GLN', 'HE22', '6.80', '2'),
+        _shift('201', '1', 3, 3, 'ILE', 'CA', '59.8'), _shift('201', '1', 4, 3, 'ILE', 'H', '8.30'),
+        _shift('201', '1', 5, 4, 'PHE', 'HB2', '3.01', '2'), _shift('201', '1', 6, 4, 'PHE', 'HB3', '2.80', '2'),
+        _shift('201', '1', 7, 4, 'PHE', 'HD1', '7.10', '3'), _shift('201', '1', 8, 4, 'PHE', 'HD2', '7.10', '3'),
+        _shift('201', '1', 9, 45, 'PHE', 'HD1', '7.30', '1'), _shift('201', '1', 10, 45, 'PHE', 'HD2', '6.50', '1'),
+        _shift('201', '1', 11, 4, 'PHE', 'CA', 'n/a'),  # not a number: left out
+        # 201, list 2 (no linked experiments)
+        _shift('201', '2', 1, 3, 'ILE', 'CA', '59.9'),
+        # 205: an RNA, left out
+        ('205', '1', '1', '1', '1', '1', 'G', "H1'", 'H', None, '5.8', None, '1', None),
+        # 206: a disordered peptide with no structure, kept
+        _shift('206', '1', 1, 1, 'SER', 'CA', '58.4'), _shift('206', '1', 2, 2, 'GLY', 'CA', '45.1'),
+    ]
+    return {
+        'Entity': [('201', '1', 'ubiquitin', 'polypeptide(L)'), ('201', '2', 'zinc', None),
+                   ('202', '1', 'ubiquitin', 'polypeptide(L)'), ('203', '1', 'ubiquitin L8A', 'polypeptide(L)'),
+                   ('204', '1', 'lysozyme', 'polypeptide(L)'), ('205', '1', 'RNA', 'polyribonucleotide'),
+                   ('206', '1', 'peptide', 'polypeptide(L)')],
+        'Entity_poly_seq': [('201', '1', str(i), comp) for i, comp in enumerate(ubiquitin, 1)]
+        + [('202', '1', '1', 'MET'), ('202', '1', '2', 'gln'), ('206', '1', '1', 'SER'), ('206', '1', '2', 'GLY'),
+           ('205', '1', '1', 'G')],
+        'Related_entries': [('202', 'PDB', '1ubq', 'Same protein'), ('202', 'PDB', '9XYZ', 'BMRB Entry Tracking System')],
+        'Entity_db_link': [
+            ('201', '1', 'PDB', '1UBQ', 'yes', 'A', None, None, 'Ubiquitin'),
+            ('201', '1', 'PDB', '3ABC', 'no', 'B', '98.0', '100', 'Ubiquitin fusion'),
+            ('203', '1', 'PDB', '1UBQ', None, 'A', '98.7', '100', None),
+            ('204', '1', 'PDB', '4LYZ', None, None, None, None, None),
+            ('201', '1', 'SP', 'P0CG48', 'no', None, '100', '100', None),
+        ],
+        'Assembly_db_link': [('204', 'PDB', '4LYZ', 'yes', 'Lysozyme crystal structure')],
+        'Atom_chem_shift': shifts,
+        'Assigned_chem_shift_list': [('201', '1', '1'), ('201', '2', '2'), ('205', '1', '1'), ('206', '1', '1')],
+        'Sample_condition_variable': [('201', '1', 'pH', '7.0', 'pH'), ('201', '1', 'temperature', '25', 'C'),
+                                      ('201', '1', 'pressure', '1', 'atm'),
+                                      ('201', '1', 'ionic strength', '150', 'mM'),
+                                      ('201', '2', 'temperature', '310', 'K'), ('201', '2', 'pH', '5.5', 'pH'),
+                                      ('206', '1', 'temperature', '5', 'K')],
+        'Chem_shift_experiment': [('201', '1', '1')],
+        'Experiment': [('201', '1', '1')],
+        'NMR_spectrometer': [('201', '1', '600'), ('201', '2', '18.8 T')],
+    }
+
+
+@pytest.fixture(scope='module')
+def settings(tmp_path_factory):
+    with psycopg.connect(autocommit=True) as conn:
+        conn.execute('DROP DATABASE IF EXISTS %s' % DATABASE)
+        conn.execute("CREATE DATABASE %s ENCODING 'UTF8' TEMPLATE template0" % DATABASE)
+    try:
+        with psycopg.connect(dbname=DATABASE) as conn:
+            conn.execute('CREATE SCHEMA macromolecules')
+            conn.execute('CREATE SCHEMA web')
+            conn.execute(CONVERT_TO_NUMERIC)
+            conn.execute('CREATE TABLE web.pdb_link (bmrb_id text NOT NULL, pdb_id text NOT NULL)')
+            conn.execute("INSERT INTO web.pdb_link VALUES ('201', '1UBQ')")
+            rows = _rows()
+            for table, columns in TABLES.items():
+                conn.execute('CREATE TABLE macromolecules."%s" (%s)' % (table, ', '.join('"%s" text' % c for c in columns)))
+                with conn.cursor() as cur:
+                    cur.executemany('INSERT INTO macromolecules."%s" VALUES (%s)' % (table, ', '.join(['%s'] * len(columns))),
+                                    rows.get(table, []))
+        root = tmp_path_factory.mktemp('reboxitory-shifts')
+        config = root / 'configuration.json'
+        config.write_text(json.dumps({'postgres': {
+            'host': os.environ['PGHOST'], 'port': int(os.environ.get('PGPORT', 5432)),
+            'user': os.environ.get('PGUSER', 'postgres'), 'database': DATABASE, 'reload_user': 'not used'}}))
+        archive = root / 'archive' / 'mmCIF'
+        (archive / 'ub').mkdir(parents=True)
+        shutil.copy(DATA / '1UBQ.cif.gz', archive / 'ub' / '1ubq.cif.gz')
+        yield Settings(data_dir=root / 'data', archive=root / 'archive', bmrb_api_config=config)
+    finally:
+        with psycopg.connect(autocommit=True) as conn:
+            conn.execute('DROP DATABASE IF EXISTS %s WITH (FORCE)' % DATABASE)
+
+
+@pytest.fixture(scope='module')
+def release(settings):
+    bmrb = bmrb_db.read_links(settings)
+    results = process_entries(settings, bmrb.pdb_ids(), use_dssp=False, use_reduce=False)
+    path = build_release(settings, results, [], {}, use_dssp=False, bmrb=bmrb, use_reduce=False)
+    con = duckdb.connect(str(path / 'reboxitory.duckdb'), read_only=True)
+    yield path, con
+    con.close()
+
+
+def test_links_as_the_api_gave_them(settings):
+    document = bmrb_db.read_links_document(settings)
+    # What the API's test_bmrb_pdb_sequences expected of /mappings/bmrb/pdb/sequences on these rows
+    assert [(l['entry_id'], l['entity_id'], l['pdb_id'], l['match_type'], l['pdb_chain'])
+            for l in document['links']] == [
+        ('201', '1', '1UBQ', 'author', 'A'),
+        ('201', None, '1UBQ', 'exact', None),
+        ('202', None, '1UBQ', 'author', None),
+        ('204', '1', '4LYZ', 'author', None),
+        ('204', None, '4LYZ', 'author', None),
+    ]
+    entities = {(e['entry_id'], e['entity_id']): e for e in document['entities']}
+    # Protein entities of linked entries only (206 isn't linked, 203 only by BLAST), upper-cased
+    assert set(entities) == {('201', '1'), ('202', '1')}
+    assert entities[('202', '1')]['comp_ids'] == ['MET', 'GLN'] and entities[('202', '1')]['comp_index_ids'] == [1, 2]
+    links = bmrb_db.read_links(settings)
+    assert links.pdb_ids() == ['1UBQ', '4LYZ'] and links.source.startswith('postgres://')
+
+
+def test_read_only(settings):
+    with bmrb_db.connect(settings) as connection:
+        with pytest.raises(psycopg.errors.ReadOnlySqlTransaction):
+            connection.execute("INSERT INTO web.pdb_link VALUES ('1', '1ABC')")
+
+
+def test_missing_configuration(tmp_path):
+    with pytest.raises(RuntimeError, match='BMRB_API_CONFIG'):
+        bmrb_db.read_links(Settings(bmrb_api_config=tmp_path / 'none.json'))
+
+
+def test_shifts(release):
+    _, con = release
+    rows = con.execute("SELECT entry_id, assigned_chem_shift_list_id, shift_id, entity_assembly_id, entity_id, "
+                       "comp_index_id, comp_id, atom_id, atom_type, value, ambiguity_code FROM bmrb_shifts "
+                       "WHERE entry_id = '201' AND comp_index_id = 4 ORDER BY shift_id").fetchall()
+    assert rows == [('201', 1, 5, 1, '1', 4, 'PHE', 'HB2', 'H', 3.01, 2), ('201', 1, 6, 1, '1', 4, 'PHE', 'HB3', 'H', 2.8, 2),
+                    ('201', 1, 7, 1, '1', 4, 'PHE', 'HD1', 'H', 7.1, 3), ('201', 1, 8, 1, '1', 4, 'PHE', 'HD2', 'H', 7.1, 3)]
+    # Every protein entry, linked or not; nucleic acids and non-numbers left out
+    assert con.execute("SELECT entry_id, count(*) FROM bmrb_shifts GROUP BY 1 ORDER BY 1").fetchall() == \
+        [('201', 11), ('206', 2)]
+    assert con.execute("SELECT entry_id, count(*), max(entity_length) FROM bmrb_sequences GROUP BY 1 "
+                       "ORDER BY 1").fetchall() == [('201', 76, 76), ('202', 2, 2), ('206', 2, 2)]
+
+
+def test_shift_lists(release):
+    _, con = release
+    rows = {r[1]: r for r in con.execute(
+        "SELECT entry_id, assigned_chem_shift_list_id, ph, temperature_k, temperature_raw, temperature_flag, pressure, "
+        "pressure_units, ionic_strength, ionic_strength_units, field_strengths_mhz, field_strength_source, "
+        "experiment_count, n_shifts FROM bmrb_shift_lists WHERE entry_id = '201'").fetchall()}
+    assert rows[1][2:] == (7.0, 298.15, '25 C', None, 1.0, 'atm', 150.0, 'mM', [600.0], 'shift list experiments', 1, 10)
+    # No experiments linked: every spectrometer of the entry, 18.8 T as MHz
+    assert rows[2][2:4] == (5.5, 310.0)
+    assert rows[2][10:13] == ([600.0, 800.0], 'all spectrometers in the entry', 0)
+    flagged = con.execute("SELECT temperature_k, temperature_flag FROM bmrb_shift_lists WHERE entry_id = '206'").fetchone()
+    assert flagged[0] == 5.0 and 'probably' in flagged[1]
+    assert con.execute("SELECT n_shifts FROM bmrb_shift_lists WHERE entry_id = '205'").fetchone() == (0,)
+
+
+def test_shifts_with_geometry(release):
+    path, con = release
+    # One query from a shift to the structure: Phe45's ring protons in 1UBQ, through the view
+    rows = con.execute("""
+SELECT s.atom_id, s.value, s.ambiguity_code, c.auth_asym_id, p.auth_seq_id, p.g_phe_assembly IS NOT NULL
+FROM bmrb_shifts_mapped AS s
+JOIN chains AS c ON c.pdb_id = s.pdb_id AND c.entity_id = s.pdb_entity_id
+JOIN ring_protons AS p ON p.pdb_id = c.pdb_id AND p.label_asym_id = c.label_asym_id
+ AND p.label_seq_id = s.label_seq_id AND p.atom = s.atom_id
+WHERE s.entry_id = '201' AND s.comp_index_id = 45 AND list_contains(s.match_types, 'exact')
+ORDER BY 1""").fetchall()
+    assert rows == [('HD1', 7.3, 1, 'A', 45, True), ('HD2', 6.5, 1, 'A', 45, True)]
+    # The view is not exported as Parquet (its tables are)
+    assert (path / 'parquet' / 'bmrb_shifts.parquet').exists()
+    assert not (path / 'parquet' / 'bmrb_shifts_mapped.parquet').exists()
+    info = json.loads((path / 'release.json').read_text())
+    assert info['release_steps']['bmrb_shifts']['bmrb_shifts']['rows'] == 13
+    assert info['counts']['bmrb_shifts_mapped'] == 10 + 1  # 201's shifts, in one PDB entity
+
+
+def test_reference_tables(release):
+    _, con = release
+    # Without DSSP, only the totals; the mapped subset has 201's shifts
+    assert con.execute("SELECT n FROM shift_statistics WHERE subset = 'mapped' AND comp_id = 'ILE' AND atom_id = 'CA' "
+                       "AND dssp IS NULL").fetchone() == (2,)
+    pairs = con.execute("SELECT comp_index_id, atom1, difference, ambiguity_code1 FROM shift_pairs "
+                        "WHERE entry_id = '201' ORDER BY 1, 2").fetchall()
+    assert pairs == [(2, 'HE21', pytest.approx(0.7), 2), (4, 'HB2', pytest.approx(0.21), 2), (4, 'HD1', 0.0, 3),
+                     (45, 'HD1', pytest.approx(0.8), 1)]
+    assert con.execute("SELECT count(*) FROM shift_random_coil WHERE entry_id = '206'").fetchone() == (2,)

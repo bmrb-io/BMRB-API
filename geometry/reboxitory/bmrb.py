@@ -1,7 +1,8 @@
 """ BMRB entries and the PDB structures linked to them: the links as BMRB lists them, and the
 alignment of each linked BMRB protein entity to the PDB entry's protein entities, residue by residue.
 
-The links come from the BMRB API (/mappings/bmrb/pdb/sequences, or a file saved from it), as JSON:
+The links come from BMRB's database (bmrb_db.read_links), or from a file of the same document as JSON
+(a release keeps a copy as sets/bmrb-links.json):
 
     {"links": [{"entry_id": "5387", "entity_id": null, "pdb_id": "1UBQ", "match_type": "exact",
                 "pdb_chain": null}, ...],
@@ -20,7 +21,6 @@ import functools
 import json
 import logging
 import time
-import urllib.parse
 from dataclasses import dataclass, field
 from typing import Optional
 
@@ -67,31 +67,21 @@ def _text(value) -> Optional[str]:
     return None if value is None or str(value).strip() == '' else str(value).strip()
 
 
-API_KEY_HEADER = 'X-BMRB-API-Key'
-LOOPBACK = ('localhost', '127.0.0.1', '::1')
-
-
-def bmrb_request_headers(source: str, api_key: str) -> dict:
-    """ The headers to request the links with: the BMRB API key, if there is one and the source is
-    a URL. Over plain http the key could be read on the way, so it is sent that way only to this
-    machine. """
-
-    if not api_key or not source.startswith(('http://', 'https://')):
-        return {}
-    if not source.startswith('https://') and urllib.parse.urlsplit(source).hostname not in LOOPBACK:
-        raise ValueError('REBOXITORY_BMRB_API_KEY is sent only over https (or to this machine); %s is http.'
-                         % source)
-    return {API_KEY_HEADER: api_key}
-
-
 def parse_bmrb_links(text: str, source: str) -> BmrbLinks:
-    """ The links and entity sequences of the JSON document described above. Links to PDB IDs that
-    aren't four-character IDs, or of an unknown match type, are left out with a warning. """
+    """ The links and entity sequences of the JSON document described above (a file, or a URL). """
 
     try:
         document = json.loads(text)
     except ValueError as error:
         raise ValueError('The BMRB links (%s) are not JSON: %s' % (source, error))
+    return links_from_document(document, source)
+
+
+def links_from_document(document: dict, source: str) -> BmrbLinks:
+    """ The links and entity sequences of the document described above, parsed from JSON or read
+    from BMRB's database (bmrb_db). Links to PDB IDs that aren't four-character IDs, or of an
+    unknown match type, are left out with a warning. """
+
     if not isinstance(document, dict) or not isinstance(document.get('links'), list) \
             or not isinstance(document.get('entities'), list):
         raise ValueError('The BMRB links (%s) need "links" and "entities" lists.' % source)
