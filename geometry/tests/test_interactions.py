@@ -223,10 +223,15 @@ def test_reduce():
     assert not data.built
     found = result['interactions']
     # With Reduce, hydroxyl donors have their H (still flagged rotor), and the same heavy-atom rows exist
-    hydroxyl = [r for r in found if r['kind'] == 'hbond' and r['a_comp_id'] in ('SER', 'THR') and r['a_role'] == 'donor']
-    assert hydroxyl and all(r['a_h_atom'] in ('HG', 'HG1') and r['a_ambiguity'] == 'rotor' for r in hydroxyl)
+    # (the side-chain OG/OG1 only: Ser and Thr backbone N-H donors have H and no ambiguity)
+    hydroxyl = [r for r in found if r['kind'] == 'hbond' and r['a_comp_id'] in ('SER', 'THR')
+                and r['a_atom'] in ('OG', 'OG1') and r['a_role'] == 'donor']
+    wrong = [(r['a_label_seq_id'], r['a_atom'], r['a_h_atom'], r['a_ambiguity']) for r in hydroxyl
+             if r['a_h_atom'] not in ('HG', 'HG1') or r['a_ambiguity'] != 'rotor']
+    assert hydroxyl and not wrong, wrong
     built = {(r['a_label_seq_id'], r['a_atom'], r['b_label_seq_id'], r['b_atom'])
-             for r in rows('1UBQ', 'hbond') if r['a_comp_id'] in ('SER', 'THR') and r['a_role'] == 'donor' and r['b_atom'] == 'O'}
+             for r in rows('1UBQ', 'hbond') if r['a_comp_id'] in ('SER', 'THR') and r['a_atom'] in ('OG', 'OG1')
+             and r['a_role'] == 'donor' and r['b_atom'] == 'O'}
     assert built == {(r['a_label_seq_id'], r['a_atom'], r['b_label_seq_id'], r['b_atom']) for r in hydroxyl if r['b_atom'] == 'O'}
     # Aliphatic C-H...pi needs Reduce's hydrogens
     assert any(r['kind'] == 'xh_pi' and r['a_element'] == 'C' and r['a_atom'] not in ('CD1', 'CD2', 'CE1', 'CE2', 'CZ')
