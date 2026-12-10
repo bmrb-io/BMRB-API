@@ -23,7 +23,7 @@ from bmrbapi.utils.configuration import configuration
 #  service would send one e-mail per call. These warnings still reach the container's log.
 logger = logging.getLogger('reboxitory_client')
 
-DEFAULT_TIMEOUT = 60  # seconds; Reboxitory stops its own queries after 30 by default
+DEFAULT_TIMEOUT = 90  # seconds; longer than the geometry service's own query limit (GEOMETRY_QUERY_TIMEOUT, 60 s)
 
 
 class ReboxitoryUnavailable(ServerException):
