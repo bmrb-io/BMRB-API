@@ -85,6 +85,8 @@ services:
       REBOXITORY_CCD: "${GEOMETRY_CCD:-}"
       REBOXITORY_BMRB_LINKS: "${GEOMETRY_BMRB_LINKS:-postgres}"
       REBOXITORY_REDUCE_TIMEOUT: "${GEOMETRY_REDUCE_TIMEOUT:-900}"
+      REBOXITORY_NMR_DATA: "${GEOMETRY_NMR_DATA:-}"
+      REBOXITORY_NMR_RESTRAINTS_V2: "${GEOMETRY_NMR_RESTRAINTS_V2:-}"
       BMRB_API_CONFIG: /config/configuration.json
     volumes:
       - "${GEOMETRY_DATA_DIR:?Set GEOMETRY_DATA_DIR in server/.env (see .env.example)}:/data"

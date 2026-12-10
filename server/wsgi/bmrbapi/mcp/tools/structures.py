@@ -390,6 +390,10 @@ def register() -> None:
             'and B, each with its citation and how it was checked), electric_field_calibrations (Case 1995, C-H only) '
             'and the view proton_shift_terms (ring-current and field shifts in ppm under every calibration, '
             'positive downfield; filter on calibration or is_default). '
+            'NMR restraints: distance_restraints (one row per atom pair of every deposited distance restraint, '
+            'NOEs and H-bonds, mapped to label_asym_id/label_seq_id and atom names, with bounds and the distance '
+            'in every model as a list, distances[n] for model n; an ambiguous restraint has several rows, which '
+            'you combine, e.g. r^-6 sum) and restraint_lists (each list\'s type and file). '
             'release_info (key, value; values other than text are JSON) says how the release was built: tool '
             'versions, parameters, sets and row counts. Aggregate in SQL rather than fetching rows.'),
         input_schema={

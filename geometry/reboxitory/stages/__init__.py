@@ -18,6 +18,11 @@ as schema.py. A stage that is not ENABLED contributes nothing: no tables, no wor
 so stubs can sit here until they are implemented. Enabling a stage, or changing its PARAMETERS,
 changes the work cache key, so every entry is processed again on the next ingest.
 
+A stage that reads files of its own besides the entry's mmCIF (such as NMR restraints) gives a
+`sources` function, (archive.Archive, pdb_id) -> [Path]: the files it will read for that entry.
+Their sizes and modification times join the entry's work cache key, so that a new or changed file
+is picked up, and the stage finds them in EntryData.sources[stage name].
+
 Rules for stage modules, so they stay independent:
   - Import from reboxitory.columns, not reboxitory.schema (schema imports this package).
   - Own your tables: their names must not clash with the core's or another stage's.
@@ -28,7 +33,7 @@ Rules for stage modules, so they stay independent:
 
 import importlib
 from dataclasses import dataclass, field
-from typing import Callable
+from typing import Callable, Optional
 
 # The order matters: release steps run in this order, so a step can use the tables of the ones before it.
 ENTRY_STAGE_MODULES = (
@@ -59,6 +64,8 @@ class EntryStage:
     enabled: bool = False
     # Settings that change the rows; part of the work cache key
     parameters: dict = field(default_factory=dict)
+    # (archive.Archive, pdb_id) -> [Path]: the files besides the mmCIF that run() reads for the entry
+    sources: Optional[Callable] = None
 
 
 @dataclass(frozen=True)
@@ -115,3 +122,16 @@ def stage_parameters() -> dict:
     """ For the work cache key and release.json: the enabled stages and their parameters. """
 
     return {stage.name: stage.parameters for stage in entry_stages()}
+
+
+def stage_sources(archive, pdb_id: str) -> dict:
+    """ {stage name: [Path, ...]}: the files besides the mmCIF that the enabled stages read for an
+    entry (EntryStage.sources). Stages without any are left out. """
+
+    found = {}
+    for stage in entry_stages():
+        if stage.sources is not None:
+            paths = list(stage.sources(archive, pdb_id))
+            if paths:
+                found[stage.name] = paths
+    return found

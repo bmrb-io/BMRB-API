@@ -13,6 +13,12 @@ class Settings:
     # The root of a wwPDB FTP tree mirror (the directory holding pub/, or any level below it down to
     #  the divided mmCIF directory itself). Only ever read.
     archive: Path = field(default_factory=lambda: Path(os.environ.get('PDB_ARCHIVE', '/archive')))
+    # The archive's NMR restraint directories (stages/restraints.py), divided like mmCIF: nmr_data
+    #  (<id>_nmr-data.str.gz) and nmr_restraints_v2 (<id>_mr.str.gz). Empty: beside the divided
+    #  mmCIF directory (divided/nmr_data, divided/nmr_restraints_v2). Missing directories mean no
+    #  restraints.
+    nmr_data: str = field(default_factory=lambda: os.environ.get('REBOXITORY_NMR_DATA', ''))
+    nmr_restraints_v2: str = field(default_factory=lambda: os.environ.get('REBOXITORY_NMR_RESTRAINTS_V2', ''))
     # Where PISCES lists are downloaded to: the only place the ingest writes anything it downloads.
     #  Default: <data_dir>/pisces
     pisces_dir: Optional[Path] = field(default_factory=lambda: Path(os.environ['REBOXITORY_PISCES_DIR'])

@@ -63,10 +63,10 @@ Principles:
 | E | Shift terms per proton, calibrations | `geometry-e-shift-terms` | done, merged (untested with Reduce) |
 | F | BMRB shifts in the geometry database, reference shifts | `geometry-f-shifts` | done, merged (not yet run against production Postgres) |
 | G | Ensembles, cross-entry comparisons | `geometry-g-ensembles` | done, merged (full scale untested) |
-| H | NMR restraints | `geometry-h-restraints` | in progress |
+| H | NMR restraints | `geometry-h-restraints` | done, merged (untested on the server mirror) |
 | I | Deposited protonation states | `geometry-di-sidechains` | done, merged (untested with Reduce) |
 | J | MCP and `/beta` REST endpoints, documentation | `geometry-j-beta-api` | done, merged |
-| K | Integration, deployment, first full ingest | `geometry` | in progress: A–G, I, J merged; H running |
+| K | Integration, deployment, first full ingest | `geometry` | all workstreams merged; next: deploy and first full ingest |
 
 ---
 
@@ -565,14 +565,141 @@ Sources verified 2026-12-09:
 
 ## H. NMR restraints
 
-**Status:** stubbed: `stages/restraints.py`.
-**Serves:** 16 (intra-residue NOEs by rotamer), and NOE-based questions generally.
+**Status:** done (2026-12-10), `ENABLED = True`, branch `geometry-h-restraints`:
+`stages/restraints.py` builds `distance_restraints` (one row per atom pair of every distance
+restraint, mapped to label_asym_id/label_seq_id and atom names, bounds, the distance in every
+model as a list, min/mean/max) and `restraint_lists` (one row per list: type, potential, file,
+counts; or the reason a file gave nothing). Tests: `tests/test_restraints.py` (fixtures in
+`tests/data/h-restraints/`). Not tested here: Reduce (the fallback for entries deposited without
+hydrogens is tested with a stand-in), a full-archive run.
+**Serves:** 16 (intra-residue NOEs by rotamer: join `sidechains` on label_asym_id,
+label_seq_id and model, with `p1_label_seq_id = p2_label_seq_id`), and NOE-based questions
+generally (violations, NOEs consistent with a proton's surroundings).
 
-- [ ] Find where the wwPDB archive keeps NMR restraint data (NMR-STAR combined files) and how
-      many entries have it in a usable form; record that here before building on it.
-- [ ] `distance_restraints`: atom pairs mapped to the structure's residues, bounds, and the
-      distance in each model (violations then become a query).
-- [ ] The restraint file joins the entry's work cache key.
+- [x] Find where the wwPDB archive keeps NMR restraint data and how many entries have it in a
+      usable form (findings below, 2026-12-09).
+- [x] Core hook for extra source files: `EntryStage.sources`, `stages.stage_sources`, the work
+      cache key's `extra_sources`, `EntryData.sources` (details under Decisions).
+- [x] `distance_restraints` and `restraint_lists` from `nmr_data` files, else `nmr_restraints_v2`
+      files with their pseudo-atoms expanded; distances in every deposited model.
+- [x] Archive paths configurable (`REBOXITORY_NMR_DATA`, `REBOXITORY_NMR_RESTRAINTS_V2`; compose
+      `GEOMETRY_NMR_*`), the mirror's rsync directories in README.md.
+- [x] Tests, cost measurement, `ENABLED = True`; the tables in the `query_structure_geometry`
+      description.
+- [ ] Question table (shared section, at merge): 16 is now answerable for NOEs, with D's
+      rotamers.
+- [ ] First full run on the server: check `restraint_lists` coverage (expect ~11,300 entries),
+      the share of unmapped rows (`n_unmapped`), files pynmrstar can't read (`error`), and the
+      time and memory of the largest entries (2MES).
+- [ ] Perhaps: torsion-angle restraints (`torsion_angle_constraints`) and RDCs, which the same
+      files carry, if a question needs them.
+- [ ] Perhaps: the ~980 NMR entries with only an original `.mr` file (each program's own format)
+      are not read; parsing them is a project of its own (wwPDB's remediation already did it for
+      most).
+
+### Findings (2026-12-09, from files.wwpdb.org listings; all files dated 2025-09 or later)
+
+Three directories under `pub/pdb/data/structures/divided/`, each divided like mmCIF (`l2/` for
+1l2y), with files directly in the two-letter directory (no per-entry subdirectory):
+
+| Directory | Files | Entries | What |
+|---|---|---|---|
+| `nmr_data/` | `<id>_nmr-data.str.gz`, `<id>_nmr-data.nef.gz` | 4,706 | wwPDB's current "NMR data" files: NMR-STAR 3 with shifts and restraints (and NEF). Every new deposition (all 8xxx/9xxx NMR entries) plus a remediated subset of older ones (2,253 2xxx). 338 MB of `.str.gz`. |
+| `nmr_restraints_v2/` | `<id>_mr.str.gz` | 9,856 | The older remediated restraints (NMR Restraints Grid pipeline: Wattos/FormatConverter/CCPN; Doreleijers et al. 2009, J Biomol NMR 45:389, cited in the file header). Entries up to about 2020 (only 3 entries 8xxx/9xxx). 494 MB. |
+| `nmr_restraints/` | `<id>.mr.gz` (plus copies of the `nmr_data` files) | 11,505 | The original deposited restraint files, in each program's own format (XPLOR/CNS, CYANA, AMBER, ...). Not parsed here. |
+
+Coverage: RCSB search gives 14,971 NMR entries (14,785 solution + 197 solid-state, 2026-12-09).
+Of those, 4,704 (31 %) have `nmr_data`; 11,286 (75 %) have `nmr_data` or `nmr_restraints_v2`
+(3,274 have both); 12,269 (82 %) have any restraint file. ~980 have only the original `.mr`.
+
+**`nmr_data` (`_nmr-data.str.gz`): reliable mapping, pseudo-atoms already expanded.**
+- Distance restraints: saveframes of category `general_distance_constraints`, loop
+  `_Gen_dist_constraint`; list attributes `Constraint_type` (NOE, hydrogen bond, general
+  distance, "NOE (lower bound)", ...) and `Potential_type` (square-well-parabolic,
+  upper-bound-parabolic, lower-bound-parabolic, ...). Also torsion and RDC saveframes (not used).
+- One row per atom pair: `Index_ID` (row), `ID` (restraint), `Combination_ID` (rare, ~1 %),
+  `Member_ID`, `Member_logic_code` (`OR` for ambiguous/expanded members, else `.`).
+  Bounds: `Target_val`, `Distance_lower_bound_val`, `Distance_upper_bound_val` (either bound can
+  be `.`: upper-only lists ~2 %, lower-only lists exist).
+- Atoms: `Entity_assembly_ID_n` + `Comp_index_ID_n` + `Comp_ID_n` + `Atom_ID_n` (IUPAC/PDB names
+  as in the mmCIF), plus the depositor's `Auth_asym_ID/Auth_seq_ID/Auth_comp_ID/Auth_atom_name`
+  (e.g. `HB*`, `HD1*`, `HN`, `HB1`). wwPDB has expanded every pseudo-atom into explicit `OR`
+  members (HB* → HB2, HB3; HD1* → HD11-13) and renamed atoms (author HB1 → HB3).
+- Mapping: the assembly saveframe's `_Entity_assembly` loop gives `Asym_ID` = mmCIF
+  **label_asym_id** (and `PDB_chain_ID` = auth); `Comp_index_ID` = mmCIF **label_seq_id**.
+  Checked on 19 entries (1l2y, 2l21, 2mes, 8ubh, 9ub0, and 14 random): every atom maps to the
+  current mmCIF except atoms the model lacks (Met1 `H` where the model has H1-3; protonated Asp
+  `HD2`), and one ligand (8vsw HTU: non-polymer, no label_seq_id). Non-polymer entity assemblies
+  can list several asym IDs (`C,D,E,F`): map only when it is a single asym ID.
+- Size: median ~1,500 atom pairs per entry; 2MES is the outlier (719,207 pairs, 7.8 MB gz,
+  pynmrstar parses it in 1.1 s; 10 models).
+
+**`nmr_restraints_v2` (`_mr.str.gz`): residue mapping good, pseudo-atoms NOT expanded.**
+- Same categories; loop tags differ: `ID`, `Member_ID`, `Member_logic_code`, `Distance_val`,
+  bounds, plus `PDB_strand_ID/PDB_residue_no/PDB_atom_name` (auth) and `Auth_atom_name`.
+  Some lists have no `_Gen_dist_constraint` loop at all (only `_conv_err`/`_parse_err` loops):
+  skip them. Bounds are converted correctly (XPLOR `d d- d+` 3.567 3.567 0.892 → 0.0/4.459).
+- Mapping: `Entity_assembly.Asym_ID` + `Comp_index_ID` matched label ids on 17 entries (2l21:
+  Comp_index 22 = auth 1906). 2l2x (thiostrepton): comp IDs in mixed case (`Qua` vs `QUA`):
+  compare case-insensitively. Check comp_id per residue and leave a member unmapped on mismatch
+  (the files were made against 2008-2020 coordinates).
+- Pseudo-atoms seen (20 files): only methyls `MB, MG, MG1, MG2, MD, MD1, MD2, ME` and symmetric
+  groups `QD, QE` (Phe/Tyr), `QH1, QH2` (Arg); methylene pairs are already OR members. 10-35 %
+  of atom references are pseudo-atoms, so expansion is needed for distances.
+- Expansion rule (structural, needs no literature table; the IUPAC 1998 recommendations PDF
+  could not be downloaded to check names against): `M<S>` = the three hydrogens of the residue's
+  one methyl whose hydrogen names start with `H<S>` (group by name minus the last character, keep
+  the group of 3: Thr MG → HG21-23, not HG1; Ile MG → HG21-23; Ile MD → HD11-13); `Q<S>` = every
+  hydrogen whose name starts with `H<S>` (QD → HD1, HD2; QH1 → HH11, HH12). Anything else
+  unexpanded stays unmapped.
+
+### Decisions
+
+- Source preference per entry: `nmr_data` if present, else `nmr_restraints_v2`; one file per
+  entry, which is the entry's `EntryStage.sources`. Original `.mr` files are not parsed.
+  The user decided (2026-12-10) that the server's mirror includes both directories.
+- Mapping: `_Entity_assembly.Asym_ID` = label_asym_id, `Comp_index_ID` = label_seq_id (verified on
+  36 entries, both formats; 2l21's Comp_index 22 is auth 1906). A residue is mapped only if the
+  structure has it with the same residue name (case-insensitive: v2 files have `Qua`). A
+  non-polymer is mapped when its entity assembly names one asym ID with one residue.
+  label_asym_id/label_seq_id/comp_id/atom_id are as the file gives them; auth ids and `atom` come
+  from the structure, so `atom IS NULL` marks what wasn't found.
+- Pseudo-atoms (v2 files; nmr_data files are already expanded) are expanded by the residue's
+  hydrogen names, not a table (`expand_atom`): M<x> = the one methyl group of hydrogens starting
+  H<x>; Q<x>/QQ<x> = all hydrogens starting H<x>; QR and anything ambiguous stay unmapped. Rows
+  from one expanded file row share `member_id`. Checked: 1L2Y's v2 file expands to exactly the
+  atom pairs and bounds of its nmr_data file (test).
+- The depositor's atom name: `Auth_atom_name` (nmr_data), else `Auth_atom_ID` (v2, where
+  Auth_atom_name is empty and Auth_atom_ID holds e.g. `HD1*`).
+- Distances from the deposited coordinates (re-read from `EntryData.file.block`, hydrogens and
+  non-polymers kept, first altloc) in every model (user decision 2026-12-10). An entry deposited
+  without hydrogens (1PIS, older entries) uses `EntryData.structure` instead, i.e. Reduce's
+  hydrogens (`coordinates = 'reduce'`); without Reduce, its hydrogens stay unmeasured.
+  Distances rounded to 0.001 Å; `distances` is LIST<FLOAT>, 1-based in DuckDB.
+- Combining a restraint's rows (r⁻⁶ sum, minimum, centre averaging) is left to the query; the
+  table description gives the r⁻⁶ sum. Check: with the r⁻⁶ sum, 0-12 restraints per entry are
+  violated by > 0.5 Å in most models (1L2Y 0/169, 2L21 2/3276, 9UB0 12/1286).
+- A file pynmrstar can't parse, or one without distance lists, gives a `restraint_lists` row with
+  a null list_id and `error`, not a failed entry.
+- Core changes (minimal): `stages/__init__.py` (`EntryStage.sources`, `stage_sources`),
+  `ingest.py` (`_cache_key` adds `extra_sources` {stage: [{file, size, mtime}]} only when there
+  are any, so other entries' keys are unchanged; the job tuple gets a 9th element, passed to
+  `process_entry` only when non-empty), `structure.py` (`process_entry(..., sources=None)`,
+  `EntryData.sources`), `config.py` (`nmr_data`, `nmr_restraints_v2` settings);
+  `server/docker-compose.yml` and `server/.env.example` (`GEOMETRY_NMR_*`).
+- pynmrstar (>=3.6.1,<4; the API pins 3.6.1) added to `pyproject.toml`.
+
+### Cost (measured 2026-12-10, this sandbox, 35 entries)
+
+- Stage time: median 0.06 s per entry with restraints (read, map, distances); 0.26 s for 2L21
+  (10,894 rows, 20 models); 2.7 s for 7D2O (158,021 rows); 16 s and 2.5 GB peak memory for 2MES
+  (719,247 rows, the largest nmr_data file, 7.8 MB). 22 nmr_data files are over 1 MB. Nothing for
+  entries without a restraint file (two stat calls in the main process).
+- Volume: median ~2,000 rows per entry, 30-90 bytes per row in Parquet (with the per-model list).
+  Estimate for the archive: ~11,300 entries, ~30-40 M rows, ~2-3 GB of Parquet.
+
+Investigation files (scratchpad, may be gone): `/tmp/claude-1000/s/618322661849/scratchpad/h-restraints/`
+(`files_*.txt` listings, `dl/` and `dl2/` downloads, `scripts/`).
 
 ## I. Deposited protonation states
 
@@ -729,7 +856,7 @@ branch (none of it deployed yet, and nothing yet run with Reduce or at full scal
 | 13 | Glu/Asp buried H-bonds and salt bridges; shifts | C + F | yes |
 | 14 | Atoms with ring-current shift > X ppm vs their shifts | E + F | yes (`proton_shift_terms`) |
 | 15 | Side-chain order parameters | G (ensemble S²), F (shift-based), BMRB's measured S² | partly (`bond_order`: ensemble S² of N-H, CA-HA, CA-CB, methyl axes; BMRB measured S² not loaded) |
-| 16 | Buried side chains by rotamer; shifts and intra-residue NOEs per rotamer | D + F + H | rotamers and shifts yes; NOEs not yet (H) |
+| 16 | Buried side chains by rotamer; shifts and intra-residue NOEs per rotamer | D + F + H | yes (rotamers in `sidechains`, shifts, intra-residue restraints in `distance_restraints`) |
 | 17 | Shifts with random-coil, neighbour and secondary-structure effects removed; the rest from ring currents, H-bonds, electrostatics | E + F | yes (random coil, ring currents, C-H field; N-H field needs a coefficient) |
 | 18 | His protonation vs shifts; consistent across models; metal sites | B + C + I + F | yes |
 | R | Ring flips in slow exchange explained by ring currents? | `ring_protons` + E (calibrations) + F | yes (`proton_shift_terms`, three calibrations) |
@@ -754,6 +881,12 @@ branch (none of it deployed yet, and nothing yet run with Reduce or at full scal
   request; no BLAST links; slow exchange is defined by the caller's parameters.
 
 ## Open questions
+
+- (H) Check the v2 pseudo-atom expansion against IUPAC 1998 (Markley et al.); it uses the residue's
+  hydrogen names, and matched nmr_data exactly on 1L2Y.
+- (H) Entries deposited without hydrogens: restraint distances use Reduce's hydrogens
+  (`coordinates = 'reduce'`). Keep, or leave them empty?
+- (H) Later: the ~980 entries with only an original `.mr` file, and torsion-angle and RDC restraints.
 
 - (E) Metal ions and ligands carry no charge in the field terms; a metal's field is large. Add them?
 - (E) N-H, O-H and E² field coefficients need a checked source (Buckingham 1960, Sitkoff & Case
