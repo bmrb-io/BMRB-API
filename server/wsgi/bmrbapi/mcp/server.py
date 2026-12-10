@@ -57,6 +57,10 @@ entry's shift lists with their conditions.
 criteria as parameters: aromatic_ring_flip_stats.
 - Anything else in NMR-STAR, across all entries: query_nmrstar.
 - Structures: get_pdb_links.
+- Residues arranged like a given site (structure motif search, such as "residues clustered like the \
+active site of DHFR"): not offered here. Use the RCSB PDB's 3D Motif Search \
+(https://www.rcsb.org/docs/search-and-browse/advanced-search/3d-motif-search; in its Search API, the \
+"strucmotif" service).
 """
 
 GEOMETRY_INSTRUCTIONS = """\
@@ -152,38 +156,66 @@ def _tool_error(message: str) -> dict:
     return {'content': [{'type': 'text', 'text': message}], 'isError': True}
 
 
-def call_tool(name, arguments) -> dict:
-    """ Runs a tool. Problems the model can fix come back as an isError result, so it sees them. """
+class UnknownTool(Exception):
+    """ No tool is registered under this name. """
+
+
+class ToolError(Exception):
+    """ A tool call that failed in a way the caller is told about. MCP gives `message` to the model as an
+    isError result; the /beta REST endpoints answer with `status` and {"error": message}. """
+
+    def __init__(self, message: str, status: int):
+        super().__init__(message)
+        self.message = message
+        self.status = status
+
+
+def run_tool(name, arguments) -> dict:
+    """ Validates the arguments and runs a tool, as both MCP (call_tool) and the /beta REST endpoints
+    do, with the same limits: the shared cap on concurrent calls, and the read-only, time-limited
+    database access of bmrbapi.mcp.database. Returns the tool's result; raises UnknownTool or
+    ToolError. """
 
     if not isinstance(name, str) or name not in TOOLS:
-        raise JsonRpcError(INVALID_PARAMS, 'Unknown tool: %s' % name)
+        raise UnknownTool('Unknown tool: %s' % name)
     registered = TOOLS[name]
 
     if not isinstance(arguments, dict):
-        return _tool_error('arguments must be an object.')
+        raise ToolError('arguments must be an object.', 400)
     problems = validate(arguments, registered.input_schema)
     if problems:
-        return _tool_error('Invalid arguments: ' + '; '.join(problems))
+        raise ToolError('Invalid arguments: ' + '; '.join(problems), 400)
     arguments = apply_defaults(arguments, registered.input_schema)
 
     try:
         with call_slot():
             try:
-                return _tool_result(registered.function(arguments))
+                return registered.function(arguments)
             except psycopg.Error as error:
                 if not is_recovery_conflict(error):
                     raise
-                logger.info('MCP tool %s hit a recovery conflict; retrying once', name)
-                return _tool_result(registered.function(arguments))
+                logger.info('Tool %s hit a recovery conflict; retrying once', name)
+                return registered.function(arguments)
     except RequestException as error:
-        return _tool_error(str(error.message))
+        raise ToolError(str(error.message), error.status_code)
     except ServerBusy:
-        return _tool_error('BMRB is answering a lot of requests right now. Please try again in a few seconds.')
+        raise ToolError('BMRB is answering a lot of requests right now. Please try again in a few seconds.', 503)
     except psycopg.errors.QueryCanceled:
-        return _tool_error('The query took longer than %d seconds and was stopped. Add filters to narrow it '
-                           'down, or ask for aggregated results instead of rows.' % statement_timeout())
+        raise ToolError('The query took longer than %d seconds and was stopped. Add filters to narrow it '
+                        'down, or ask for aggregated results instead of rows.' % statement_timeout(), 504)
     except Exception:
         # Logged at critical so that it reaches the admins' e-mail like the API's other unhandled errors
         logging.getLogger('bmrbapi').critical('Unhandled error in MCP tool %s with arguments %r', name, arguments,
                                               exc_info=True)
-        return _tool_error('The tool failed because of an error on BMRB\'s side. It has been reported.')
+        raise ToolError('The tool failed because of an error on BMRB\'s side. It has been reported.', 500)
+
+
+def call_tool(name, arguments) -> dict:
+    """ Runs a tool for MCP. Problems the model can fix come back as an isError result, so it sees them. """
+
+    try:
+        return _tool_result(run_tool(name, arguments))
+    except UnknownTool as error:
+        raise JsonRpcError(INVALID_PARAMS, str(error))
+    except ToolError as error:
+        return _tool_error(error.message)
