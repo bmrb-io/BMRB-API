@@ -21,7 +21,8 @@ queries over those tables:
   `WHERE` clause.
 
 There are also **entries**, **entities** (full sequences), **chains** and **chain_sets**, the last
-listing which chains belong to a set such as PISCES. With BMRB links, **bmrb_links**,
+listing which chains belong to a set such as PISCES; **entity_clusters** puts each protein entity
+in the RCSB's sequence clusters (see [Sets](#sets)). With BMRB links, **bmrb_links**,
 **bmrb_entity_map** and **bmrb_residue_map** say which PDB residue each BMRB residue is (see
 [BMRB entries](#bmrb-entries)). `GET /v1/tables` describes every column.
 
@@ -41,13 +42,19 @@ docker compose run --rm geometry-ingest  # process entries and build a release
 
 The ingest reads `pub/pdb/data/structures/divided/mmCIF/` and
 `pub/pdb/data/monomers/components.cif.gz` from the archive, which is mounted read-only and never
-written to. It needs nothing beyond the standard wwPDB tree except the PISCES list.
+written to. It needs nothing beyond the standard wwPDB tree except the PISCES list and the RCSB's
+sequence clusters.
 
 PISCES lists are downloaded into `PISCES_DIR`, the only place anything downloaded is written.
 `--pisces latest` (the default) looks up the newest list on the PISCES site. If that list is
 already in `PISCES_DIR` it is reused, otherwise it is downloaded there. If the site can't be
 reached, the newest list already in `PISCES_DIR` is used instead. To run with no network access,
 put a list in `PISCES_DIR` yourself and pass it with `--pisces /pisces/<file>`.
+
+The RCSB's sequence clusters (seven files, about 6.6 MB each gzipped) go into
+`PISCES_DIR/rcsb-clusters/`, named by the date the RCSB last changed them: a copy of that date
+already there is reused, and if the download fails the newest copy there is used. The three
+newest copies of each are kept.
 
 The current PISCES list (≤25 %
 identity, ≤2.0 Å, X-ray; about 9,200 chains) should take roughly half an hour on 10 cores (300
@@ -75,12 +82,41 @@ reboxitory ingest --pisces latest --pisces-pattern cullpdb_pc50.0_res0.0-2.5_len
 reboxitory ingest --pisces latest --ids nmr=/data/nmr_pdb_ids.txt
 # the PDB entries linked to BMRB entries, and the residue maps (see below)
 reboxitory ingest --pisces latest --bmrb http://<bmrb-api-host>/v2/mappings/bmrb/pdb/sequences
+# the whole PDB: every entry of the divided mmCIF directory (the PISCES set and the BMRB links
+#  are still made, as without --all)
+reboxitory ingest --all
 # try it out
 reboxitory ingest --limit 50
 ```
 
-The statistics endpoints count chains in one set at a time (`scope.set_name`, default `pisces`).
-NMR entries are fine to include: model 1 is used, and every model for `ring_protons`.
+With `--all`, entries without protein are recorded as `skipped`. An entry that has left the
+archive (obsolete) gets no rows, even if it is still listed in a set: every run looks each entry up
+in the archive again. An entry too large for Reduce (more chains than PDB format can name, or
+longer than `REBOXITORY_REDUCE_TIMEOUT`) gets hydrogens placed without it: `entries.hydrogens` is
+`built` and `entries.error` says why. If a worker process dies (out of memory, say), the entries
+it may have been processing are run again one at a time, and the one that kills its worker again
+fails with that error; the run goes on.
+
+### Sets
+
+The statistics endpoints count chains in one set at a time (`scope.set_name`, default `pisces`;
+`null` for every processed chain). `chain_sets` holds every set:
+
+- `pisces`: the PISCES list (X-ray, ≤2.0 Å, ≤25 % identity by default; `--pisces`).
+- `bmrb`: the protein chains of the PDB entities that BMRB entities map to (`--bmrb`; below).
+- `cluster95` and `cluster30`: one representative chain per RCSB sequence cluster at 95 % and
+  30 % identity, among the chains of the release (with `--all`, the whole PDB). Unlike PISCES,
+  they include NMR and EM structures. The representative is chosen by method (X-ray, then EM,
+  then NMR, then anything else), then resolution (best first), then modeled residues (most
+  first), then PDB ID and `label_asym_id`.
+- any set given with `--ids NAME=FILE`.
+
+The RCSB clusters every PDB protein sequence of 10 residues or more weekly (DIAMOND; 100, 95, 90,
+70, 50, 40 and 30 % identity, 80 % coverage of each member). `entity_clusters` has one row per
+protein entity of the release and identity level; to count proteins rather than entries, count
+distinct `cluster_id` at one level. A cluster's number is its line in the RCSB's file, so it
+changes from week to week. NMR entries are fine to include in any set: model 1 is used, and
+every model for `ring_protons`.
 
 ### BMRB entries
 

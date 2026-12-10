@@ -63,9 +63,37 @@ class Archive:
         return path if path.exists() else None
 
     def all_entry_ids(self) -> list[str]:
-        """ Every entry in the archive (TODO.md: A). For "process the whole PDB": list the divided
-        directory (about 230,000 files; fine on local storage). """
-        raise NotImplementedError
+        """ Every entry in the archive, sorted: the <id>.cif.gz files of the divided directory's
+        two-character subdirectories (about 230,000 files, listed in a few seconds on local
+        storage). Files that don't name a four-character PDB ID are left out, and counted in the log. """
+
+        found, ignored = set(), 0
+        with os.scandir(self.mmcif_dir) as subdirectories:
+            for subdirectory in subdirectories:
+                if len(subdirectory.name) != 2 or not subdirectory.is_dir():
+                    continue
+                with os.scandir(subdirectory.path) as files:
+                    for file in files:
+                        name = file.name
+                        if not name.endswith('.cif.gz'):
+                            continue
+                        try:
+                            found.add(normalize_pdb_id(name[:-len('.cif.gz')]))
+                        except ValueError:
+                            ignored += 1
+        if ignored:
+            logger.warning('%d files in %s are not named like a PDB entry, and were left out', ignored, self.mmcif_dir)
+        return sorted(found)
+
+    def obsolete_path(self, pdb_id: str) -> Optional[Path]:
+        """ The entry's file in the archive's obsolete directory (structures/obsolete/mmCIF, beside
+        divided/mmCIF), if the mirror has one and the entry is there. """
+
+        if self.mmcif_dir.parent.name != 'divided':
+            return None
+        lower = pdb_id.lower()
+        path = self.mmcif_dir.parent.parent / 'obsolete' / 'mmCIF' / lower[1:3] / ('%s.cif.gz' % lower)
+        return path if path.exists() else None
 
     def relative(self, path: Path) -> str:
         try:
