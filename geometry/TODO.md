@@ -329,21 +329,103 @@ side-chain proton within 5 Å) needs Reduce's hydrogens (`n_sc_h_5 = 0`); 16 geo
 
 ## E. Shift terms per proton, calibrations
 
-**Status:** stubbed: `stages/proton_terms.py`, `stages/calibrations.py`. `ring_protons`
-(aromatic protons, every model, Haigh-Mallion factors by ring type, chain and assembly scopes) is
-live.
+**Status:** done on `geometry-e-shift-terms` (2026-12-10), both stages enabled, tested with built
+hydrogens and with 1L2Y's deposited hydrogens (standing in for Reduce's); the Reduce end-to-end test
+skips here (no Reduce in the sandbox). Tables: `proton_terms` (per entry, every model),
+`ring_current_calibrations`, `electric_field_calibrations` and the view `proton_shift_terms`
+(release step `calibrations`).
 **Serves:** 14, 17, and the ring-current question below.
 
-- [ ] Ring-current factors for every proton (HN, HA, side chains, methyls), not only aromatic ones.
-- [ ] Electric field along each X-H bond (Buckingham) from published partial charges (a force
-      field whose terms allow redistribution; record which).
-- [ ] Hydrogen-bond geometry terms for amide and other protons (from C's criteria, or computed
-      here).
-- [ ] Decide the volume: every hydrogen of the PDB is ~10⁹ rows. Options: model 1 everywhere and
-      all models for NMR; or only protons with a non-negligible term. Document it in the table.
-- [ ] `ring_current_calibrations` (and electric-field coefficients): published constants with
-      citations, each checked against the publication or against code that cites it. Empty is
-      better than wrong; the user chooses the default (see [Open questions](#open-questions)).
+- [x] Ring-current factors for every proton (HN, HA, side chains, methyls): `proton_terms.g_*`,
+      computed as `ring_protons` does (a test checks the aromatic protons match exactly).
+- [x] Electric field along each X-H bond: `e_bond` (all residues but its own and i±1),
+      `e_bond_neighbors` (i±1), `e_sq` (|E|² of the former), in statvolt/cm, from AMBER ff14SB charges
+      (`reboxitory/data/ff14sb_charges.json`, from OpenMM's MIT-licensed `protein.ff14SB.xml`, with
+      `ff14sb_charges.LICENSE`).
+- [x] Hydrogen-bond geometry per proton: the nearest protein oxygen acceptor (H···O ≤ 3.5 Å,
+      X-H···O ≥ 90°, own residue excluded) with distance, angles, sequence separation, interchain.
+- [x] Volume: every hydrogen, every model (as ring_protons). Measured below.
+- [x] `ring_current_calibrations`: case1995 (paper-checked, the default), shiftx2003 (source code),
+      christensen2010 (secondary); `electric_field_calibrations`: case1995 C-H only.
+- [x] SQL recipe in `stages/calibrations.py`'s docstring (tested), and the view.
+- [x] Tests: `tests/test_proton_terms.py` (charges file, units, ring_protons equivalence, built and
+      all-hydrogen paths, field by brute force, H-bond/field sign on 4HHB, calibration signs, release
+      and view, Trp-cage against BMRB 5292, Reduce end-to-end when available).
+- [ ] With Reduce (on the server): run `test_reduce_hydrogens`; check that Reduce's hydrogen names
+      match the ff14SB templates (N-terminal H1-H3, Pro N-terminus H2/H3, Gly HA2/HA3, Ile HG12/HG13
+      and HD11-13); a name the template lacks gets no charge (silently). Counting such atoms per entry
+      would be a cheap check to add.
+- [ ] J: describe `proton_terms`, the calibration tables and `proton_shift_terms` in the MCP tool
+      descriptions, and report the calibration used in results' provenance (default:
+      `calibrations.DEFAULT_RING_CURRENT`, also in release.json under release_steps.calibrations).
+- [ ] Question table: 14 and R become answerable for every proton (with Reduce), 17 for ring
+      currents and C-H electric fields once F's references are joined (shared section; at merge).
+- [ ] Release build: ingest counts `count(*)` of every table and view, so `proton_shift_terms` is
+      counted at release time (a join of ~10^9 × 9 rows); exclude views from those counts if slow.
+- [ ] Ligands, metal ions and water carry no charge, and aren't acceptors (B's hetero atoms could
+      be added: a metal ion's field is large); non-standard residues (MSE, phosphorylated) carry
+      none either. His N and water acceptors are left to C (interactions).
+
+Decisions and notes for the next person:
+
+- **Methyl and NH3+ groups** (three H on one heavy atom): one row per proton, each with the group's
+  average, `group_averaged` = true; the H-bond columns are those of the group's proton nearest an
+  acceptor. Chosen so rows join BMRB's HB1/HB2/HB3 one to one (BMRB lists them separately with one
+  value; checked on entries 15000 and 5292).
+- **proton_kind**: "amide" (backbone H), "alpha" (HA, HA2, HA3), "other" (the rest, including the
+  N-terminal NH3+). Calibrations are expanded per kind, so the join is `c.proton_kind =
+  p.proton_kind`; electric-field coefficients are per `bond` (C-H only so far).
+- **Charges**: template by residue name; His by Reduce's hydrogens (HD1+HE2 HIP, HD1 HID, else
+  HIE, AMBER's default and what built hydrogens get); CYX when SG is within 2.5 Å of another SG;
+  N-terminal template for label_seq_id 1 with no previous residue, C-terminal for OXT or the last
+  residue of the entity; Asp/Glu/Lys/Arg charged. A template hydrogen missing from the structure
+  gives its charge to its heavy atom (built mode is united-atom). Field: vacuum, no dielectric,
+  protein atoms within 15 Å.
+- **Field sign**: `e_bond` > 0 when the field points X→H (pulls electrons towards X: deshielding).
+  Case's sigma = A·E with A = −2.69e-12 esu gives δ = −10⁶·A·E = +2.69e-6 ppm per statvolt/cm. The
+  X→H direction for E(C-H) is inferred from the physics (a negative A must deshield when the field
+  points X→H) and agrees with SHIFTX's code (Es.c: shift = +1e6·1e-12·E·unit(H−X)). Hydrogen-bonded
+  amide H in 4HHB have positive mean e_bond, as expected.
+- **Check against real data**: in Trp-cage (1L2Y deposited H vs BMRB 5292), the most upfield
+  protons (Gly11 HA2 1.05 ppm, Pro18 HB3 0.47, Pro18 HA 2.66) are among the most shielded
+  predicted (Case 1995, ensemble mean −3.3, −2.6, −3.3 ppm; SHIFTX −2.5, −2.0, −2.3), and the
+  stereo partners (Gly11 HA3, Pro18 HB2) less so, as observed. Case 1995 tends to overshoot here.
+- **SHIFTX's electric-field coefficient is not stored**: it goes with SHIFTX's own crude charges
+  (C, O, N only), a 3 Å cutoff and residues i±1 excluded (and for HN, oxygens skipped).
+- **Cost** (sandbox, one core). Stage alone: built hydrogens, 1L2Y (38 models, 20 res) 0.14 s,
+  1UBQ 0.02 s, 4HHB (574 res) 0.15 s, 1AON (8,015 res, 58,674 heavy atoms) 1.4 s, 2K39 (116 models
+  × 76 res) 1.5 s; about 2 rows per residue per model. Every hydrogen (deposited, as Reduce's):
+  2K39 0.056 s per model, 8.3 rows per residue per model (1L2Y 7.5): about 0.7 ms per residue per
+  model, so ~20 CPU-hours for 10^8 residue-models. Parquet (zstd) ~45 bytes per row: 10^9 rows
+  ≈ 45 GB. If that's too much, a PARAMETER capping models for large ensembles is the first lever.
+
+### Sources checked
+
+- **Case 1995** (J Biomol NMR 6:341-346, doi:10.1007/BF00197633): Table 3 and Eq. 1, 6, checked
+  against the paper by the user (see Open questions); stored as verification "publication".
+- **SHIFTX** (Neal et al. 2003, J Biomol NMR 26:215-240, per its README), in SHIFTX2 v1.13
+  (http://www.shiftx2.ca/download/shiftx2-v113-linux-20180808.tgz), `modules/shiftx/`: `Rings.c`
+  lines 89, 91, 120, 145, 172 (Phe 1.05, Tyr 0.92, Trp6 1.04, Trp5 0.90, His 0.43), `rings.h` lines
+  27-29 (HNRC 7.058954, HARC 5.13048, HSRC 5.13048 ppm·Å). Its G is the negative of ours
+  (`pairwise_gfactor`), shift = rc_factor·I·G. It also scales negative totals by 1.1 and includes
+  the residue's own rings.
+- **Christensen 2010** MSc thesis, arXiv:1508.00808, Table 11 (PDF p. 55), Haigh-Mallion "This
+  Work": Phe 1.18, Tyr 0.93, His 1.22 (His+ 1.26), Trp5 0.97, Trp6 1.18, B 5.455 ppm·Å (p. 52);
+  its SHIFTX column matches SHIFTX's code.
+- **ff14SB charges**: OpenMM `wrappers/python/openmm/app/data/amber14/protein.ff14SB.xml` (sha256
+  d9f9779c…, in the JSON), generated 2018-03-02 from AmberTools 17.6 `leaprc.protein.ff14SB`, citing
+  Maier et al. 2015. Licence: OpenMM's Licenses.txt section 1 (MIT), copied into
+  `ff14sb_charges.LICENSE`; the user agreed it may be kept here (Decisions, 2026-12-09).
+- Not usable: PLUMED CS2Backbone (CamShift's fitted per-atom ring coefficients), ProCS/ProCS15
+  (point-dipole), SPARTA+ (binaries only), Sahakyan & Vendruscolo 2013 (RNA).
+
+### Open questions (E)
+
+- Default calibration: Case 1995 for now (`calibrations.DEFAULT_RING_CURRENT`); the user may choose
+  otherwise.
+- Electric-field coefficients beyond Case's C-H: N-H, O-H and E² terms need a checked source
+  (Buckingham 1960; Sitkoff & Case 1997/1998; Ösapay & Case 1991). Until then `proton_shift_terms`
+  has no field shift for them.
 
 ## F. BMRB shifts in the geometry database, reference shifts
 
