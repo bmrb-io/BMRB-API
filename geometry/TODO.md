@@ -352,11 +352,20 @@ What each needs, by workstream. "Now" means answerable with what is deployed.
 
 ## Open questions
 
-- Ring-current calibration default: store SHIFTX (checked against its code), Case 1995 and
-  Christensen's DFT set (both second-hand from Christensen's 2010 thesis, Table 11) and report
-  under each; default to Case once someone reads Table 1 of Case 1995 (J. Biomol. NMR 6:341;
-  paywalled), SHIFTX until then. Awaiting the user/PI.
-- Buckingham electric-field coefficients (linear and E², C-H and N-H): need Buckingham 1960 or
-  Ösapay & Case 1991 / Sitkoff & Case 1997. For the PI.
+- Ring-current calibration: **Case 1995 is now checked against the paper** (J. Biomol. NMR
+  6:341-346, doi:10.1007/BF00197633; the user's copy, not committed). Table 3 (p. 344), Haigh-Mallion
+  column, intensity ± jackknife SD: Phe 1.46 ± 0.04, Tyr 1.24 ± 0.02, His 1.35 ± 0.08, Trp-5 1.32 ±
+  0.08, Trp-6 1.24 ± 0.06; B = 5.455 × 10^-6 Å (p. 343, "the benzene results can be reproduced by
+  setting B = 5.455 x 10^-6 Å"). σ_rc = i·B·G (Eq. 1) is a shielding, positive over the ring face
+  as this database's g is, so δ_rc = −5.455 · Σ i·g ppm. The same table has Johnson-Bovey
+  intensities and Giessner-Prettre & Pullman's "previous" values (Phe 1.00, Tyr 0.94, His 0.53,
+  Trp-5 0.56, Trp-6 1.04), which differ from SHIFTX's. Plan: store SHIFTX (code-checked), Case 1995
+  (paper-checked) and Christensen 2010's DFT set (secondary), default Case 1995 unless the user
+  says otherwise; the analysis can report under each.
+- Electric field: Case 1995 Eq. 6, σ_el = A·E(C-H) (field projected on the C-H bond, Coulomb's law,
+  Amber/Cornell 1995 charges): A = −2.69 ± 0.19 × 10^-12 esu for protein rings (Haigh-Mallion fit;
+  −3.43 ± 0.29 with Johnson-Bovey), Table 3; it quotes Buckingham 1960 (−2 × 10^-12) and
+  Augspurger & Dykstra 1991 (−2.6 × 10^-12 for methane) and says higher-order (E²) terms are very
+  small for these protons. C-H only (methane probe): an N-H value still needs another source.
 - Rotamer naming: plain p/t/m chi bins (D's plan), or a named library (licence unclear). Awaiting
   the user.
