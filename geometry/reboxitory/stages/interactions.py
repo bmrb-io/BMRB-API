@@ -24,6 +24,7 @@ atoms only, so the same rows exist with and without Reduce, and Reduce's H, wher
 reported with its measures and flagged "rotor".
 """
 
+import math
 from dataclasses import dataclass, field
 from typing import Optional
 
@@ -455,13 +456,14 @@ def hetero_block(subchain: str, residues: list) -> Block:
 def _angle(a: np.ndarray, b: np.ndarray, c: np.ndarray) -> Optional[float]:
     """ The angle a-b-c at b, degrees; None if a point is missing. """
 
-    if a is None or c is None or np.isnan(a).any() or np.isnan(c).any():
+    if a is None or c is None:
         return None
-    u, v = a - b, c - b
-    norm = np.linalg.norm(u) * np.linalg.norm(v)
-    if norm == 0:
+    (ax, ay, az), (bx, by, bz), (cx, cy, cz) = a.tolist(), b.tolist(), c.tolist()
+    ux, uy, uz, vx, vy, vz = ax - bx, ay - by, az - bz, cx - bx, cy - by, cz - bz
+    norm = math.sqrt((ux * ux + uy * uy + uz * uz) * (vx * vx + vy * vy + vz * vz))
+    if not norm > 0:  # zero, or NaN (no antecedent)
         return None
-    return float(np.degrees(np.arccos(np.clip(np.dot(u, v) / norm, -1.0, 1.0))))
+    return math.degrees(math.acos(max(-1.0, min(1.0, (ux * vx + uy * vy + uz * vz) / norm))))
 
 
 def _ring_measures(point: np.ndarray, centroid: np.ndarray, normal: np.ndarray) -> dict:
@@ -698,24 +700,25 @@ def _salt_bridges(rows: _Rows, home: _Placed, other: _Placed, same_copy: bool):
     if not hb.groups or not ob.groups:
         return
     limit = PARAMETERS['salt_bridge_max']
-    for role, h_res, h_atoms, h_ambiguity in hb.groups:
-        h_xyz = home.coords[h_atoms]
-        h_center = h_xyz.mean(axis=0)
-        for o_role, o_res, o_atoms, o_ambiguity in ob.groups:
-            if o_role == role or (same_copy and o_res == h_res):
-                continue
-            o_xyz = ob.coords[o_atoms]
-            center = float(np.linalg.norm(h_center - o_xyz.mean(axis=0)))
-            if center > limit + 4.0:
-                continue
-            distances = np.linalg.norm(h_xyz[:, None] - o_xyz[None], axis=-1)
-            k, m = np.unravel_index(int(np.argmin(distances)), distances.shape)
-            closest = float(distances[k, m])
-            if closest > limit and center > limit:
-                continue
-            rows.add('salt_bridge', rows.side('a_', hb, h_atoms[k], home.copy, role, ambiguity=h_ambiguity),
-                     rows.side('b_', ob, o_atoms[m], other.copy, o_role, ambiguity=o_ambiguity), same_copy,
-                     mirror=role == 'anion', distance=closest, group_distance=center)
+    centers = ob.tree('groups', lambda: (np.array([ob.coords[g[2]].mean(axis=0) for g in ob.groups]),
+                                         np.arange(len(ob.groups))))
+    home_centers = np.array([home.coords[g[2]].mean(axis=0) for g in hb.groups])
+    # Atoms of a group are within 2 Å of its centre, so closest N...O <= limit means centres <= limit + 4 Å
+    for g, o in _pairs(centers, home_centers, limit + 4.0):
+        role, h_res, h_atoms, h_ambiguity = hb.groups[g]
+        o_role, o_res, o_atoms, o_ambiguity = ob.groups[o]
+        if o_role == role or (same_copy and o_res == h_res):
+            continue
+        h_xyz, o_xyz = home.coords[h_atoms], ob.coords[o_atoms]
+        center = float(np.linalg.norm(home_centers[g] - o_xyz.mean(axis=0)))
+        distances = np.linalg.norm(h_xyz[:, None] - o_xyz[None], axis=-1)
+        k, m = np.unravel_index(int(np.argmin(distances)), distances.shape)
+        closest = float(distances[k, m])
+        if closest > limit and center > limit:
+            continue
+        rows.add('salt_bridge', rows.side('a_', hb, h_atoms[k], home.copy, role, ambiguity=h_ambiguity),
+                 rows.side('b_', ob, o_atoms[m], other.copy, o_role, ambiguity=o_ambiguity), same_copy,
+                 mirror=role == 'anion', distance=closest, group_distance=center)
 
 
 def _xh_ring(rows, x_block, x_atom, x_xyz, hs, x_copy, ring, ring_block, ring_xyz, normal, ring_copy, same_copy,
