@@ -3,6 +3,7 @@ pseudo-atoms, distances in every model, and the restraint file in the work cache
 
 import gzip
 import json
+import math
 import os
 import shutil
 from collections import defaultdict
@@ -151,7 +152,7 @@ def test_unmapped_and_unreadable(tmp_path, deposited):
     with gzip.open(empty, 'wt') as out:
         out.write('data_x\nsave_entry_information\n_Entry.Sf_category entry_information\n_Entry.ID 1\nsave_\n')
     out = restraints.restraint_rows('1XXY', empty, deposited)
-    assert out['restraint_lists'][0]['error'] == 'No distance restraints in the file'
+    assert out['restraint_lists'][0]['error'] == 'No distance, torsion-angle or RDC restraints in the file'
     assert out['restraint_lists'][0]['source'] == 'nmr_restraints_v2'
 
 
@@ -258,3 +259,150 @@ def test_duplicate_loops_in_the_statistics_saveframe():
     assert 'constraint_statistics' not in framecodes and 'CNS/XPLOR_distance_constraints_2' in framecodes
     lists = [info for info in restraints.distance_lists(entry) if info['rows']]
     assert lists
+
+
+# ------------------------------------------------------------------------------------------------------------
+# Torsion-angle restraints and RDCs
+# ------------------------------------------------------------------------------------------------------------
+
+NMR_DATA_2M76 = DATA / 'h-restraints' / '2m76_nmr-data.str.gz'  # torsion angles and three RDC lists, no distances
+V2_1D3Z = DATA / 'h-restraints' / '1d3z_mr.str.gz'  # its torsion and RDC lists only (distance lists left out)
+
+
+def _structure(path: Path) -> gemmi.Structure:
+    return restraints.deposited_structure(gemmi.cif.read(str(path)).sole_block())
+
+
+@pytest.fixture(scope='module')
+def ubiquitin():
+    return _structure(DATA / 'g-ensembles' / '1D3Z.cif.gz')
+
+
+@pytest.fixture(scope='module')
+def ncpt1():
+    return _structure(DATA / 'h-restraints' / '2M76.cif.gz')
+
+
+def _position(structure, model: int, asym: str, seq: int, name: str) -> gemmi.Position:
+    for chain in structure[model - 1]:
+        for residue in chain:
+            if residue.subchain == asym and residue.label_seq == seq:
+                return residue[name][0].pos
+    raise KeyError((asym, seq, name))
+
+
+def _q_factor(rows: list, model: int) -> float:
+    """ Fits an alignment tensor (the five independent Saupe matrix elements) to one RDC list in one
+    model by least squares, and gives the Q factor, rms(observed - fitted) / rms(observed). """
+
+    u = np.array([[row['ux'][model - 1], row['uy'][model - 1], row['uz'][model - 1]] for row in rows])
+    observed = np.array([row['value'] for row in rows])
+    x, y, z = u.T
+    design = np.column_stack([y * y - x * x, z * z - x * x, 2 * x * y, 2 * x * z, 2 * y * z])
+    fitted = design @ np.linalg.lstsq(design, observed, rcond=None)[0]
+    return float(np.sqrt(np.mean((observed - fitted) ** 2)) / np.sqrt(np.mean(observed ** 2)))
+
+
+def test_dihedrals_match_gemmi():
+    rng = np.random.default_rng(1)
+    points = rng.normal(size=(50, 4, 3)) * 2
+    ours = restraints.dihedrals(*(points[:, i] for i in range(4)))
+    theirs = [math.degrees(gemmi.calculate_dihedral(*(gemmi.Position(*p[i]) for i in range(4)))) for p in points]
+    assert ours == pytest.approx(theirs, abs=1e-6)
+    assert np.isnan(restraints.dihedrals(*(np.array([np.nan, 0, 0]) for _ in range(4))))
+
+
+def test_arc_violations():
+    def violation(angle, lower, upper):
+        return float(restraints.arc_violations(np.array([angle], dtype=float), lower, upper)[0])
+
+    # 180 ± 15 (1AFO's chi1), across ±180
+    assert violation(180, 165, 195) == 0 and violation(-170, 165, 195) == 0
+    assert violation(150, 165, 195) == pytest.approx(15) and violation(-150, 165, 195) == pytest.approx(15)
+    # Bounds beyond -180..180 (CYANA): -315 to -45 allows 45..315, so everything but -45..45
+    assert violation(90, -315, -45) == 0 and violation(-60, -315, -45) == 0
+    assert violation(0, -315, -45) == pytest.approx(45) and violation(30, -315, -45) == pytest.approx(15)
+    # Lower above upper: the range goes up from lower, around through 180
+    assert violation(175, 170, -170) == 0 and violation(-175, 170, -170) == 0
+    assert violation(0, 170, -170) == pytest.approx(170)
+    # Zero width (XPLOR's harmonic restraint to one angle): the deviation from it, the short way
+    assert violation(-50, -57, -57) == pytest.approx(7) and violation(170, -170, -170) == pytest.approx(20)
+    # 360° or more allows everything; a missing angle stays missing
+    assert violation(12, -180, 180) == 0 and violation(12, -200, 200) == 0
+    assert math.isnan(violation(float('nan'), -60, 60))
+
+
+def test_nmr_data_torsions_and_rdcs(ncpt1):
+    """ 2M76: TALOS-style backbone torsion restraints and three RDC lists, and no distance
+    restraints (which used to make it "No distance restraints in the file"). """
+
+    out = restraints.restraint_rows('2M76', NMR_DATA_2M76, ncpt1)
+    assert out['distance_restraints'] == []
+    lists = {(row['kind'], row['list_id']): row for row in out['restraint_lists']}
+    assert sorted(lists) == [('rdc', 1), ('rdc', 2), ('rdc', 3), ('torsion', 1)]
+    assert all(row['error'] is None and row['n_unmapped'] == 0 for row in lists.values())
+    assert lists[('torsion', 1)]['constraint_type'] == 'backbone chemical shifts'
+    assert [lists[('rdc', n)]['details'] for n in (1, 2, 3)] == ['RDC_NH', 'RDC_CAC', 'RDC_CN_i_1']
+    assert (lists[('torsion', 1)]['n_restraints'], lists[('rdc', 1)]['n_rows']) == (52, 24)
+
+    torsions = out['torsion_restraints']
+    assert len(torsions) == 52 and all(len(row['angles']) == len(ncpt1) == 20 for row in torsions)
+    first = torsions[0]
+    assert (first['torsion_name'], first['p1_label_seq_id'], first['p1_atom'], first['p4_label_seq_id'],
+            first['p4_atom'], first['lower'], first['upper'], first['target'], first['weight']) == \
+        ('PHI', 21, 'C', 22, 'C', -141.0, -41.0, -91.0, 1.0)
+    for model in (1, 20):
+        atoms = [_position(ncpt1, model, first['p%d_label_asym_id' % n], first['p%d_label_seq_id' % n],
+                           first['p%d_atom' % n]) for n in range(1, 5)]
+        assert first['angles'][model - 1] == pytest.approx(math.degrees(gemmi.calculate_dihedral(*atoms)), abs=0.01)
+    # The deposited ensemble keeps to its torsion restraints, nearly
+    violations = np.array([v for row in torsions for v in row['violations']])
+    assert np.mean(violations == 0) > 0.8 and np.percentile(violations, 95) < 10
+    assert all(row['max_violation'] == max(row['violations']) for row in torsions)
+
+    rdcs = out['rdc_restraints']
+    nh = [row for row in rdcs if row['list_id'] == 1]
+    first = nh[0]
+    assert (first['p1_label_seq_id'], first['p1_atom'], first['p2_atom'], first['p1_auth_atom'], first['value'],
+            first['lower'], first['upper'], first['error']) == (23, 'H', 'N', 'HN', pytest.approx(3.971),
+                                                                pytest.approx(2.971), pytest.approx(4.971), None)
+    for row in rdcs:
+        assert len(row['distances']) == 20
+        norms = np.linalg.norm(np.array([row['ux'], row['uy'], row['uz']], dtype=float), axis=0)
+        assert norms == pytest.approx(1, abs=1e-3)
+    h = _position(ncpt1, 1, 'A', 23, 'H')
+    n = _position(ncpt1, 1, 'A', 23, 'N')
+    assert first['distances'][0] == pytest.approx(h.dist(n), abs=1e-3)
+    assert first['ux'][0] == pytest.approx((n.x - h.x) / h.dist(n), abs=1e-3)  # from atom 1 to atom 2
+    # The couplings fit the structure they were refined with
+    assert _q_factor(nh, 1) < 0.3
+
+
+def test_v2_torsions_and_rdcs(ubiquitin):
+    """ 1D3Z (ubiquitin, refined against RDCs in two media; Cornilescu et al. 1998): the older
+    remediated file's torsion restraints (zero width: harmonic restraints to one angle, as the
+    depositors wrote them) and RDCs (RDC_val; CH2 couplings as two rows). """
+
+    out = restraints.restraint_rows('1D3Z', V2_1D3Z, ubiquitin)
+    assert {row['kind'] for row in out['restraint_lists']} == {'torsion', 'rdc'}
+    assert sum(1 for row in out['restraint_lists'] if row['kind'] == 'rdc') == 12
+    assert all(row['n_unmapped'] == 0 for row in out['restraint_lists'])
+
+    torsions = out['torsion_restraints']
+    assert len(torsions) == 98 and all(row['lower'] == row['upper'] for row in torsions)
+    first = torsions[0]
+    assert (first['p1_label_seq_id'], first['p1_atom'], first['p4_label_seq_id'], first['p4_atom'], first['lower']) \
+        == (2, 'C', 3, 'C', pytest.approx(-137.8))
+    deviation = abs((first['angles'][0] - first['lower'] + 180) % 360 - 180)
+    assert first['violations'][0] == pytest.approx(deviation, abs=0.02)
+
+    rdcs = out['rdc_restraints']
+    nh = [row for row in rdcs if row['list_id'] == 1]
+    assert len(nh) == 63 and {(row['p1_atom'], row['p2_atom']) for row in nh} == {('N', 'H')}
+    assert all(row['value'] is not None and row['bond_length'] is None for row in nh)
+    assert _q_factor(nh, 1) < 0.1  # 0.046
+
+    # A CH2 coupling: one restraint, a row per proton
+    pair = [row for row in rdcs if row['list_id'] == 10 and row['restraint_id'] == 1]
+    assert [(row['p2_atom'], row['member_id']) for row in pair] == [('HB2', 1), ('HB3', 2)]
+    assert pair[0]['value'] == pair[1]['value']

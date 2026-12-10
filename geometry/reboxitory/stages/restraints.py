@@ -1,6 +1,8 @@
-""" NMR restraints: the distance restraints (NOEs, hydrogen bonds, other distances) deposited with
-NMR entries, mapped onto the structure's atoms, with the distance in every model of the deposited
-coordinates. TODO.md: H.
+""" NMR restraints deposited with NMR entries, mapped onto the structure's atoms and measured in
+every model of the deposited coordinates: distance restraints (NOEs, hydrogen bonds, other
+distances) with their distances, torsion-angle restraints with their dihedral angles and how far
+outside the allowed range each model is, and residual dipolar couplings (RDCs) with the direction
+and length of the coupled atoms' vector. TODO.md: H.
 
 Where they come from (two directories of the wwPDB archive, divided like mmCIF; see TODO.md H for
 what is in each and how many entries have them):
@@ -30,8 +32,15 @@ the residue in the deposited structure, with no table of names:
   Q<x>, QQ<x>   every hydrogen whose name starts with H<x>: Phe QD -> HD1, HD2; Arg QH1 -> HH11, HH12.
 Anything else the residue doesn't have is left unmapped (atom null).
 
-Distances are of the deposited coordinates, hydrogens as deposited, first alternate conformation,
-every model: the restraints were refined against those, and they don't depend on Reduce. An entry
+A torsion-angle restraint needs four definite atoms: an atom name that stands for several (a
+pseudo-atom) leaves it unmapped. Distance and RDC rows are expanded, one row per atom pair.
+
+Not read: the other kinds of list these files can hold (J couplings, chemical shift anisotropy, ...),
+and the original restraint files in each program's own format (nmr_restraints/<id>.mr.gz), which
+about 980 NMR entries have and nothing else (TODO.md H: too much work for what they add).
+
+Distances and angles are of the deposited coordinates, hydrogens as deposited, first alternate
+conformation, every model: the restraints were refined against those, and they don't depend on Reduce. An entry
 deposited without hydrogens (some older ones) gets Reduce's hydrogens on its polymer instead, when
 Reduce ran (coordinates = "reduce"); without Reduce its hydrogens stay unmapped.
 """
@@ -130,34 +139,129 @@ TABLES = {
             ('d_max', F, 'Largest distance over the models, Å.'),
         ],
     },
+    'torsion_restraints': {
+        'description': (
+            'One row per torsion-angle (dihedral) restraint of an NMR entry, or per alternative range of one, from '
+            'the same files as distance_restraints (source says which). Most are backbone phi/psi from chemical '
+            'shifts (TALOS and the like: restraint_lists.constraint_type "backbone chemical shifts") or J '
+            'couplings, and side-chain chi angles. A restraint with several rows (same pdb_id, list_id, '
+            'restraint_id) allows any of its rows\' ranges (CYANA writes up to three, with combination_id 1, 2, '
+            '3): it is satisfied in a model when any row is, so its violation is the minimum over its rows. Angles '
+            'in degrees. lower and upper are as the file gives them, and may lie outside -180..180 (such as -315 '
+            'to -45, a 270° range): the allowed range runs from lower up to upper, around the circle. lower = upper is '
+            'a restraint to one angle (XPLOR\'s harmonic dihedral restraints with a range of 0, as in 1D3Z): its '
+            'violation is the deviation from that angle. angles lists '
+            'the dihedral of the four atoms (IUPAC sign convention, -180..180) in every model of the deposited '
+            'coordinates: angles[1] is model 1; violations lists, per model, how far the angle is outside the '
+            'allowed range (0 inside it; the shorter way round to the nearer bound). The lists are null if an atom '
+            'is not mapped (an atom name standing for several atoms, a pseudo-atom, leaves the row unmapped); '
+            'violations is null without both bounds. Atom columns as in distance_restraints, for atoms 1 to 4 in '
+            'the order the dihedral is defined.'),
+        'order': 'pdb_id, list_id, restraint_id, member_id',
+        'columns': [
+            ('pdb_id', S, 'PDB ID.'),
+            ('source', S, 'The file the restraint comes from: "nmr_data" or "nmr_restraints_v2".'),
+            ('list_id', I, 'The torsion-angle restraint list, within the entry (restraint_lists, kind "torsion").'),
+            ('restraint_id', I, 'The restraint, within its list (its ID in the file).'),
+            ('member_id', I, 'The row within the restraint, from 1: one per alternative range.'),
+            ('combination_id', I, 'The file\'s Combination_ID (the alternative ranges of one restraint), or null.'),
+            ('coordinates', S, '"deposited" or "reduce", as in distance_restraints.'),
+            ('torsion_name', S, 'The angle\'s name as the file gives it (Torsion_angle_name: PHI, PSI, OMEGA, CHI1, '
+                                'CHI2, ..., and for nucleic acids ALPHA ... ZETA, NU0-4, CHI), or null.'),
+            *_atom_columns(1),
+            *_atom_columns(2),
+            *_atom_columns(3),
+            *_atom_columns(4),
+            ('target', F, 'Target angle, degrees (Angle_target_val), or null.'),
+            ('weight', F, 'The restraint\'s weight in the depositor\'s refinement (Weight; nmr_data files), or null.'),
+            ('lower', F, 'Lower bound, degrees, as the file gives it, or null.'),
+            ('upper', F, 'Upper bound, degrees, as the file gives it, or null.'),
+            ('angles', LF, 'The dihedral angle in each model, degrees, -180..180: angles[n] is model n. Null if an '
+                           'atom is not mapped.'),
+            ('violations', LF, 'How far each model\'s angle is outside the range from lower to upper, degrees (0 '
+                               'inside it): violations[n] is model n. Null if an atom is not mapped or a bound is '
+                               'missing.'),
+            ('max_violation', F, 'Largest of violations, degrees.'),
+        ],
+    },
+    'rdc_restraints': {
+        'description': (
+            'One row per atom pair of every residual dipolar coupling (RDC) restraint of an NMR entry, from the '
+            'same files as distance_restraints (source says which); one list per alignment medium or coupling '
+            'type, usually (restraint_lists, kind "rdc", says what the file says about it). value is the coupling '
+            'in Hz, as deposited: some depositors scale couplings of different types to one (N-H) scale, which '
+            'scale_factor gives when the file says. A restraint with several rows (same pdb_id, list_id, '
+            'restraint_id) is a coupling to one of several atoms or their sum (a CH2 pair, a methyl pseudo-atom '
+            'expanded); rows from one expanded pseudo-atom share member_id. For each model of the deposited '
+            'coordinates the table gives the distance between the two atoms and the unit vector from atom 1 to '
+            'atom 2 (ux, uy, uz) in that model\'s own frame, as deposited: fitting an alignment tensor and '
+            'back-calculating couplings (Q factors) is left to the user; fit each model on its own, or superpose '
+            'the models first for one tensor over the ensemble. The lists are null if an atom is not mapped. Atom '
+            'columns as in distance_restraints.'),
+        'order': 'pdb_id, list_id, restraint_id, member_id',
+        'columns': [
+            ('pdb_id', S, 'PDB ID.'),
+            ('source', S, 'The file the restraint comes from: "nmr_data" or "nmr_restraints_v2".'),
+            ('list_id', I, 'The RDC restraint list, within the entry (restraint_lists, kind "rdc").'),
+            ('restraint_id', I, 'The restraint, within its list (its ID in the file).'),
+            ('member_id', I, 'The atom pair as the file lists it, from 1 within the restraint. One file row expanded '
+                             'from a pseudo-atom gives several table rows with the same member_id.'),
+            ('combination_id', I, 'The file\'s Combination_ID, or null.'),
+            ('coordinates', S, '"deposited" or "reduce", as in distance_restraints.'),
+            *_atom_columns(1),
+            *_atom_columns(2),
+            ('value', F, 'The coupling, Hz (RDC_val, or Target_value in nmr_data files), or null.'),
+            ('error', F, 'Its uncertainty, Hz (RDC_val_err, or Target_value_uncertainty), or null.'),
+            ('lower', F, 'Lower bound, Hz, or null.'),
+            ('upper', F, 'Upper bound, Hz, or null.'),
+            ('scale_factor', F, 'RDC_val_scale_factor, as the file gives it, or null.'),
+            ('weight', F, 'The restraint\'s weight in the depositor\'s refinement (Weight; nmr_data files), or '
+                          'null: different weights for different coupling types often stand for a scaling.'),
+            ('bond_length', F, 'The internuclear distance the depositor assumed, Å (RDC_bond_length, '
+                               'nmr_restraints_v2 files), or null.'),
+            ('distances', LF, 'The distance between the two atoms in each model, Å: distances[n] is model n.'),
+            ('ux', LF, 'x component of the unit vector from atom 1 to atom 2, in each model\'s frame.'),
+            ('uy', LF, 'y component, likewise.'),
+            ('uz', LF, 'z component, likewise.'),
+        ],
+    },
     'restraint_lists': {
         'description': (
-            'One row per distance restraint list of an entry\'s restraint file (see distance_restraints), and one '
-            'row with a null list_id for a file that has no distance restraints or could not be read (error says '
-            'which). Entries without a restraint file have no rows, so this also lists which entries have '
-            'restraints.'),
-        'order': 'pdb_id, list_id',
+            'One row per restraint list of an entry\'s restraint file: distance, torsion-angle and RDC lists (kind '
+            'says which; their rows are in distance_restraints, torsion_restraints and rdc_restraints, joined on '
+            'pdb_id and list_id), and one row with a null kind and list_id for a file that has none of them or '
+            'could not be read (error says which). list_id is unique within an entry and kind. Entries without a '
+            'restraint file have no rows, so this also lists which entries have restraints.'),
+        'order': 'pdb_id, kind, list_id',
         'columns': [
             ('pdb_id', S, 'PDB ID.'),
             ('source', S, '"nmr_data" or "nmr_restraints_v2".'),
             ('coordinates', S, '"deposited" or "reduce", as in distance_restraints.'),
             ('file', S, 'The restraint file, relative to its directory, such as "l2/1l2y_nmr-data.str.gz".'),
-            ('list_id', I, 'The list\'s ID in the file (distance_restraints.list_id).'),
+            ('kind', S, '"distance", "torsion" or "rdc": the table the list\'s rows are in.'),
+            ('list_id', I, 'The list\'s ID in the file, unique within the entry and kind.'),
             ('framecode', S, 'The list\'s saveframe name, such as "XPLOR-NIH/CNS_distance_restraints_1".'),
-            ('constraint_type', S, 'Constraint_type: "NOE", "hydrogen bond", "general distance", "NOE (lower '
-                                   'bound)", ... as the file gives it.'),
+            ('constraint_type', S, 'Constraint_type, as the file gives it: for distances "NOE", "hydrogen bond", '
+                                   '"general distance", "NOE (lower bound)", ...; for torsion angles "backbone '
+                                   'chemical shifts", "J-couplings", ...; often null or "unknown".'),
             ('potential_type', S, 'Potential_type, such as "square-well-parabolic", "upper-bound-parabolic" (nmr_data '
                                   'files only).'),
             ('data_file_name', S, 'The depositor\'s file the list came from (Data_file_name), if given.'),
+            ('details', S, 'The list\'s Details as the file gives it: for RDC lists in nmr_data files the coupling '
+                           'type, such as "RDC_NH", "RDC_CAC"; "Generated by Wattos" in nmr_restraints_v2 files.'),
+            ('tensor_magnitude', F, 'RDC lists: the alignment tensor\'s magnitude the depositor gave '
+                                    '(Tensor_magnitude, Hz), or null.'),
+            ('tensor_rhombicity', F, 'RDC lists: its rhombicity (Tensor_rhombicity), or null.'),
             ('n_restraints', I, 'Restraints in the list.'),
-            ('n_rows', I, 'Rows of the list in distance_restraints (atom pairs, pseudo-atoms expanded).'),
+            ('n_rows', I, 'Rows of the list in its table (pseudo-atoms expanded).'),
             ('n_unmapped', I, 'Of those, rows with an atom not found in the structure.'),
             ('error', S, 'For a row with a null list_id: why the file gave no restraints.'),
         ],
     },
 }
 
-PARAMETERS = {'sources': [label for _, _, _, label in SOURCES], 'pseudo_atoms': 'expanded by hydrogen names (M, Q, QQ)'}
+PARAMETERS = {'sources': [label for _, _, _, label in SOURCES], 'pseudo_atoms': 'expanded by hydrogen names (M, Q, QQ)',
+              'kinds': ['distance', 'torsion', 'rdc']}
 
 
 # ------------------------------------------------------------------------------------------------------------
@@ -294,21 +398,38 @@ def _frame_tag(frame, tag: str) -> Optional[str]:
     return _value(values[0]) if values else None
 
 
-def distance_lists(entry: pynmrstar.Entry) -> list[dict]:
-    """ The distance restraint lists of a file: [{list_id, framecode, constraint_type, ..., tags,
-    rows}], tags being the loop's tags (lower case) and rows its rows (lists of strings). """
+# kind -> (saveframe category, loop category, table), in the order the lists are read
+KINDS = {
+    'distance': ('general_distance_constraints', '_Gen_dist_constraint', 'distance_restraints'),
+    'torsion': ('torsion_angle_constraints', '_Torsion_angle_constraint', 'torsion_restraints'),
+    'rdc': ('RDC_constraints', '_RDC_constraint', 'rdc_restraints'),
+}
 
+
+def constraint_lists(entry: pynmrstar.Entry, kind: str) -> list[dict]:
+    """ The restraint lists of one kind (KINDS) in a file: [{kind, list_id, framecode,
+    constraint_type, ..., tags, rows}], tags being the loop's tags (lower case) and rows its rows
+    (lists of strings). """
+
+    category, loop_category, _ = KINDS[kind]
     lists = []
-    for frame in entry.get_saveframes_by_category('general_distance_constraints'):
-        loop = next((loop for loop in frame.loops if loop.category == '_Gen_dist_constraint'), None)
-        info = {'list_id': _int(_frame_tag(frame, 'ID')), 'framecode': frame.name,
+    for frame in entry.get_saveframes_by_category(category):
+        loop = next((loop for loop in frame.loops if loop.category == loop_category), None)
+        info = {'kind': kind, 'list_id': _int(_frame_tag(frame, 'ID')), 'framecode': frame.name,
                 'constraint_type': _frame_tag(frame, 'Constraint_type'),
                 'potential_type': _frame_tag(frame, 'Potential_type'),
-                'data_file_name': _frame_tag(frame, 'Data_file_name'), 'tags': [], 'rows': []}
+                'data_file_name': _frame_tag(frame, 'Data_file_name'), 'details': _frame_tag(frame, 'Details'),
+                'tensor_magnitude': _float(_frame_tag(frame, 'Tensor_magnitude')) if kind == 'rdc' else None,
+                'tensor_rhombicity': _float(_frame_tag(frame, 'Tensor_rhombicity')) if kind == 'rdc' else None,
+                'tags': [], 'rows': []}
         if loop is not None:
             info['tags'], info['rows'] = [tag.lower() for tag in loop.tags], loop.data
         lists.append(info)
     return lists
+
+
+def distance_lists(entry: pynmrstar.Entry) -> list[dict]:
+    return constraint_lists(entry, 'distance')
 
 
 # ------------------------------------------------------------------------------------------------------------
@@ -400,95 +521,212 @@ def _side(row: dict, n: int, assemblies: dict, residues: Residues) -> tuple[dict
     return columns, [((asym, key_seq, name), name) for name in expand_atom(atom_id, info[3], info[4])]
 
 
+def _common(pdb_id: str, label: str, coordinates: str, info: dict, row: dict, restraint, member: int) -> dict:
+    return {'pdb_id': pdb_id, 'source': label, 'list_id': info['list_id'], 'restraint_id': restraint,
+            'member_id': member, 'combination_id': _int(row.get('combination_id')), 'coordinates': coordinates}
+
+
+def _pair_rows(base: dict, atoms1: list, atoms2: list, keys: dict) -> list:
+    """ A file row of two atoms, one table row per pair of the atoms they stand for; each with
+    '_atoms' (two key indexes, or None if either atom is not mapped). """
+
+    rows = []
+    for key1, name1 in atoms1 or [(None, None)]:
+        for key2, name2 in atoms2 or [(None, None)]:
+            out = dict(base, p1_atom=name1, p2_atom=name2)
+            out['_atoms'] = None
+            if key1 is not None and key2 is not None:
+                out['_atoms'] = (keys.setdefault(key1, len(keys)), keys.setdefault(key2, len(keys)))
+            rows.append(out)
+    return rows
+
+
 def _rows_of_list(pdb_id: str, label: str, coordinates: str, info: dict, assemblies: dict, residues: Residues,
                   keys: dict) -> list:
-    """ The table rows of one list, without distances; each with '_atoms' (two key indexes, or None). """
+    """ The table rows of one list, without their measurements; each with '_atoms' (the key indexes
+    of its atoms, or None if one is not mapped). """
 
-    rows, member, tags = [], {}, info['tags']
+    kind, rows, member, tags = info['kind'], [], {}, info['tags']
     for raw in info['rows']:
         row = dict(zip(tags, raw))
         restraint = _int(row.get('id'))
         member[restraint] = member.get(restraint, 0) + 1
+        base = _common(pdb_id, label, coordinates, info, row, restraint, member[restraint])
+        if kind == 'torsion':
+            atoms = []
+            for n in range(1, 5):
+                side, found = _side(row, n, assemblies, residues)
+                base.update({'p%d_%s' % (n, k): v for k, v in side.items()})
+                # Four definite atoms, or the angle is not measured
+                base['p%d_atom' % n] = found[0][1] if len(found) == 1 else None
+                atoms.append(found[0][0] if len(found) == 1 else None)
+            base.update(torsion_name=_value(row.get('torsion_angle_name')),
+                        target=_float(row.get('angle_target_val')), weight=_float(row.get('weight')),
+                        lower=_float(row.get('angle_lower_bound_val')),
+                        upper=_float(row.get('angle_upper_bound_val')))
+            base['_atoms'] = (tuple(keys.setdefault(key, len(keys)) for key in atoms)
+                              if all(key is not None for key in atoms) else None)
+            rows.append(base)
+            continue
         side1, atoms1 = _side(row, 1, assemblies, residues)
         side2, atoms2 = _side(row, 2, assemblies, residues)
-        base = {'pdb_id': pdb_id, 'source': label, 'list_id': info['list_id'], 'restraint_id': restraint,
-                'member_id': member[restraint], 'combination_id': _int(row.get('combination_id')),
-                'logic_code': _value(row.get('member_logic_code')), 'coordinates': coordinates,
-                **{'p1_' + k: v for k, v in side1.items()}, **{'p2_' + k: v for k, v in side2.items()},
-                'target': _float(row.get('target_val')) if _value(row.get('target_val')) else
-                _float(row.get('distance_val')),
-                'lower': _float(row.get('distance_lower_bound_val')),
-                'upper': _float(row.get('distance_upper_bound_val'))}
-        for key1, name1 in atoms1 or [(None, None)]:
-            for key2, name2 in atoms2 or [(None, None)]:
-                out = dict(base, p1_atom=name1, p2_atom=name2)
-                out['_atoms'] = None
-                if key1 is not None and key2 is not None:
-                    out['_atoms'] = (keys.setdefault(key1, len(keys)), keys.setdefault(key2, len(keys)))
-                rows.append(out)
+        base.update({'p1_' + k: v for k, v in side1.items()})
+        base.update({'p2_' + k: v for k, v in side2.items()})
+        if kind == 'distance':
+            base.update(logic_code=_value(row.get('member_logic_code')),
+                        target=_float(row.get('target_val')) if _value(row.get('target_val')) else
+                        _float(row.get('distance_val')),
+                        lower=_float(row.get('distance_lower_bound_val')),
+                        upper=_float(row.get('distance_upper_bound_val')))
+        else:  # rdc: RDC_val in nmr_restraints_v2 files, Target_value in nmr_data files
+            value = _float(row.get('rdc_val'))
+            error = _float(row.get('rdc_val_err'))
+            base.update(value=value if value is not None else _float(row.get('target_value')),
+                        error=error if error is not None else _float(row.get('target_value_uncertainty')),
+                        lower=_float(row.get('rdc_lower_bound')), upper=_float(row.get('rdc_upper_bound')),
+                        scale_factor=_float(row.get('rdc_val_scale_factor')), weight=_float(row.get('weight')),
+                        bond_length=_float(row.get('rdc_bond_length')))
+        rows.extend(_pair_rows(base, atoms1, atoms2, keys))
     return rows
 
 
+# ------------------------------------------------------------------------------------------------------------
+# Measuring
+# ------------------------------------------------------------------------------------------------------------
+
+def dihedrals(p0: np.ndarray, p1: np.ndarray, p2: np.ndarray, p3: np.ndarray) -> np.ndarray:
+    """ The dihedral angles of four points (arrays of shape (..., 3)), degrees, -180..180, IUPAC
+    sign (positive clockwise looking from p1 to p2). NaN where a point is. """
+
+    b1, b2, b3 = p1 - p0, p2 - p1, p3 - p2
+    n1, n2 = np.cross(b1, b2), np.cross(b2, b3)
+    x = np.sum(n1 * n2, axis=-1)
+    y = np.linalg.norm(b2, axis=-1) * np.sum(b1 * n2, axis=-1)
+    return np.degrees(np.arctan2(y, x))
+
+
+def arc_violations(angles: np.ndarray, lower: float, upper: float) -> np.ndarray:
+    """ How far each angle (degrees) is outside the range from lower up to upper around the circle:
+    0 inside, else the shorter way to the nearer bound. lower and upper may lie outside -180..180;
+    a range of 360° or more allows everything. """
+
+    width = upper - lower
+    if width >= 360:
+        return np.where(np.isnan(angles), np.nan, 0.0)
+    width %= 360
+    past = np.mod(angles - lower, 360)  # from lower, going up
+    return np.where(past <= width, 0.0, np.minimum(past - width, 360 - past))
+
+
+def _floats(values: np.ndarray, ok: np.ndarray, digits: int) -> list:
+    return [float(v) if good else None for v, good in zip(np.round(values, digits), ok)]
+
+
+def _measure(kind: str, rows: list, coords: np.ndarray) -> None:
+    """ Adds each row's measurements in every model (coords: model_coordinates). """
+
+    mapped = [row for row in rows if row['_atoms'] is not None]
+    if kind == 'torsion':
+        for row in rows:
+            row.update(angles=None, violations=None, max_violation=None)
+        if not mapped:
+            return
+        index = np.array([row['_atoms'] for row in mapped])  # (rows, 4)
+        angles = dihedrals(*(coords[:, index[:, i]] for i in range(4))).T  # (rows, models)
+        finite = np.isfinite(angles)
+        for n, row in enumerate(mapped):
+            row['angles'] = _floats(angles[n], finite[n], 2)
+            if row['lower'] is None or row['upper'] is None:
+                continue
+            violations = arc_violations(angles[n], row['lower'], row['upper'])
+            ok = np.isfinite(violations)
+            row['violations'] = _floats(violations, ok, 2)
+            row['max_violation'] = float(np.round(violations[ok].max(), 2)) if ok.any() else None
+        return
+
+    for row in rows:
+        row.update(distances=None)
+        if kind == 'distance':
+            row.update(d_min=None, d_mean=None, d_max=None)
+        else:
+            row.update(ux=None, uy=None, uz=None)
+    if not mapped:
+        return
+    first = np.array([row['_atoms'][0] for row in mapped])
+    second = np.array([row['_atoms'][1] for row in mapped])
+    vectors = (coords[:, second] - coords[:, first]).transpose(1, 0, 2)  # (rows, models, 3)
+    distances = np.linalg.norm(vectors, axis=2)
+    finite = np.isfinite(distances)
+    if kind == 'rdc':
+        with np.errstate(invalid='ignore', divide='ignore'):
+            units = vectors / distances[:, :, None]
+        ok = finite & (distances > 0)
+        for n, row in enumerate(mapped):
+            row['distances'] = _floats(distances[n], finite[n], 3)
+            for axis, name in enumerate(('ux', 'uy', 'uz')):
+                row[name] = _floats(units[n, :, axis], ok[n], 4)
+        return
+    with np.errstate(invalid='ignore', all='ignore'):
+        d_min = np.where(finite.any(axis=1), np.nanmin(np.where(finite, distances, np.inf), axis=1), np.nan)
+        d_max = np.where(finite.any(axis=1), np.nanmax(np.where(finite, distances, -np.inf), axis=1), np.nan)
+        d_mean = np.where(finite.any(axis=1), np.nansum(np.where(finite, distances, 0), axis=1) /
+                          np.maximum(finite.sum(axis=1), 1), np.nan)
+    for n, row in enumerate(mapped):
+        row['distances'] = _floats(distances[n], finite[n], 3)
+        row['d_min'] = float(d_min[n]) if np.isfinite(d_min[n]) else None
+        row['d_mean'] = float(d_mean[n]) if np.isfinite(d_mean[n]) else None
+        row['d_max'] = float(d_max[n]) if np.isfinite(d_max[n]) else None
+
+
+def _empty() -> dict:
+    return {table: [] for _, _, table in KINDS.values()} | {'restraint_lists': []}
+
+
 def restraint_rows(pdb_id: str, path: Path, structure, coordinates: str = 'deposited') -> dict:
-    """ {'distance_restraints': [...], 'restraint_lists': [...]} for an entry's restraint file.
-    structure: the coordinates to measure (a gemmi.Structure, or a function that gives it, called
-    only if the file has distance restraints), described by `coordinates`. """
+    """ {table: [row, ...]} for an entry's restraint file: distance_restraints, torsion_restraints,
+    rdc_restraints and restraint_lists. structure: the coordinates to measure (a gemmi.Structure, or
+    a function that gives it, called only if the file has restraints), described by `coordinates`. """
 
     label = source_label(path)
     relative = '%s/%s' % (path.parent.name, path.name)
-    file_row = {'pdb_id': pdb_id, 'source': label, 'coordinates': coordinates, 'file': relative, 'list_id': None, 'framecode': None,
-                'constraint_type': None, 'potential_type': None, 'data_file_name': None, 'n_restraints': None,
+    file_row = {'pdb_id': pdb_id, 'source': label, 'coordinates': coordinates, 'file': relative, 'kind': None,
+                'list_id': None, 'framecode': None, 'constraint_type': None, 'potential_type': None,
+                'data_file_name': None, 'details': None, 'tensor_magnitude': None, 'tensor_rhombicity': None, 'n_restraints': None,
                 'n_rows': None, 'n_unmapped': None, 'error': None}
+    out = _empty()
     try:
         entry = read_star(path)
     except Exception as error:  # A file pynmrstar can't parse gives no restraints, not a failed entry
         logger.warning('%s: cannot read %s: %s', pdb_id, path, error)
-        return {'distance_restraints': [], 'restraint_lists': [dict(file_row, error='Cannot read the file: %s: %s'
-                                                                    % (type(error).__name__, str(error)[:300]))]}
-    lists = [info for info in distance_lists(entry) if info['rows']]
+        out['restraint_lists'] = [dict(file_row, error='Cannot read the file: %s: %s'
+                                       % (type(error).__name__, str(error)[:300]))]
+        return out
+    lists = [info for kind in KINDS for info in constraint_lists(entry, kind) if info['rows']]
     if not lists:
-        return {'distance_restraints': [], 'restraint_lists': [dict(file_row, error='No distance restraints in the file')]}
+        out['restraint_lists'] = [dict(file_row, error='No distance, torsion-angle or RDC restraints in the file')]
+        return out
 
     if callable(structure):
         structure = structure()
     residues = Residues(structure)
     assemblies = entity_assemblies(entry)
-    keys, rows, list_rows = {}, [], []
+    keys = {}
     for info in lists:
         these = _rows_of_list(pdb_id, label, coordinates, info, assemblies, residues, keys)
-        rows.extend(these)
-        list_rows.append(dict(file_row, list_id=info['list_id'], framecode=info['framecode'],
-                              constraint_type=info['constraint_type'], potential_type=info['potential_type'],
-                              data_file_name=info['data_file_name'],
-                              n_restraints=len({row['restraint_id'] for row in these}), n_rows=len(these),
-                              n_unmapped=sum(1 for row in these if row['_atoms'] is None)))
+        out[KINDS[info['kind']][2]].extend(these)
+        out['restraint_lists'].append(dict(
+            file_row, **{name: info[name] for name in ('kind', 'list_id', 'framecode', 'constraint_type',
+                                                       'potential_type', 'data_file_name', 'details', 'tensor_magnitude',
+                                                       'tensor_rhombicity')},
+            n_restraints=len({row['restraint_id'] for row in these}), n_rows=len(these),
+            n_unmapped=sum(1 for row in these if row['_atoms'] is None)))
 
     coords = model_coordinates(structure, keys)
-    pairs = [i for i, row in enumerate(rows) if row['_atoms'] is not None]
-    if pairs:
-        first = np.array([rows[i]['_atoms'][0] for i in pairs])
-        second = np.array([rows[i]['_atoms'][1] for i in pairs])
-        distances = np.linalg.norm(coords[:, first] - coords[:, second], axis=2).T  # (pairs, models)
-        finite = np.isfinite(distances)
-        with np.errstate(invalid='ignore', all='ignore'):
-            d_min = np.where(finite.any(axis=1), np.nanmin(np.where(finite, distances, np.inf), axis=1), np.nan)
-            d_max = np.where(finite.any(axis=1), np.nanmax(np.where(finite, distances, -np.inf), axis=1), np.nan)
-            d_mean = np.where(finite.any(axis=1), np.nansum(np.where(finite, distances, 0), axis=1) /
-                              np.maximum(finite.sum(axis=1), 1), np.nan)
-        rounded = np.round(distances, 3)
-        for n, i in enumerate(pairs):
-            row = rows[i]
-            row['distances'] = [float(v) if ok else None for v, ok in zip(rounded[n], finite[n])]
-            row['d_min'] = float(d_min[n]) if np.isfinite(d_min[n]) else None
-            row['d_mean'] = float(d_mean[n]) if np.isfinite(d_mean[n]) else None
-            row['d_max'] = float(d_max[n]) if np.isfinite(d_max[n]) else None
-    for row in rows:
-        del row['_atoms']
-        row.setdefault('distances', None)
-        row.setdefault('d_min', None)
-        row.setdefault('d_mean', None)
-        row.setdefault('d_max', None)
-    return {'distance_restraints': rows, 'restraint_lists': list_rows}
+    for kind, (_, _, table) in KINDS.items():
+        _measure(kind, out[table], coords)
+        for row in out[table]:
+            del row['_atoms']
+    return out
 
 
 def run(data) -> dict:
@@ -496,7 +734,7 @@ def run(data) -> dict:
 
     paths = data.sources.get('restraints') or []
     if not paths:
-        return {'distance_restraints': [], 'restraint_lists': []}
+        return _empty()
     if data.file.deposited_hydrogens or data.built:
         return restraint_rows(data.pdb_id, paths[0], lambda: deposited_structure(data.file.block))
     # Deposited without hydrogens: the polymer with Reduce's

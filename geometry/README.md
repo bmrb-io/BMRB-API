@@ -26,6 +26,8 @@ queries over those tables:
 
 - **distance_restraints**: every atom pair of every distance restraint (NOEs, hydrogen bonds)
   deposited with an NMR entry, mapped to the structure's atoms, with the distance in every model;
+  **torsion_restraints** (dihedral restraints, with the angle and its violation in every model) and
+  **rdc_restraints** (residual dipolar couplings, with the coupled atoms' vector in every model);
   **restraint_lists** describes each list (see [NMR restraints](#nmr-restraints))
 
 There are also **entries**, **entities** (full sequences), **chains** and **chain_sets**, the last
@@ -186,8 +188,8 @@ every column.
 
 ### NMR restraints
 
-`distance_restraints` has the distance restraints of every NMR entry that has a restraint file in
-the archive: wwPDB's NMR data file (`nmr_data/<mid>/<id>_nmr-data.str.gz`, NMR-STAR; every
+`distance_restraints`, `torsion_restraints` and `rdc_restraints` have the restraints of every NMR
+entry that has a restraint file in the archive: wwPDB's NMR data file (`nmr_data/<mid>/<id>_nmr-data.str.gz`, NMR-STAR; every
 deposition since about 2020 and part of the older ones) or else the older remediated restraint
 file (`nmr_restraints_v2/<mid>/<id>_mr.str.gz`; entries up to about 2020). Of the 14,971 NMR
 entries (December 2026), about 11,300 have one or the other; the original restraint files
@@ -197,7 +199,12 @@ sum, the minimum). Atoms are mapped by the files' `label_asym_id`/`label_seq_id`
 the older files' pseudo-atoms (methyls `MG`, `MD1`, ...; `QD`, `QE` of Phe/Tyr) are expanded into
 the hydrogens they stand for, and the depositor's own names are kept. Distances are of the
 deposited coordinates (hydrogens as deposited) in every model, so whether a restraint is
-satisfied is a query. Entries deposited without hydrogens get Reduce's. A new or changed
+satisfied is a query. Torsion-angle restraints (TALOS-style backbone phi/psi, chi angles from J
+couplings, ...) come with the dihedral in every model and how far it is outside the allowed range
+(bounds as the file gives them, which may run past ±180°; a restraint with several rows allows any
+of their ranges). RDCs come with the coupling as deposited and, per model, the distance and unit
+vector between the two atoms in that model's frame: fitting an alignment tensor is left to the
+user. Entries deposited without hydrogens get Reduce's. A new or changed
 restraint file has its entry processed again.
 
 ## The API

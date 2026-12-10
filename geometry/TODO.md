@@ -63,7 +63,7 @@ Principles:
 | E | Shift terms per proton, calibrations | `geometry-e-shift-terms` | done, merged (untested with Reduce) |
 | F | BMRB shifts in the geometry database, reference shifts | `geometry-f-shifts` | done, merged (not yet run against production Postgres) |
 | G | Ensembles, cross-entry comparisons | `geometry-g-ensembles` | done, merged (full scale untested) |
-| H | NMR restraints | `geometry-h-restraints` | done, merged (untested on the server mirror) |
+| H | NMR restraints | `geometry-h-restraints` | done, merged (untested on the server mirror); torsion angles and RDCs added on `geometry` |
 | I | Deposited protonation states | `geometry-di-sidechains` | done, merged (untested with Reduce) |
 | J | MCP and `/beta` REST endpoints, documentation | `geometry-j-beta-api` | done, merged |
 | K | Integration, deployment, first full ingest | `geometry` | all merged, PIPELINE_VERSION 4; next: deploy and first full ingest on the server |
@@ -569,8 +569,11 @@ Sources verified 2026-12-09:
 `stages/restraints.py` builds `distance_restraints` (one row per atom pair of every distance
 restraint, mapped to label_asym_id/label_seq_id and atom names, bounds, the distance in every
 model as a list, min/mean/max) and `restraint_lists` (one row per list: type, potential, file,
-counts; or the reason a file gave nothing). Tests: `tests/test_restraints.py` (fixtures in
-`tests/data/h-restraints/`). Not tested here: Reduce (the fallback for entries deposited without
+counts; or the reason a file gave nothing). Since 2026-12-10 also `torsion_restraints` (one row per
+dihedral restraint or alternative range: four atoms, bounds, the angle and its violation in every
+model) and `rdc_restraints` (one row per atom pair of every RDC: the coupling as deposited, the
+distance and unit vector in every model); `restraint_lists` has a `kind` column (distance, torsion,
+rdc) and `details`. Tests: `tests/test_restraints.py` (fixtures in `tests/data/h-restraints/`). Not tested here: Reduce (the fallback for entries deposited without
 hydrogens is tested with a stand-in), a full-archive run.
 **Serves:** 16 (intra-residue NOEs by rotamer: join `sidechains` on label_asym_id,
 label_seq_id and model, with `p1_label_seq_id = p2_label_seq_id`), and NOE-based questions
@@ -591,11 +594,14 @@ generally (violations, NOEs consistent with a proton's surroundings).
 - [ ] First full run on the server: check `restraint_lists` coverage (expect ~11,300 entries),
       the share of unmapped rows (`n_unmapped`), files pynmrstar can't read (`error`), and the
       time and memory of the largest entries (2MES).
-- [ ] Perhaps: torsion-angle restraints (`torsion_angle_constraints`) and RDCs, which the same
-      files carry, if a question needs them.
-- [ ] Perhaps: the ~980 NMR entries with only an original `.mr` file (each program's own format)
-      are not read; parsing them is a project of its own (wwPDB's remediation already did it for
-      most).
+- [x] Torsion-angle restraints and RDCs from the same files (2026-12-10, user: include what the
+      files carry unless it costs much). Details under Decisions below.
+- Not done, by decision (user, 2026-12-10): the ~980 NMR entries with only an original `.mr` file
+  (each program's own format). Too much work for what they add. Other kinds of list in the
+  NMR-STAR files (J couplings, CSA, ...) are not read either; none were seen in the 39 files whose
+  saveframe categories were surveyed.
+- [ ] First run on the server: counts of `torsion_restraints` and `rdc_restraints`, and lists whose
+      rows are mostly unmapped (`n_unmapped`).
 
 ### Findings (2026-12-09, from files.wwpdb.org listings; all files dated 2025-09 or later)
 
@@ -688,6 +694,32 @@ Of those, 4,704 (31 %) have `nmr_data`; 11,286 (75 %) have `nmr_data` or `nmr_re
   `EntryData.sources`), `config.py` (`nmr_data`, `nmr_restraints_v2` settings);
   `server/docker-compose.yml` and `server/.env.example` (`GEOMETRY_NMR_*`).
 - pynmrstar (>=3.6.1,<4; the API pins 3.6.1) added to `pyproject.toml`.
+
+Torsion angles and RDCs (2026-12-10):
+- Read from `torsion_angle_constraints` / `_Torsion_angle_constraint` and `RDC_constraints` /
+  `_RDC_constraint` saveframes, in both file formats, with the distance lists' mapping. A file with
+  only torsion or RDC lists (2M76: none of distances) used to give a "No distance restraints" error
+  row; it now gives its lists.
+- Torsions need four definite atoms: a pseudo-atom leaves the row unmapped (none seen). Angle: IUPAC
+  sign, checked against gemmi's `calculate_dihedral`. Bounds are kept as the file gives them
+  (CYANA writes ranges such as -315..-45 and up to three alternative ranges per restraint, rows with
+  Combination_ID 1-3); `violations` per model = the shorter way to the nearer bound of the range
+  from lower up to upper around the circle, 0 inside; combining alternatives (min) is the query's.
+- Zero-width ranges are genuine: 1D3Z's and one of 1AFO's v2 lists have lower = upper, as in the
+  original XPLOR files ("-137.80 0.00": harmonic restraints to one angle); 1AFO's other list (180
+  ± 15) converted to 165..195. So the violation is the deviation from that angle.
+- RDCs: `value` is RDC_val (v2) or Target_value (nmr_data); error, bounds, RDC_val_scale_factor,
+  RDC_bond_length (v2), Weight kept as given. Per model: distance and unit vector atom 1 -> atom 2
+  in the model's deposited frame. No alignment-tensor fit is stored (a choice: per model or one
+  per superposed ensemble, which couplings, scaling). Checked by fitting a tensor (5-parameter
+  least squares) to model 1: 1D3Z N-H Q = 0.046, other backbone lists 0.08-0.19; 2M76 N-H Q = 0.16.
+  Lists that mix coupling types (1D3Z's side-chain lists) fit badly in one tensor, as expected.
+- restraint_lists rows for RDC lists carry Tensor_magnitude/Tensor_rhombicity when given (nmr_data)
+  and Details (nmr_data RDC lists name the coupling type: RDC_NH, RDC_CAC, ...).
+- Sampled coverage (2026-12-10, the first files of a few nmr_data directories, not random): torsion
+  lists in 22 of 38 files (mostly "backbone chemical shifts"); RDC lists in 9 of 127.
+- `PARAMETERS` gained `kinds`, so the next ingest processes every entry again (the cached ones lack
+  the new tables' files, which the release build reads for every entry).
 
 ### Cost (measured 2026-12-10, this sandbox, 35 entries)
 
@@ -906,6 +938,9 @@ branch (none of it deployed yet, and nothing yet run with Reduce or at full scal
 - 2026-12-09: Every MCP tool also gets a REST endpoint under `/beta`, documented on a separate page
   linked from the bottom of the main README.
 - 2026-12-09: Question 9 is redirected to the RCSB's structure motif search.
+- 2026-12-10 (user): Include what the archive's files carry unless it costs much, to allow broad
+  queries: torsion-angle and RDC restraints are added. The original-format `.mr` files (~980
+  entries with nothing else) are not processed.
 - 2026-12-09 (user): Reduce gets the metals, waters (and, by extension, ligands: heme irons) as
   context. NMR restraint distances are stored for every model. The server's wwPDB mirror should
   include `divided/nmr_data` and `divided/nmr_restraints_v2`. Group exposure/surroundings (D) for
@@ -920,7 +955,8 @@ branch (none of it deployed yet, and nothing yet run with Reduce or at full scal
   hydrogen names, and matched nmr_data exactly on 1L2Y.
 - (H) Entries deposited without hydrogens: restraint distances use Reduce's hydrogens
   (`coordinates = 'reduce'`). Keep, or leave them empty?
-- (H) Later: the ~980 entries with only an original `.mr` file, and torsion-angle and RDC restraints.
+- (H, decided 2026-12-10) Torsion-angle and RDC restraints are read; the ~980 entries with only an
+  original `.mr` file are not (too much work).
 
 - (E) Metal ions and ligands carry no charge in the field terms; a metal's field is large. Add them?
 - (E) N-H, O-H and E² field coefficients need a checked source (Buckingham 1960, Sitkoff & Case

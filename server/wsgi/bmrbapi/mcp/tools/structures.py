@@ -393,7 +393,14 @@ def register() -> None:
             'NMR restraints: distance_restraints (one row per atom pair of every deposited distance restraint, '
             'NOEs and H-bonds, mapped to label_asym_id/label_seq_id and atom names, with bounds and the distance '
             'in every model as a list, distances[n] for model n; an ambiguous restraint has several rows, which '
-            'you combine, e.g. r^-6 sum) and restraint_lists (each list\'s type and file). '
+            'you combine, e.g. r^-6 sum), torsion_restraints (one row per dihedral restraint or alternative '
+            'range, four atoms, bounds in degrees as deposited, which may run past +-180; angles[n] and '
+            'violations[n], degrees outside the range, for model n; a restraint with several rows allows any of '
+            'them: take the minimum violation), rdc_restraints (one row per atom pair of every residual dipolar '
+            'coupling, value in Hz as deposited, and per model distances[n] and the unit vector ux[n], uy[n], '
+            'uz[n] from atom 1 to atom 2 in that model\'s frame, for fitting an alignment tensor) and '
+            'restraint_lists (each list\'s kind: distance, torsion or rdc; type, details and file; join the '
+            'restraint tables on pdb_id and list_id with that kind). '
             'release_info (key, value; values other than text are JSON) says how the release was built: tool '
             'versions, parameters, sets and row counts. Aggregate in SQL rather than fetching rows.'),
         input_schema={
