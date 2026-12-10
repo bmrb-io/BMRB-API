@@ -377,6 +377,12 @@ def register() -> None:
             '(Kjaergaard & Poulsen 2011), shift_random_coil (each backbone shift minus its corrected random-coil '
             'value), shift_statistics (by residue, atom and DSSP class) and shift_pairs (geminal protons, Val/Leu '
             'methyls, the two sides of Phe/Tyr rings, with their difference). '
+            'Ensembles (entries with several models): ensemble_residues (per residue: dihedral order parameters '
+            's_phi/s_psi, in_core, RMSF of CA, backbone and side chain after superposition), bond_order (S² of N-H, '
+            'CA-HA, CA-CB and methyl axes across the models: the spread of the deposited models, not a measured '
+            'order parameter), backbone (N, CA, C coordinates per residue and model); structure_pairs (each NMR '
+            'chain against X-ray/EM chains of its 95 % sequence cluster: aligned residues, CA and backbone RMSD, '
+            'full and core, model 1 and mean over models; capped per NMR entity, n_partners_method counts all). '
             'release_info (key, value; values other than text are JSON) says how the release was built: tool '
             'versions, parameters, sets and row counts. Aggregate in SQL rather than fetching rows.'),
         input_schema={
