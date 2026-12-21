@@ -39,25 +39,33 @@ gives the same as JSON. Opening `/v2/mcp` in a browser takes you there.
 ## The protocol
 
 For those writing their own client. The server implements MCP's
-[Streamable HTTP transport](https://modelcontextprotocol.io/specification/2025-06-18/basic/transports)
-in its stateless form, for a server that offers only tools:
+[Streamable HTTP transport](https://modelcontextprotocol.io/specification/2026-07-28/basic/transports/streamable-http)
+in its stateless form, for a server that offers only tools. It speaks both the current version of the
+protocol and the older ones that begin with a handshake, on the same URL:
 
 - Each `POST` to the endpoint carries one JSON-RPC 2.0 message, and gets a JSON reply
   (`Content-Type: application/json`). There are no sessions, and no server-sent event streams.
 - Notifications, and responses from the client, are answered with `202 Accepted` and no body.
 - Batched JSON-RPC requests are not supported.
 - A `GET` that asks for an event stream (`Accept: text/event-stream`) is answered with `405`; any other
-  `GET` is redirected to the status page.
-- Supported protocol versions: `2025-11-25`, `2025-06-18` and `2025-03-26`. In `initialize`, a client
-  that asks for one of these gets it, and otherwise gets the newest. A `MCP-Protocol-Version` header
-  with any other version is rejected with `400`.
+  `GET` is redirected to the status page. A `DELETE` is answered with `405`.
+- **Version `2026-07-28`** has no handshake. Every request gives, in `params._meta`,
+  `io.modelcontextprotocol/protocolVersion` and `io.modelcontextprotocol/clientCapabilities`, and
+  repeats the version, the method and (for `tools/call`) the tool's name in the headers
+  `MCP-Protocol-Version`, `Mcp-Method` and `Mcp-Name`. A header that is missing or doesn't match is
+  rejected with `400` and the error `-32020`; an unknown method with `404`.
+- **Versions `2025-11-25`, `2025-06-18` and `2025-03-26`** begin with `initialize`: a client that asks
+  for one of these gets it, and otherwise gets the newest of them.
+- Any other version is rejected with `400` and the error `-32022`, whose `data.supported` lists the
+  versions above.
 
 The methods are:
 
 | Method | Result |
 |---|---|
-| `initialize` | The protocol version, the server's capabilities (`tools`, with `listChanged` false), `serverInfo`, and the server's {ref}`instructions <mcp-instructions>`. |
-| `ping` | An empty result. |
+| `server/discover` | (`2026-07-28` only.) The supported versions, the server's capabilities and its {ref}`instructions <mcp-instructions>`. |
+| `initialize` | (Older versions only.) The protocol version, the server's capabilities (`tools`, with `listChanged` false), `serverInfo`, and the server's {ref}`instructions <mcp-instructions>`. |
+| `ping` | (Older versions only.) An empty result. |
 | `tools/list` | Every tool, with its `name`, `title`, `description`, `inputSchema` and `annotations` (all are read-only and idempotent). The {doc}`tools` is generated from this list. |
 | `tools/call` | Runs a tool with `name` and `arguments`. |
 
@@ -66,6 +74,8 @@ in `content[0].text`. A problem the caller can fix, such as an invalid argument,
 broad, or a busy server, comes back as a result with `isError: true` and the explanation in
 `content[0].text`, so that the model can read it and correct its call. An unknown tool name is a
 JSON-RPC error (`-32602`), as is an unknown method (`-32601`).
+
+With an older version of the protocol, for example:
 
 ```bash
 curl -X POST https://api.bmrb.io/v2/mcp -H 'Content-Type: application/json' \
@@ -88,7 +98,7 @@ curl -X POST https://api.bmrb.io/v2/mcp -H 'Content-Type: application/json' \
 ```
 
 ```text
-{"jsonrpc": "2.0", "id": 2, "result": {"content": [{"type": "text", "text": "{\"entries\": [...]}"}],
+{"jsonrpc": "2.0", "id": 2, "result": {"content": [{"type": "text", "text": "{\"entries\":[...]}"}],
  "structuredContent": {"entries": [{"entry_id": "15000", "title": "Solution structure of chicken villin headpiece ...",
  "entities": [...]}], "entries_not_found": [], "provenance": {...}}, "isError": false}}
 ```

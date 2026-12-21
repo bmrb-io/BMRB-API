@@ -6,7 +6,7 @@ from flask import Blueprint, Response, jsonify, redirect, render_template, reque
 # Importing the tools registers them
 import bmrbapi.mcp.tools  # noqa: F401
 from bmrbapi.mcp.progress import get_progress
-from bmrbapi.mcp.server import PARSE_ERROR, SUPPORTED_PROTOCOL_VERSIONS, error_response, handle_message
+from bmrbapi.mcp.server import PARSE_ERROR, error_response, handle_message
 
 mcp_endpoints = Blueprint('mcp', __name__)
 
@@ -16,12 +16,16 @@ def _json(body, status: int) -> Response:
     return Response(simplejson.dumps(body, default=str), status=status, mimetype='application/json')
 
 
-@mcp_endpoints.route('/mcp', methods=['GET', 'POST'])
+@mcp_endpoints.route('/mcp', methods=['GET', 'POST', 'DELETE'])
 def mcp_endpoint():
     """ The MCP endpoint itself (Streamable HTTP transport, stateless).
 
     There is no Origin check: the spec asks for one to stop DNS rebinding attacks on servers that
     trust their network, and this one is public, unauthenticated and read-only. """
+
+    # What a client of the older versions sends to end a session. There are none.
+    if request.method == 'DELETE':
+        return Response(status=405, headers={'Allow': 'GET, POST'})
 
     if request.method == 'GET':
         # MCP clients open a GET only to ask for a server-sent event stream, which this server doesn't
@@ -31,18 +35,12 @@ def mcp_endpoint():
         # Relative, so that it works behind the /v2/ and /current/ prefixes
         return redirect('mcp/status')
 
-    # Clients send the negotiated version on every request after initialize
-    version = request.headers.get('MCP-Protocol-Version')
-    if version and version not in SUPPORTED_PROTOCOL_VERSIONS:
-        return _json(error_response(None, -32600, 'Unsupported MCP-Protocol-Version: %s. Supported: %s.' %
-                                    (version, ', '.join(SUPPORTED_PROTOCOL_VERSIONS))), 400)
-
     try:
         message = simplejson.loads(request.get_data())
     except ValueError:
         return _json(error_response(None, PARSE_ERROR, 'The request body is not valid JSON.'), 400)
 
-    body, status = handle_message(message)
+    body, status = handle_message(message, request.headers)
     if body is None:
         return Response(status=status)
     return _json(body, status)

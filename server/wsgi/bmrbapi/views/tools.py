@@ -24,7 +24,7 @@ from flask import Blueprint, Response, request
 # Importing the tools registers them
 import bmrbapi.mcp.tools  # noqa: F401
 from bmrbapi.mcp import TOOLS
-from bmrbapi.mcp.server import ToolError, UnknownTool, instructions, run_tool
+from bmrbapi.mcp.server import ToolError, UnknownTool, instructions, logged_call, run_tool
 
 tool_endpoints = Blueprint('tools', __name__)
 
@@ -120,20 +120,23 @@ def call_tool(name):
     """ Runs one tool. POST a JSON object of arguments, or GET with query parameters. """
 
     try:
-        if name not in TOOLS:
-            raise UnknownTool('Unknown tool: %s. GET tools/ lists the tools.' % name)
-        if request.method == 'POST':
-            if request.args:
-                raise ToolError('Send the arguments either as a JSON body (POST) or as query parameters (GET), '
-                                'not both.', 400)
-            body = request.get_data()
-            try:
-                arguments = simplejson.loads(body) if body.strip() else {}
-            except ValueError:
-                raise ToolError('The request body is not valid JSON.', 400)
-        else:
-            arguments = query_arguments(request.args, TOOLS[name].input_schema)
-        return _json(run_tool(name, arguments))
+        with logged_call(name, 'rest') as record:
+            if name not in TOOLS:
+                raise UnknownTool('Unknown tool: %s. GET tools/ lists the tools.' % name)
+            if request.method == 'POST':
+                if request.args:
+                    raise ToolError('Send the arguments either as a JSON body (POST) or as query parameters (GET), '
+                                    'not both.', 400)
+                body = request.get_data()
+                try:
+                    arguments = simplejson.loads(body) if body.strip() else {}
+                except ValueError:
+                    raise ToolError('The request body is not valid JSON.', 400)
+            else:
+                arguments = query_arguments(request.args, TOOLS[name].input_schema)
+            reply = _json(run_tool(name, arguments))
+            record['chars'] = len(reply.get_data())
+            return reply
     except UnknownTool as error:
         return _error(str(error), 404)
     except ToolError as error:

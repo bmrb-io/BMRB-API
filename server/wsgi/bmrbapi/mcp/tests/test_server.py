@@ -7,7 +7,9 @@ The database tests need a PostgreSQL server: set PGHOST/PGPORT/PGUSER/PGDATABASE
 eval "$(pg-tmp)"). The call-limit tests need fakeredis. Both are skipped when unavailable.
 """
 
+import base64
 import contextlib
+import json
 import os
 import time
 import unittest
@@ -19,7 +21,7 @@ from bmrbapi import application
 from bmrbapi.exceptions import RequestException
 from bmrbapi.mcp import TOOLS, tool
 from bmrbapi.mcp import database
-from bmrbapi.mcp.server import ICONS, SUPPORTED_PROTOCOL_VERSIONS
+from bmrbapi.mcp.server import HANDSHAKE_PROTOCOL_VERSIONS, ICONS, META, SUPPORTED_PROTOCOL_VERSIONS
 from bmrbapi.mcp.validation import apply_defaults, validate
 from bmrbapi.utils import connections
 from bmrbapi.utils.configuration import configuration
@@ -89,7 +91,7 @@ class McpTestCase(unittest.TestCase):
 class TestProtocol(McpTestCase):
 
     def test_initialize_echoes_a_supported_version(self):
-        for version in SUPPORTED_PROTOCOL_VERSIONS:
+        for version in HANDSHAKE_PROTOCOL_VERSIONS:
             result = self.rpc('initialize', {'protocolVersion': version, 'capabilities': {},
                                              'clientInfo': {'name': 'test', 'version': '1'}}).json['result']
             self.assertEqual(result['protocolVersion'], version)
@@ -107,8 +109,10 @@ class TestProtocol(McpTestCase):
             response.close()
 
     def test_initialize_offers_newest_for_an_unknown_version(self):
-        result = self.rpc('initialize', {'protocolVersion': '1999-01-01'}).json['result']
-        self.assertEqual(result['protocolVersion'], SUPPORTED_PROTOCOL_VERSIONS[0])
+        # 2026-07-28 has no initialize, so it can't be agreed on by one
+        for version in ('1999-01-01', '2026-07-28'):
+            result = self.rpc('initialize', {'protocolVersion': version}).json['result']
+            self.assertEqual(result['protocolVersion'], HANDSHAKE_PROTOCOL_VERSIONS[0])
 
     def test_notification_gets_202_and_no_body(self):
         response = self.client.post('/mcp', json={'jsonrpc': '2.0', 'method': 'notifications/initialized'})
@@ -131,15 +135,20 @@ class TestProtocol(McpTestCase):
         self.assertEqual(self.rpc('ping', params=[1, 2]).json['error']['code'], -32602)
 
     def test_protocol_version_header(self):
-        self.assertEqual(self.rpc('ping', headers={'MCP-Protocol-Version': SUPPORTED_PROTOCOL_VERSIONS[0]})
-                         .status_code, 200)
-        self.assertEqual(self.rpc('ping', headers={'MCP-Protocol-Version': '1999-01-01'}).status_code, 400)
+        for version in HANDSHAKE_PROTOCOL_VERSIONS:
+            response = self.rpc('ping', headers={'MCP-Protocol-Version': version})
+            self.assertEqual((response.status_code, response.json['result']), (200, {}))
+        response = self.rpc('ping', headers={'MCP-Protocol-Version': '1999-01-01'})
+        self.assertEqual(response.status_code, 400)
+        self.assertEqual(response.json['error']['data'],
+                         {'supported': list(SUPPORTED_PROTOCOL_VERSIONS), 'requested': '1999-01-01'})
 
     def test_get(self):
         response = self.client.get('/mcp', headers={'Accept': 'text/event-stream'})
         self.assertEqual((response.status_code, response.headers['Allow']), (405, 'POST'))
         response = self.client.get('/mcp', headers={'Accept': 'text/html'})
         self.assertEqual((response.status_code, response.headers['Location']), (302, 'mcp/status'))
+        self.assertEqual(self.client.delete('/mcp').status_code, 405)
 
     def test_status_page_lists_registered_tools_as_available(self):
         self.assertEqual(self.client.get('/mcp/status').status_code, 200)
@@ -159,7 +168,11 @@ class TestTools(McpTestCase):
         result = self.call('test_echo', {'word': 'shift', 'times': 2})['result']
         self.assertFalse(result['isError'])
         self.assertEqual(result['structuredContent'], {'echo': ['shift', 'shift']})
-        self.assertEqual(result['content'], [{'type': 'text', 'text': '{"echo": ["shift", "shift"]}'}])
+        self.assertEqual(result['content'], [{'type': 'text', 'text': '{"echo":["shift","shift"]}'}])
+
+    def test_text_has_no_escapes(self):
+        result = self.call('test_echo', {'word': 'Å °C'})['result']
+        self.assertEqual(result['content'][0]['text'], '{"echo":["Å °C"]}')
 
     def test_defaults_are_applied(self):
         self.assertEqual(self.call('test_echo', {'word': 'a'})['result']['structuredContent'], {'echo': ['a']})
@@ -205,6 +218,100 @@ class TestTools(McpTestCase):
         result = self.call('test_slow')['result']
         self.assertTrue(result['isError'])
         self.assertIn('was stopped', result['content'][0]['text'])
+        self.assertNotIn('aggregate', result['content'][0]['text'])
+
+    def test_calls_are_logged_without_their_arguments(self):
+        def logged(call):
+            with self.assertLogs('bmrbapi.mcp_calls', level='INFO') as logs:
+                call()
+            record, = [json.loads(entry.getMessage()) for entry in logs.records]
+            self.assertGreaterEqual(record.pop('ms'), 0)
+            record.pop('time')
+            self.assertEqual(record.pop('event'), 'mcp_tool_call')
+            return record
+
+        text = '{"echo":["shift"]}'
+        self.assertEqual(logged(lambda: self.call('test_echo', {'word': 'shift'})),
+                         {'tool': 'test_echo', 'via': 'mcp', 'status': 200, 'chars': len(text)})
+        self.assertEqual(logged(lambda: self.client.get('/tools/test_echo?word=shift')),
+                         {'tool': 'test_echo', 'via': 'rest', 'status': 200, 'chars': len('{"echo": ["shift"]}')})
+        self.assertEqual(logged(lambda: self.call('test_echo', {})),
+                         {'tool': 'test_echo', 'via': 'mcp', 'status': 400})
+        self.assertEqual(logged(lambda: self.call('secret text')), {'tool': 'unknown', 'via': 'mcp', 'status': 404})
+
+
+class TestStatelessProtocol(McpTestCase):
+    """ Version 2026-07-28: no handshake; every request says what it is in _meta and in headers. """
+
+    VERSION = '2026-07-28'
+
+    def send(self, method, params=None, meta=None, headers=None, without=()):
+        """ A request as the specification wants it, with the changes asked for. """
+
+        params = dict(params or {})
+        params['_meta'] = {META + 'protocolVersion': self.VERSION, META + 'clientCapabilities': {}, **(meta or {})}
+        sent = {'MCP-Protocol-Version': self.VERSION, 'Mcp-Method': method}
+        if 'name' in params:
+            sent['Mcp-Name'] = params['name']
+        sent.update(headers or {})
+        for name in without:
+            sent.pop(name, None)
+            params['_meta'].pop(META + name, None)
+        return self.rpc(method, params, headers=sent)
+
+    def assert_error(self, response, status, code):
+        self.assertEqual((response.status_code, response.json['error']['code'], response.json['id']), (status, code, 1),
+                         response.json)
+
+    def test_discover(self):
+        response = self.send('server/discover')
+        result = response.json['result']
+        self.assertEqual((response.status_code, result['resultType'], result['cacheScope']), (200, 'complete', 'public'))
+        self.assertEqual(result['supportedVersions'], list(SUPPORTED_PROTOCOL_VERSIONS))
+        self.assertIn('tools', result['capabilities'])
+        self.assertIn('Assigned_chem_shift_list_ID', result['instructions'])
+        self.assertGreater(result['ttlMs'], 0)
+        self.assertEqual(result['_meta'][META + 'serverInfo']['name'], 'bmrb')
+
+    def test_tools(self):
+        result = self.send('tools/list').json['result']
+        self.assertEqual((result['resultType'], result['cacheScope']), ('complete', 'public'))
+        self.assertIn('test_echo', [t['name'] for t in result['tools']])
+        result = self.send('tools/call', {'name': 'test_echo', 'arguments': {'word': 'hi'}}).json['result']
+        self.assertEqual((result['resultType'], result['structuredContent']), ('complete', {'echo': ['hi']}))
+        # A tool's own errors are still results
+        result = self.send('tools/call', {'name': 'test_user_error'}).json['result']
+        self.assertEqual((result['resultType'], result['isError']), ('complete', True))
+
+    def test_older_clients_get_what_they_did(self):
+        self.assertEqual(set(self.rpc('tools/list').json['result']), {'tools'})
+        self.assertEqual(self.rpc('server/discover').json['error']['code'], -32601)
+
+    def test_methods_that_are_gone(self):
+        for method in ('initialize', 'ping', 'resources/list'):
+            self.assert_error(self.send(method), 404, -32601)
+
+    def test_versions(self):
+        response = self.send('tools/list', meta={META + 'protocolVersion': '2099-01-01'},
+                             headers={'MCP-Protocol-Version': '2099-01-01'})
+        self.assert_error(response, 400, -32022)
+        self.assertEqual(response.json['error']['data'],
+                         {'supported': list(SUPPORTED_PROTOCOL_VERSIONS), 'requested': '2099-01-01'})
+
+    def test_headers_must_match_the_body(self):
+        call = ('tools/call', {'name': 'test_echo', 'arguments': {'word': 'hi'}})
+        for header, wrong in (('MCP-Protocol-Version', '2025-11-25'), ('Mcp-Method', 'tools/list'), ('Mcp-Name', 'other'),
+                              ('Mcp-Name', '=?base64?!!?=')):
+            self.assert_error(self.send(*call, headers={header: wrong}), 400, -32020)
+            self.assert_error(self.send(*call, without=[header]), 400, -32020)
+        encoded = '=?base64?%s?=' % base64.b64encode(b'test_echo').decode()
+        self.assertEqual(self.send(*call, headers={'Mcp-Name': encoded}).status_code, 200)
+
+    def test_required_meta(self):
+        self.assert_error(self.send('tools/list', without=['clientCapabilities']), 400, -32602)
+        self.assert_error(self.send('tools/list', without=['protocolVersion']), 400, -32602)
+        # Values of the wrong type are refused, not a crash
+        self.assert_error(self.send('tools/list', meta={META + 'protocolVersion': ['2026-07-28']}), 400, -32020)
 
 
 class TestValidation(unittest.TestCase):
