@@ -65,12 +65,24 @@ active site of DHFR"): not offered here. Use the RCSB PDB's 3D Motif Search \
 """
 
 GEOMETRY_INSTRUCTIONS = """\
-- Geometry of PDB structures (secondary structure, solvent exposure, aromatic rings, N-H...ring \
-contacts): get_structure_geometry for one structure or the structures of a BMRB entry; \
-count_nh_pi_contacts and residue_exposure_stats for statistics over a non-redundant set of PDB \
-chains; query_structure_geometry for anything else, in SQL, including ring-current geometric \
-factors for aromatic protons (ring_protons) and the residue-level map from BMRB entities to PDB \
-chains (bmrb_residue_map).
+- PDB structures, and BMRB shifts joined to them: get_structure_geometry for one structure or the \
+structures of a BMRB entry; count_nh_pi_contacts and residue_exposure_stats for statistics over a \
+set of PDB chains; query_structure_geometry for anything else, as one SQL query over a database \
+that holds, for each structure: secondary structure and solvent exposure per residue; aromatic \
+rings; interactions (hydrogen bonds, salt bridges, metal sites, disulfides, X-H...pi, cation-pi); \
+side-chain groups with their exposure and nearest neighbours, chi angles and rotamers, \
+protonation states; for every proton, ring-current factors, the electric field along its bond \
+and calibrations that turn them into ppm; NMR ensembles (per-residue spread, order parameters of \
+the models, NMR vs. X-ray RMSDs); deposited NMR restraints measured in every model. The same \
+database holds BMRB's protein shifts with their conditions (pH converted to its H2O equivalent, \
+unlike the other tools, which give it as deposited), random-coil values, the Random Coil Index, \
+and a residue-level map from BMRB entities to PDB chains (bmrb_shifts_mapped), so a question \
+joining shifts to structure is one query. Call query_structure_geometry without sql for every \
+table and column.
+- The structure tables store measurements on loose cutoffs, not verdicts: what counts as a \
+hydrogen bond, "exposed" or "unusual" is a WHERE clause, so state the criteria used. Hydrogens \
+are Reduce's, not the deposited ones, and a set (set_name, chain_sets) or a sequence cluster \
+(entity_clusters) is needed to count proteins rather than redundant PDB chains.
 """
 
 
