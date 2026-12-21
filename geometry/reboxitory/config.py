@@ -35,8 +35,6 @@ class Settings:
     #  rci_v_1n_10_6_12_A.py, stats.py, pstat.py and Total_average_coeff_all. Empty: no RCI
     rci_dir: str = field(default_factory=lambda: os.environ.get('REBOXITORY_RCI_DIR', ''))
     mkdssp: str = field(default_factory=lambda: os.environ.get('REBOXITORY_MKDSSP', 'mkdssp'))
-    # Java, for PANAV (stages/referencing.py; the jar is in reboxitory/data). Not found: no offsets
-    java: str = field(default_factory=lambda: os.environ.get('REBOXITORY_JAVA', 'java'))
     # Reduce, which adds the hydrogens, and its het dictionary (empty: the one it was built with)
     reduce: str = field(default_factory=lambda: os.environ.get('REBOXITORY_REDUCE', 'reduce'))
     reduce_het_dict: str = field(default_factory=lambda: os.environ.get('REBOXITORY_REDUCE_HET_DICT', ''))

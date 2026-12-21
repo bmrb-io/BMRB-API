@@ -1,9 +1,8 @@
 """ stages/referencing.py: PANAV's reference offsets per shift list and chain, from ubiquitin's
 backbone shifts (6457 list 1, tests/data/rci), the same with every C' moved by +3 ppm as a second
-chain, and a list of one shift. Needs Java (the jar is in reboxitory/data). """
+chain, and a list of one shift. PANAV is panav_rs, its Rust port. """
 
 import csv
-import shutil
 from pathlib import Path
 
 import duckdb
@@ -13,40 +12,16 @@ from reboxitory.config import Settings
 from reboxitory.stages import ReleaseContext, referencing
 
 DATA = Path(__file__).parent / 'data'
-REPORT = """Reference offsets:
-CO: -0.35ppm
-CA: -0.21ppm
-CB: 0.16ppm
-N: 1.09ppm
-Number of of Deviant Assignments: 1 
-12 THR CA: 52.10
-Num of Suspicious Assignments after ref-calibration when necessary: 2 
-20 SER N: 104.49
-64 GLU CB: 26.06
-"""
-NO_REFERENCE = """No reference offsets required
-Number of of Deviant Assignments: 0 
-Num of Suspicious Assignments after ref-calibration when necessary: 0 
-"""
-
-needs_java = pytest.mark.skipif(shutil.which('java') is None, reason='Java is not available')
 
 
-def test_parse_output():
-    parsed = referencing.parse_output(REPORT)
-    assert parsed['offsets'] == {'CO': -0.35, 'CA': -0.21, 'CB': 0.16, 'N': 1.09} and not parsed['no_reference']
-    assert parsed['deviant'] == ['12:THR:CA:52.10'] and parsed['suspicious'] == ['20:SER:N:104.49', '64:GLU:CB:26.06']
-    parsed = referencing.parse_output(NO_REFERENCE)
-    assert parsed['no_reference'] and parsed['offsets'] == {'CO': 0.0, 'CA': 0.0, 'CB': 0.0, 'N': 0.0}
-    for text in ('', 'Exception in thread "main"', REPORT.replace('N: 1.09ppm\n', '')):
-        with pytest.raises(ValueError):
-            referencing.parse_output(text)
-
-
-def test_loop_text():
-    text = referencing.loop_text([(1, 1, '1', 2, 2, 'GLN', 'H', 'H', 1, 8.9, None, 1, 1)])
-    assert '    _Atom_chem_shift.Assigned_chem_shift_list_ID' in text
-    assert '  1 1 1 2 2 GLN H H 1 8.9 . 1 1' in text.splitlines()
+def test_run_panav():
+    rows = [(n, 1, '1', i, i, comp, atom, atom[0], 13, value, None, 1, 1)
+            for n, (i, comp, atom, value) in enumerate([(1, 'MET', 'CA', 55.4), (2, 'GLN', 'CA', 55.1)], 1)]
+    result = referencing.run_panav(rows)
+    assert result['status'] == 'ok' and result['no_reference'] and result['offsets'] == dict.fromkeys(
+        ('CO', 'CA', 'CB', 'N'), 0.0)
+    assert referencing.run_panav([])['status'].startswith('failed: ')
+    assert referencing.shift_value(8.9) == '8.9' and referencing.shift_value(None) == '.'
 
 
 def _database():
@@ -67,7 +42,6 @@ def _database():
     return con
 
 
-@needs_java
 def test_offsets_per_chain(tmp_path):
     con = _database()
     settings = Settings(data_dir=tmp_path, workers=2)
@@ -92,19 +66,15 @@ def test_offsets_per_chain(tmp_path):
     assert single['n_ca'] == 1 and single['offset_c'] is None and single['offset_n'] is None
     assert not single['flagged']
     assert context.info['referencing']['runs'] == 3 and context.info['referencing']['flagged'] == 1
-    # A second build reads PANAV's output from the cache
-    cached = list((tmp_path / 'work' / 'panav').rglob('*.txt'))
-    assert len(cached) == 3
-    con.execute('DROP TABLE bmrb_shift_referencing')
-    referencing.run(ReleaseContext(con=con, settings=Settings(data_dir=tmp_path, java='/nonexistent/java'),
-                                   results={}, bmrb=None, building=tmp_path))
-    assert con.execute('SELECT count(*) FROM bmrb_shift_referencing').fetchone()[0] == 0
+    # What the Java PANAV gave for these lists (its jar, run by this stage before panav_rs)
+    assert (plain['offset_c'], plain['offset_ca'], plain['offset_cb'], plain['offset_n']) == (-0.35, -0.21, 0.16, 1.09)
+    assert moved['offset_c'] == -3.35
+    assert plain['deviant'] == [] and plain['suspicious'] == ['20:SER:N:104.49', '64:GLU:CB:26.06']
 
 
-def test_without_java(tmp_path):
-    con = _database()
-    context = ReleaseContext(con=con, settings=Settings(data_dir=tmp_path, java='/nonexistent/java'), results={},
-                             bmrb=None, building=tmp_path)
+def test_without_shifts(tmp_path):
+    con = duckdb.connect()
+    context = ReleaseContext(con=con, settings=Settings(data_dir=tmp_path), results={}, bmrb=None, building=tmp_path)
     referencing.run(context)
-    assert 'no Java' in context.info['referencing']['skipped']
+    assert context.info['referencing']['skipped'] == 'no bmrb_shifts table'
     assert con.execute('SELECT count(*) FROM bmrb_shift_referencing').fetchone()[0] == 0

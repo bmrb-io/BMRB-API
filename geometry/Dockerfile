@@ -22,12 +22,6 @@ RUN apt-get update \
  && rm -rf /var/lib/apt/lists/* \
  && mkdssp --version
 
-# Java, for PANAV (stages/referencing.py; the jar is in reboxitory/data)
-RUN apt-get update \
- && apt-get install -y --no-install-recommends default-jre-headless \
- && rm -rf /var/lib/apt/lists/* \
- && java -version
-
 ENV PYTHONDONTWRITEBYTECODE=1 \
     PYTHONUNBUFFERED=1 \
     HOME=/tmp \
@@ -43,16 +37,17 @@ RUN /opt/reduce/bin/reduce -Version 2>&1 | head -1
 WORKDIR /opt/reboxitory
 
 # Dependencies first, so that code changes don't reinstall them. freesasa has no Linux wheels and
-#  is compiled from source, so a C compiler is installed for this step and removed again.
+#  is compiled from source, and panav_rs (PANAV) is Rust, so a C compiler and cargo are installed
+#  for this step and removed again.
 COPY pyproject.toml ./
 RUN apt-get update \
- && apt-get install -y --no-install-recommends gcc libc6-dev \
+ && apt-get install -y --no-install-recommends gcc libc6-dev cargo \
  && python -c "import tomllib; p = tomllib.load(open('pyproject.toml', 'rb'))['project']; \
 print('\n'.join(p['dependencies'] + p['optional-dependencies']['test']))" > /tmp/requirements.txt \
  && pip install --no-cache-dir -r /tmp/requirements.txt \
- && apt-get purge -y --auto-remove gcc libc6-dev \
+ && apt-get purge -y --auto-remove gcc libc6-dev cargo \
  && rm -rf /var/lib/apt/lists/* /tmp/requirements.txt \
- && python -c "import freesasa, gemmi, duckdb, pynmrstar, psycopg"
+ && python -c "import freesasa, gemmi, duckdb, pynmrstar, psycopg, panav_rs"
 
 COPY README.md ./
 COPY reboxitory ./reboxitory

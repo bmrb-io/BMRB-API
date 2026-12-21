@@ -1013,7 +1013,10 @@ The user's decisions on SCIENCE.md's improvements (2026-12-21), none started yet
       loop on all 42 lists of 4020, 5387, 6457, 15000, 17769, 18857. PANAV prints offsets for
       nuclei the list lacks (kept null) and "No reference offsets required" for tiny lists. Flag
       thresholds 1 ppm ¹³C, 2 ppm ¹⁵N (its ¹⁵N offsets scatter: 6457 +1.09). No re-ingest needed,
-      a release build. **Not tried in Docker** (`default-jre-headless`).
+      a release build. **Not tried in Docker** (`default-jre-headless`). Then (2026-12-21) PANAV
+      became panav_rs, the Rust port the API's validation uses too (a pinned dependency): the same
+      table as the jar's on all 1203 runs from 1000 random entries' shifts, a millisecond a run,
+      so no Java in the image and no cache.
 - [x] (F) Measured order parameters: `bmrb_order_parameters` (NMR-STAR `Order_param` with its
       list's units, protein entities, values as deposited; `vector` names the `bond_order` vector)
       and the view `bmrb_order_parameters_mapped`, in the BMRB step. About 20,000 values in 258

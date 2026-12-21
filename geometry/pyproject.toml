@@ -13,6 +13,8 @@ dependencies = [
     "duckdb>=1.4",
     "biopython>=1.84",
     "pynmrstar>=3.6.1,<4",
+    # PANAV (stages/referencing.py): panav_rs, its Rust port, pinned to a commit; building it needs cargo
+    "panav_rs @ https://github.com/bmrb-io/panav/archive/2b7b8e060aaddc1b740aca6b583c7f8d419a1a4d.tar.gz",
     "psycopg[binary]>=3.2,<4",  # reads BMRB's database (--bmrb postgres)
     "fastapi>=0.115",
     "uvicorn>=0.32",

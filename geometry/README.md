@@ -262,12 +262,11 @@ of the C–H bond is not in the deposition. Most are backbone ¹⁵N.
 
 `bmrb_shift_referencing` has PANAV's reference offsets (Wang, Wang & Wishart 2010, J Biomol NMR
 47:85) for C′, CA, CB and N of every BMRB protein shift list, per copy of the entity, with the
-assignments it calls deviant or suspicious: the jar the API's validation runs, copied into
-`reboxitory/data`, run on a loop built from `bmrb_shifts` (the same output as for the deposited
-loop on the 42 lists checked). An offset is the correction to add; `flagged` marks offsets of
-1 ppm (¹³C) or 2 ppm (¹⁵N) and more, this pipeline's threshold. The shifts themselves are left as
-deposited. It needs Java (`REBOXITORY_JAVA`, in the image); without it the table is empty. PANAV's
-output is cached under `work/panav/`.
+assignments it calls deviant or suspicious: panav_rs (https://github.com/bmrb-io/panav), the
+Rust port of PANAV the API's validation runs, which gives the Java PANAV's output, run on the
+shifts of `bmrb_shifts` (the same output as for the deposited loop on the 42 lists checked). An
+offset is the correction to add; `flagged` marks offsets of 1 ppm (¹³C) or 2 ppm (¹⁵N) and more,
+this pipeline's threshold. The shifts themselves are left as deposited.
 
 ### NMR restraints
 
