@@ -16,7 +16,7 @@ a finding, see {doc}`interpreting`.
 ## Entries and molecules
 
 ```{mcp-tools}
-:tools: get_entry query_nmrstar get_entity_sequences find_related_entries get_pdb_links
+:tools: search_entries get_entry describe_nmrstar query_nmrstar get_entity_sequences find_related_entries get_pdb_links
 ```
 
 ## Chemical shifts
