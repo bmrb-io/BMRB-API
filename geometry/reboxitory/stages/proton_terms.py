@@ -44,8 +44,12 @@ keep their meaning:
     ones (heme pyrroles, flavins, nucleotide bases, ...), not sugars or saturated rings. In ligands, and in
     non-standard residues of nucleic-acid chains. g_ligand5_assembly and g_ligand6_assembly; there
     is no published intensity for them, so the calibration gives them their size relative to
-    benzene (the user's choice, 2026-12-10), an approximation. A heme's macrocycle current (its
-    largest ring current) is not modelled: only its four pyrroles count. n_ligand_rings and
+    benzene (the user's choice, 2026-12-10), an approximation. Porphyrins (hemes, ...) are found
+    from those rings (_porphyrins: four pyrroles bridged by four meso atoms) and get their own
+    columns, calibrated by Cross & Wright 1985 (calibrations.py, crosswright1985):
+    g_porphyrin_assembly for the 16-atom macrocycle loop, g_pyrrole_assembly for the pyrroles
+    (then not in g_ligand5_assembly). A porphyrin with a reduced pyrrole (chlorins: chlorophyll)
+    isn't one by this test: its flat pyrroles stay LIGAND5. n_ligand_rings and
     d_nearest_ligand_ring flag protons near them. Ligand coordinates are the file's (before Reduce),
     of the same model where the file has one per model.
 
@@ -131,7 +135,13 @@ LIGAND_SUBSTITUENT_MAX_OFFSET = 0.6  # Å
 # A guard for unsubstituted flat rings: aromatic C-C 1.39, C-N 1.34; saturated C-C 1.53 (4HHB's hemes, an old
 #  structure, have pyrrole means up to 1.45)
 LIGAND_RING_MAX_MEAN_BOND = 1.50  # Å
-OTHER_RING_NAMES = NUCLEIC_RING_NAMES + LIGAND_RING_NAMES
+# A porphyrin: four of those rings, pyrroles (one N each), whose N-bonded alpha carbons are bridged by four
+#  single (meso) atoms. Its rings are PYRROLE, not LIGAND5, and its PORPHYRIN ring is the 16-atom inner loop
+#  N, C-alpha, C-meso (Cross & Wright 1985, J Magn Reson 64:220, Table 1: 16 ring atoms, radius 2.874 Å)
+PORPHYRIN_RING_NAMES = ('PORPHYRIN', 'PYRROLE')
+OTHER_RING_NAMES = NUCLEIC_RING_NAMES + LIGAND_RING_NAMES + PORPHYRIN_RING_NAMES
+# Counted in n_ligand_rings and d_nearest_ligand_ring: the 5- and 6-membered rings, not the macrocycle
+COUNTED_LIGAND_RINGS = LIGAND_RING_NAMES + ('PYRROLE',)
 OTHER_G_COLUMNS = ['g_%s_assembly' % kind.lower() for kind in OTHER_RING_NAMES]
 
 TABLES = {
@@ -168,8 +178,8 @@ TABLES = {
             ('n_rings', I, 'Aromatic rings within the cutoff, in the assembly (own residue\'s left out).'),
             ('d_nearest_ring', F, 'Proton to the nearest of them (centroid), Å; null if none.'),
             ('n_ligand_rings', I, 'Ligand rings (flat conjugated 5- and 6-membered rings perceived in ligands and '
-                                  'non-standard nucleotides, heme pyrroles included) within the cutoff, in the '
-                                  'assembly. Not in n_rings. Their ring currents are approximate (g_ligand*).'),
+                                  'non-standard nucleotides, porphyrin pyrroles included, the porphyrin macrocycle '
+                                  'not) within the cutoff, in the assembly. Not in n_rings.'),
             ('d_nearest_ligand_ring', F, 'Proton to the nearest of them (centroid), Å; null if none.'),
         ] + [('g_%s_%s' % (kind.lower(), scope), F,
               'Haigh-Mallion G (Å^-1, positive over a ring face: shielded) summed over the %s rings %s.'
@@ -186,6 +196,12 @@ TABLES = {
             ('g_ligand5_assembly', F, 'Haigh-Mallion G summed over the five-membered ligand rings of the assembly '
                                       '(see n_ligand_rings).'),
             ('g_ligand6_assembly', F, 'The same for the six-membered ligand rings.'),
+            ('g_porphyrin_assembly', F, 'Haigh-Mallion G summed over the porphyrin macrocycles of the assembly '
+                                        '(hemes and other porphyrins whose four pyrroles are flat: the 16-atom '
+                                        'inner loop of N, C-alpha and C-meso atoms, as Cross & Wright 1985 model '
+                                        'it).'),
+            ('g_pyrrole_assembly', F, 'The same for the four pyrroles of those porphyrins (not in '
+                                      'g_ligand5_assembly).'),
             ('e_bond', F, 'Electric field at the proton along its bond (component on the X->H unit vector), from '
                           'every charge except those of its own residue and of the residues covalently before and '
                           'after it in the chain, charges closer than 0.5 Å (overlapping atoms) left out, in '
@@ -226,7 +242,7 @@ PARAMETERS = {'ring_current_cutoff': RING_CURRENT_CUTOFF, 'field_cutoff': FIELD_
               'field_columns': 'e_bond, e_bond_neighbors, e_bond_own, e_sq, e_sq_with_neighbors',
               'own_residue': 'g_<ring>_own; e_bond_own beyond 2 bonds (heavy bonds < %g Å)' % OWN_BOND_HEAVY,
               'other_rings': 'nucleic-acid bases; ligand rings of %s, bonds +%g Å, RMSD <= %g Å, substituents <= %g '
-                             'Å, mean bond <= %g Å' % (''.join(LIGAND_RING_ELEMENTS), LIGAND_BOND_TOLERANCE,
+                             'Å, mean bond <= %g Å; porphyrin macrocycle and pyrroles' % (''.join(LIGAND_RING_ELEMENTS), LIGAND_BOND_TOLERANCE,
                                                        LIGAND_RING_MAX_RMSD, LIGAND_SUBSTITUENT_MAX_OFFSET,
                                                        LIGAND_RING_MAX_MEAN_BOND),
               'charges_sha256': hashlib.sha256(CHARGES_FILE.read_bytes()).hexdigest()}
@@ -444,7 +460,7 @@ def context_terms(context, data: dict, rings: list) -> dict:
         if ring_name not in RING_NAMES:
             # A base or a ligand ring: never in a protein chain, so never the proton's own
             sums[(ring_name, 'assembly')][indices] += haigh_mallion_g(points[indices], cycle)
-            if ring_name in LIGAND_RING_NAMES:
+            if ring_name in COUNTED_LIGAND_RINGS:
                 ligand_count[indices] += 1
                 ligand_nearest[indices] = np.minimum(ligand_nearest[indices],
                                                      np.linalg.norm(points[indices] - centroid, axis=1))
@@ -547,7 +563,8 @@ def context_terms(context, data: dict, rings: list) -> dict:
 def ligand_rings(elements: list, coords: np.ndarray) -> list[tuple[str, np.ndarray]]:
     """ The flat, conjugated 5- and 6-membered rings of one residue's heavy atoms, perceived from the
     coordinates: [(LIGAND5 or LIGAND6, ring atom coordinates in cyclic order)]. See the module
-    docstring for the criteria. """
+    docstring for the criteria. A porphyrin's pyrroles come as PYRROLE instead, with its macrocycle
+    (PORPHYRIN, 16 atoms: _porphyrins). """
 
     import gemmi
 
@@ -573,7 +590,7 @@ def ligand_rings(elements: list, coords: np.ndarray) -> list[tuple[str, np.ndarr
     for start in range(len(points)):
         extend([start])
 
-    rings = []
+    accepted = []
     for members, cycle in cycles.items():
         # Chordless (a ring, not a path around two fused rings), every atom at most three heavy neighbours
         if any(len(neighbours[a] & members) != 2 or len(neighbours[a]) > 3 for a in cycle):
@@ -590,8 +607,60 @@ def ligand_rings(elements: list, coords: np.ndarray) -> list[tuple[str, np.ndarr
         bonds = [distance[a, b] for a, b in zip(cycle, cycle[1:] + cycle[:1]) if 'S' not in (names[a], names[b])]
         if not bonds or np.mean(bonds) > LIGAND_RING_MAX_MEAN_BOND:
             continue
-        rings.append(('LIGAND%d' % len(cycle), ring))
-    return rings
+        accepted.append(cycle)
+    pyrroles, macrocycles = _porphyrins(accepted, neighbours, names)
+    return [('PYRROLE' if k in pyrroles else 'LIGAND%d' % len(cycle), points[cycle])
+            for k, cycle in enumerate(accepted)] + [('PORPHYRIN', points[cycle]) for cycle in macrocycles]
+
+
+def _porphyrins(cycles: list, neighbours: list, names: list) -> tuple[set, list]:
+    """ (indices into cycles of the pyrroles of porphyrins, [16-atom macrocycle in cyclic order]).
+    A pyrrole: a five-membered ring with one N, whose two ring neighbours are its alpha atoms. A meso
+    atom: outside every ring, bonded to alpha atoms of two different pyrroles. A porphyrin: four
+    pyrroles joined in a cycle by four meso atoms. """
+
+    alpha = {}  # cycle index -> (N, its two alpha atoms)
+    for k, cycle in enumerate(cycles):
+        nitrogens = [a for a in cycle if names[a] == 'N']
+        if len(cycle) == 5 and len(nitrogens) == 1:
+            n = nitrogens[0]
+            alpha[k] = (n, [a for a in cycle if a in neighbours[n]])
+    in_rings = {a for cycle in cycles for a in cycle}
+    owner = {a: k for k, (_, alphas) in alpha.items() for a in alphas}
+    # meso atom -> the two (pyrrole, alpha atom) it bridges
+    meso = {}
+    for m in range(len(names)):
+        if m in in_rings:
+            continue
+        bridged = [(owner[a], a) for a in neighbours[m] if a in owner]
+        if len(bridged) == 2 and bridged[0][0] != bridged[1][0]:
+            meso[m] = bridged
+    pyrroles, macrocycles = set(), []
+    used = set()
+    for start in alpha:
+        if start in used:
+            continue
+        # Walk pyrrole -> meso -> pyrrole from one alpha of the start pyrrole, round the other alpha
+        n, (first, last) = alpha[start]
+        loop, k, entry, members = [], start, first, []
+        for _ in range(4):
+            n, alphas = alpha[k]
+            exit_ = alphas[1] if entry == alphas[0] else alphas[0]
+            loop += [entry, n, exit_]
+            members.append(k)
+            bridge = [(m, b) for m, b in meso.items() if (k, exit_) in b]
+            if len(bridge) != 1:
+                break
+            m, pair = bridge[0]
+            loop.append(m)
+            k, entry = next(p for p in pair if p != (k, exit_))
+            if k == start:
+                break
+        if len(loop) == 16 and k == start and entry == first and len(set(members)) == 4:
+            pyrroles.update(members)
+            used.update(members)
+            macrocycles.append(loop)
+    return pyrroles, macrocycles
 
 
 def other_ring_sources(structure, chains: list, hetero=None, model: int = 1) -> dict:

@@ -498,12 +498,17 @@ hydrogens standing in for Reduce's.
 - `delta_rc_*` (and `ring_protons`) count the rings of Phe, Tyr, Trp and His only. DNA and RNA
   bases are in `g_<base ring>_assembly` and `delta_rc_nucleic` (Case 1995's intensities). Ligand
   rings are perceived from the coordinates (flat, conjugated 5- and 6-membered rings: aromatic
-  ones, heme pyrroles, flavins, ...), stored in `g_ligand5/6_assembly` and given an intensity by
-  size alone (`delta_rc_ligand`, calibration `ring_size`, an approximation with no source).
-  Protons near them are flagged (`n_ligand_rings`, `d_nearest_ligand_ring`): treat those shifts as
-  incompletely explained. A heme's macrocycle ring current, its largest, is not modelled (only
-  its pyrroles), so in heme pockets `delta_rc_ligand` underestimates. Non-standard residues of
-  protein chains (phosphotyrosine, ...) carry no rings.
+  ones, flavins, ...), stored in `g_ligand5/6_assembly` and given an intensity by size alone
+  (`delta_rc_ligand`, calibration `ring_size`, an approximation with no source). Protons near them
+  are flagged (`n_ligand_rings`, `d_nearest_ligand_ring`): treat those shifts as incompletely
+  explained. Porphyrins (hemes) are recognised from those rings, four pyrroles bridged by four
+  meso atoms, and get Cross & Wright's (1985) five-loop Haigh–Mallion model: the 16-atom
+  N–Cα–Cmeso macrocycle (intensity 1.993) plus the four pyrroles (0.55), in `g_porphyrin_assembly`,
+  `g_pyrrole_assembly` and `delta_rc_porphyrin` (calibration `crosswright1985`). It is
+  fitted to heme-pocket protons of three cytochromes, 1–8 ppm upfield, and on the structure
+  they used it reproduces their value for His16 Hδ2 of cytochrome c551 within 0.06 ppm. A
+  chlorin (chlorophyll: one pyrrole reduced) is not found as a porphyrin; its flat rings stay
+  ligand rings. Non-standard residues of protein chains (phosphotyrosine, ...) carry no rings.
 - The proton's own residue's rings and charges are left out of the totals and the calibrations
   (so the ring current an aromatic side chain puts on its own HA, HB and amide proton, which
   changes with χ1 and χ2, is not in `delta_rc_*`). That is right when the reference being

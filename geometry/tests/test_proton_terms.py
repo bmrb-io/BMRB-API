@@ -221,13 +221,14 @@ def test_calibration_sign():
     g = haigh_mallion_g(np.array([[0.0, 0.0, 3.0], [0.0, 0.0, -3.0], [4.0, 0.0, 0.0]]), ring)
     assert g[0] > 0 and g[1] == pytest.approx(g[0]) and g[2] < 0
     rows = calibrations.ring_rows()
-    assert {r['calibration'] for r in rows} == {'case1995', 'shiftx2003', 'christensen2010', 'ring_size'}
+    assert {r['calibration'] for r in rows} == {'case1995', 'shiftx2003', 'christensen2010', 'ring_size',
+                                                'crosswright1985'}
     for r in rows:
         delta = r['sign'] * r['b'] * r['intensity'] * g[0]
-        assert -3.0 < delta < -0.1, r
+        assert -4.0 < delta < -0.1, r
     # Each calibration has every proton kind and ring once (protein rings in three sets, the bases in case1995,
-    #  ligand rings in ring_size); one default
-    assert len({(r['calibration'], r['proton_kind'], r['ring_name']) for r in rows}) == len(rows) == 45 + 21 + 6
+    #  ligand rings in ring_size, porphyrins in crosswright1985); one default
+    assert len({(r['calibration'], r['proton_kind'], r['ring_name']) for r in rows}) == len(rows) == 45 + 21 + 6 + 6
     assert {r['calibration'] for r in rows if r['is_default']} == {calibrations.DEFAULT_RING_CURRENT}
     case = {r['ring_name']: r for r in rows if r['calibration'] == 'case1995' and r['proton_kind'] == 'alpha'}
     assert case['PHE']['intensity'] == 1.46 and case['PHE']['b'] == 5.455
@@ -239,6 +240,14 @@ def test_calibration_sign():
     assert all(r['verification'] in ('publication', 'source code', 'secondary') for r in rows
                if r['calibration'] != 'ring_size')
     assert {r['verification'] for r in rows if r['calibration'] == 'ring_size'} == {'approximation'}
+    # Cross & Wright 1985 Table 4, Haigh-Mallion row, checked against the page
+    heme = {r['ring_name']: (r['intensity'], r['intensity_sd'], r['b']) for r in rows
+            if r['calibration'] == 'crosswright1985' and r['proton_kind'] == 'other'}
+    assert heme == {'PORPHYRIN': (1.993, 0.054, 5.455), 'PYRROLE': (0.55, 0.14, 5.455)}
+    # Their B: Eq. 6's 4.06 ppm over K of a benzene proton with their Table 1 geometry
+    radius, ch = calibrations.CROSSWRIGHT_BENZENE
+    k = haigh_mallion_g(np.array([[radius + ch, 0.0, 0.0]]), ring * radius / 1.39)[0]
+    assert calibrations.CROSSWRIGHT_FACTOR / abs(k) == pytest.approx(5.455, abs=1e-3)
     fields = calibrations.field_rows()
     assert {(f['calibration'], f['bond']): (f['a'], f['b_sq']) for f in fields} == {
         ('case1995', 'C-H'): (-2.69e-12, None),
@@ -273,7 +282,7 @@ def release(tmp_path_factory):
 def test_release(release):
     con, use_reduce, path = release
     assert con.execute("SELECT count(*) FROM proton_terms WHERE pdb_id = '1L2Y'").fetchone()[0] > 0
-    assert con.execute('SELECT count(*) FROM ring_current_calibrations').fetchone()[0] == 72
+    assert con.execute('SELECT count(*) FROM ring_current_calibrations').fetchone()[0] == 78
     assert con.execute('SELECT count(*) FROM electric_field_calibrations').fetchone()[0] == 6
     # The view: one row per proton and ring-current calibration, its columns as documented
     n = con.execute('SELECT count(*) FROM proton_terms').fetchone()[0]
@@ -340,26 +349,29 @@ def test_release_other_rings(release):
 
     con, _, _ = release
     rows = con.execute("""
-        SELECT s.pdb_id, s.delta_rc_nucleic, s.delta_rc_ligand, s.n_ligand_rings,
+        SELECT s.pdb_id, s.delta_rc_nucleic, s.delta_rc_ligand, s.n_ligand_rings, s.delta_rc_porphyrin,
                -5.455 * (1.00 * p.g_gua5_assembly + 0.51 * p.g_gua6_assembly + 1.14 * p.g_ade5_assembly
                          + 0.90 * p.g_ade6_assembly + 0.37 * p.g_cyt_assembly + 0.35 * p.g_thy_assembly
                          + 0.30 * p.g_ura_assembly),
-               -5.455 * (5 / 6 * p.g_ligand5_assembly + p.g_ligand6_assembly)
+               -5.455 * (5 / 6 * p.g_ligand5_assembly + p.g_ligand6_assembly),
+               -5.455 * (1.993 * p.g_porphyrin_assembly + 0.55 * p.g_pyrrole_assembly)
         FROM proton_shift_terms AS s JOIN proton_terms AS p USING (pdb_id, model, label_asym_id, label_seq_id, atom,
                                                                   assembly_id)
         WHERE s.is_default AND s.pdb_id IN ('1AAY', '4HHB', '1UBQ')""").fetchall()
     # (g is FLOAT: the decimal literals here multiply in single precision)
-    assert all(r[1] == pytest.approx(r[4], abs=1e-6) and r[2] == pytest.approx(r[5], abs=1e-6) for r in rows)
+    assert all(r[1] == pytest.approx(r[5], abs=1e-6) and r[2] == pytest.approx(r[6], abs=1e-6)
+               and r[4] == pytest.approx(r[7], rel=1e-6, abs=1e-6) for r in rows)
     by_entry = defaultdict(list)
     for r in rows:
         by_entry[r[0]].append(r)
     # Protein protons against the DNA: some shifted by more than 0.3 ppm; no ligand rings there
     assert max(abs(r[1]) for r in by_entry['1AAY']) > 0.3
-    assert all(r[2] == 0 and r[3] == 0 for r in by_entry['1AAY'])
-    # Haemoglobin: protons near the heme pyrroles are flagged and shifted; no bases
-    assert sum(r[3] > 0 for r in by_entry['4HHB']) > 20 and max(abs(r[2]) for r in by_entry['4HHB']) > 0.3
-    assert all(r[1] == 0 for r in by_entry['4HHB'])
-    assert all(r[1] == 0 and r[2] == 0 and r[3] == 0 for r in by_entry['1UBQ'])
+    assert all(r[2] == 0 and r[3] == 0 and r[4] == 0 for r in by_entry['1AAY'])
+    # Haemoglobin: protons near the hemes are flagged (by their pyrroles) and shifted, by the porphyrin
+    #  calibration, not ring_size; no bases
+    assert sum(r[3] > 0 for r in by_entry['4HHB']) > 20 and min(r[4] for r in by_entry['4HHB']) < -1.0
+    assert all(r[1] == 0 and r[2] == 0 for r in by_entry['4HHB'])
+    assert all(r[1] == 0 and r[2] == 0 and r[3] == 0 and r[4] == 0 for r in by_entry['1UBQ'])
 
 
 def test_reduce_hydrogens(release):
@@ -439,12 +451,18 @@ def _ring_sources(pdb_id: str) -> tuple[dict, list]:
 
 
 def test_heme_and_base_rings():
-    """ Haemoglobin's four hemes are four pyrroles each; Zif268's DNA gives its base rings. """
+    """ Haemoglobin's four hemes are four pyrroles and a macrocycle each; Zif268's DNA gives its base
+    rings. """
 
     others, _ = _ring_sources('4HHB')
     hemes = others['ligand']
-    assert sorted(len(rings) for rings in hemes.values()) == [4, 4, 4, 4]
-    assert {name for rings in hemes.values() for name, _ in rings} == {'LIGAND5'}
+    assert sorted(len(rings) for rings in hemes.values()) == [5, 5, 5, 5]
+    for rings in hemes.values():
+        assert sorted(name for name, _ in rings) == ['PORPHYRIN'] + ['PYRROLE'] * 4
+        macrocycle = next(c for name, c in rings if name == 'PORPHYRIN')
+        # Cross & Wright's Table 1 radius, 2.874 Å
+        assert len(macrocycle) == 16
+        assert np.linalg.norm(macrocycle - macrocycle.mean(axis=0), axis=1).mean() == pytest.approx(2.874, abs=0.1)
     assert others['nucleic'] == {}
     others, chains = _ring_sources('1AAY')
     names = [name for rings in others['nucleic'].values() for _, name, _ in rings]
@@ -454,6 +472,28 @@ def test_heme_and_base_rings():
     purines, pyrimidines = names.count('GUA5') + names.count('ADE5'), names.count('CYT') + names.count('THY')
     assert purines + pyrimidines == sum(1 for c in chains if not c.is_protein for r in c.residues)
     assert others['ligand'] == {}  # the zinc ions have no rings
+
+
+def _aromatic_h(residue, atom: str, a: str, b: str, length: float = 1.084) -> np.ndarray:
+    x, u, v = (np.array(residue.atoms[n]) for n in (atom, a, b))
+    w = (x - u) / np.linalg.norm(x - u) + (x - v) / np.linalg.norm(x - v)
+    return x + length * w / np.linalg.norm(w)
+
+
+def test_heme_ring_current():
+    """ Cross & Wright 1985 Table 3: His 16 HD2 of cytochrome c551 (351C, the structure they used), an
+    axial heme ligand, -7.35 ppm observed and -7.03 by their five-loop Haigh-Mallion model; the
+    calibration's recipe on this database's porphyrin rings gives the same within 0.1 ppm. """
+
+    others, chains = _ring_sources('351C')
+    rings = [(name, cycle) for rings in others['ligand'].values() for name, cycle in rings]
+    assert sorted(name for name, _ in rings) == ['PORPHYRIN'] + ['PYRROLE'] * 4
+    his = next(r for c in chains if c.is_protein for r in c.residues if r.name == 'HIS' and r.label_seq == 16)
+    h = _aromatic_h(his, 'CD2', 'CG', 'NE2')[None]
+    intensity = {r['ring_name']: r['intensity'] for r in calibrations.ring_rows()
+                 if r['calibration'] == 'crosswright1985' and r['proton_kind'] == 'other'}
+    delta = -5.455 * sum(intensity[name] * haigh_mallion_g(h, cycle)[0] for name, cycle in rings)
+    assert delta == pytest.approx(-7.03, abs=0.1)
 
 
 def test_charge_on_top_of_a_proton(deposited):

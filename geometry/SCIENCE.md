@@ -23,7 +23,7 @@ constant must be read from the source before it goes into a table.
 | 2 | Electric field stored by source and with screened alternatives (§3) | alternatives | Q17, 14 | medium |
 | 3 | Peptide-group anisotropy factor per proton (§3) | missing ingredient | Q1, 17 | medium |
 | 4 | Deposited hydrogens for NMR entries; flips per model (§2) | alternative + flag | Q10, 12, 18, 8 | medium |
-| 5 | Ligand, heme and nucleic-acid rings and charges (§3; already decided; rings done but the heme macrocycle) | missing ingredient | Q14, 17, 10, 11 | large |
+| 5 | Ligand, heme and nucleic-acid rings and charges (§3; already decided; rings done, heme macrocycle too; charges open) | missing ingredient | Q14, 17, 10, 11 | large |
 | 6 | Every structure partner, with what differs; local fits (§7) | filter columns | Q4 | small |
 | 7 | Accessibility with ligands, and over the models of an ensemble (§5) | alternatives | Q3, 6, 7, 8, 11 | small–medium |
 | 8 | Named rotamers and probabilities beside the χ angles (§6) | alternative | Q16 | small |
@@ -118,8 +118,9 @@ to be explained by what is there, and `delta_el` is dominated by distant unscree
   B+C). The own residue's ring and field are stored apart since 2026-12-21. Rings done
   2026-12-21: DNA/RNA bases with Case 1995's intensities; ligand rings perceived from the
   coordinates, intensity by size (an approximation), and a flag (`n_ligand_rings`,
-  `d_nearest_ligand_ring`) for protons near them. Still missing: a published heme model (the
-  macrocycle current; Case 1995 has none), and charges on ligands, metals and nucleic acids.
+  `d_nearest_ligand_ring`) for protons near them; porphyrins (hemes) by Cross & Wright 1985's
+  five-loop Haigh–Mallion model (macrocycle and pyrroles, `delta_rc_porphyrin`). Still missing:
+  charges on ligands, metals and nucleic acids.
 - **His ring intensity by protonation state**, as two calibration rows where the source gives
   them, joined on `protonation`.
 - **An ensemble-averaged view** (`proton_terms_mean`: factors averaged over models, and over the

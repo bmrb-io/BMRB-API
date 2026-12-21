@@ -101,8 +101,8 @@ with E^2 terms (E); Markley 1998 pseudo-atoms (H). Every paper asked for is in h
       its hydrogens.
 - [x] (E) Ligand and nucleic-acid rings (MOLMOL's model = Case 1995; nucleic-acid intensities
       checked, Open questions), size-based intensities for rings with none, and the own residue's
-      ring and field contributions stored apart (MOLMOL's total = default + own). Not the heme
-      macrocycle (below).
+      ring and field contributions stored apart (MOLMOL's total = default + own). The heme
+      macrocycle since 2026-12-21 (below).
 
 ---
 
@@ -961,7 +961,17 @@ The user's decisions on SCIENCE.md's improvements (2026-12-21), none started yet
       Correction: Case 1995 has no heme intensity (this item said it had). The heme macrocycle
       current still needs a published model (Cross & Wright 1985 J Magn Reson 64:220, or the
       point-dipole heme model of Shulman et al.; neither is here to check).
-- [ ] (E) Heme macrocycle ring current from a published model (the paper needed).
+- [x] (E) Heme macrocycle ring current (2026-12-21), Cross & Wright 1985 (10.1016/0022-2364(85)
+      90346-4), checked against the page images: Table 4 Haigh-Mallion intensities, macrocycle
+      1.993 +/- 0.054 and pyrrole 0.55 +/- 0.14 (calibration `crosswright1985`); Table 1's
+      macrocycle is 16 atoms, radius 2.874 Å, which is the N-Calpha-Cmeso inner loop (4HHB's: 2.87-
+      2.94 Å). Their scale, Eq. 6 with the protein factor 4.06 ppm over K of a benzene proton
+      (Table 1 geometry), is B = 5.455 ppm·Å, Case's. Porphyrins are perceived from the ligand
+      rings (four pyrroles, four meso bridges): `g_porphyrin_assembly`, `g_pyrrole_assembly` (the
+      pyrroles leave `g_ligand5_assembly`), view column `delta_rc_porphyrin`. Check: His16 HD2 of
+      c551 (351C, their structure, now in tests/data) -6.97 ppm against their -7.03; His18 of tuna
+      c (5CYT) -7.14 / -7.36 against -7.17 / -7.65. Needs a re-ingest (PIPELINE_VERSION at
+      merge).
 - [ ] (E) Rings of non-standard protein residues (PTR, ...) through ligand_rings.
 - [x] (C) C-H...pi contacts, Brandl et al. 2001 criteria, checked against the paper
       (10.1006/jmbi.2000.4473, Methods p. 374) on 2026-12-21: d(C-X) <= 4.5 Å and C-H...X >= 120°
@@ -1288,7 +1298,10 @@ used: Buckingham, Musher 1962, Kotowycz & Schaefer (E fields), Markley (H pseudo
 Long (F pD), Case 1995's nucleic-acid intensities, which match MOLMOL's file exactly (Table 3,
 "This paper": Haigh-Mallion Gua-5 1.00, Gua-6 0.51, Ade-5 1.14, Ade-6 0.90, Cyt 0.37, Thy 0.35,
 Ura 0.30, A -3.11e-12; Johnson-Bovey 0.81, 0.49, 0.95, 0.83, 0.31, 0.28, 0.24, A -2.98e-12), for
-the nucleic-acid/ligand ring work, not stored yet.
+the nucleic-acid/ligand ring work (stored 2026-12-21). Added 2026-12-21 and used the same day:
+Schwarzinger et al. 2000 (10.1023|A:1008386816521.pdf; random coil), Brandl et al. 2001
+(10.1006|jmbi.2000.4473.pdf; C-H...pi) and Cross & Wright 1985 (10.1016|0022-2364(85)90346-4.pdf;
+heme ring current).
 
 - (E) `proton_terms` for the whole PDB is ~10^9 rows (~45 GB Parquet, ~20 CPU-hours). If too much,
   cap the models of large ensembles first.
