@@ -177,6 +177,18 @@ class ShiftToolTests(FixtureTestCase):
                                                 'identical_tolerance_ppm': 0.1})
         self.assertEqual({g['residue_type']: g['identical'] for g in result['groups']}, {'PHE': 1, 'TYR': 1})
 
+    def test_pairs_with_the_default_grouping(self):
+        result = self.call('aggregate_shifts', {'pairs': [['HD1', 'HD2']]})
+        self.assertEqual({(g['pair'], g['residue_type']) for g in result['groups']},
+                         {('HD1/HD2', 'PHE'), ('HD1/HD2', 'TYR')})
+        self.assertIn('pair mode', self.error('aggregate_shifts', {'pairs': [['HD1', 'HD2']],
+                                                                   'group_by': ['ambiguity_code']}))
+
+    def test_distribution_by_ambiguity_code(self):
+        result = self.call('aggregate_shifts', {'atom_names': ['CA'], 'residue_types': ['ALA'],
+                                                'group_by': ['ambiguity_code']})
+        self.assertEqual({g['ambiguity_code']: g['atoms'] for g in result['groups']}, {1: 2, None: 1})
+
     def test_distribution(self):
         result = self.call('aggregate_shifts', {'atom_names': ['CA'], 'group_by': ['residue_type']})
         groups = {g['residue_type']: g for g in result['groups']}
@@ -190,12 +202,22 @@ class ShiftToolTests(FixtureTestCase):
         result = self.call('aggregate_shifts', {'atom_names': ['CA'], 'group_by': ['field_strength']})
         self.assertEqual({tuple(g['field_strengths_mhz'] or ()): g['atoms'] for g in result['groups']},
                          {(600, 800): 1, (800,): 2, (): 2})
-        # 101 (25 °C) and 102 ("298k") bin to 300 K; 103's first list, at "25 K", is outside the range
+        # Bins of 5 K from 0 °C. 101 (25 °C = 298.15 K, on an edge) and 102 ("298k") share the 25-30 °C bin;
+        #  103's second list (310 K) is in 35-40 °C; its first, at "25 K", is outside the range
         result = self.call('aggregate_shifts', {'atom_names': ['CA'], 'group_by': ['temperature'],
                                                 'temperature_range_k': [290, 320]})
-        self.assertEqual({g['temperature_k']: g['atoms'] for g in result['groups']}, {300: 3, 310: 1})
+        self.assertEqual({(g['temperature_c_from'], g['temperature_c_to']): g['atoms'] for g in result['groups']},
+                         {(25, 30): 3, (35, 40): 1})
+        self.assertEqual({(g['temperature_k_from'], g['temperature_k_to']) for g in result['groups']},
+                         {(298.15, 303.15), (308.15, 313.15)})
         result = self.call('aggregate_shifts', {'atom_names': ['CA'], 'group_by': ['temperature']})
-        self.assertEqual({g['temperature_k']: g['atoms'] for g in result['groups']}, {300: 3, 25: 1, 310: 1})
+        self.assertEqual({g['temperature_k_from']: g['atoms'] for g in result['groups']},
+                         {298.15: 3, 23.15: 1, 308.15: 1})
+        # Bins of 10 K from 0 K instead: 290-300 K and 310-320 K
+        result = self.call('aggregate_shifts', {'atom_names': ['CA'], 'group_by': ['temperature'],
+                                                'temperature_range_k': [290, 320], 'temperature_bin_k': 10,
+                                                'temperature_bin_origin_k': 0})
+        self.assertEqual({g['temperature_k_from']: g['atoms'] for g in result['groups']}, {290: 3, 310: 1})
 
     def test_mode_must_be_clear(self):
         self.assertIn('either', self.error('aggregate_shifts', {'atom_names': ['CA'], 'pairs': [['HD1', 'HD2']]}))

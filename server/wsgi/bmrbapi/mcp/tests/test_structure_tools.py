@@ -28,7 +28,8 @@ RELEASE = {'release_id': '20261207T000000Z', 'built_at': '2026-12-07T00:00:00+00
 
 def response(status: int, body) -> mock.Mock:
     fake = mock.Mock(status_code=status, text=json.dumps(body))
-    fake.json.return_value = body
+    # A new copy for each call, as a real response gives: the tools take keys out of what they get
+    fake.json.side_effect = lambda: json.loads(json.dumps(body))
     return fake
 
 

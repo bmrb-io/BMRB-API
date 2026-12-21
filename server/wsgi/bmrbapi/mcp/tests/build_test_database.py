@@ -62,11 +62,18 @@ CREATE OR REPLACE FUNCTION web.temperature_k(val text, units text)
   RETURNS numeric
   LANGUAGE sql IMMUTABLE
 RETURN CASE
-    WHEN replace(val, ',', '.') ~* '^\s*[0-9.]+\s*\u00b0?\s*C\s*$' OR units ~* '^\s*\u00b0?\s*C(elsius)?\s*$'
+    WHEN replace(val, ',', '.') ~* '^\s*[0-9.]+\s*\u00b0?\s*C\s*$'
         THEN web.convert_to_numeric(regexp_replace(replace(val, ',', '.'),
                                                    '^\s*([0-9]+(\.[0-9]+)?)\s*(\u00b0?\s*[CK])?\s*$', '\1', 'i'))
              + 273.15
-    WHEN replace(val, ',', '.') ~* '^\s*[0-9.]+\s*K\s*$' OR units ~* '^\s*K(elvin)?\s*$'
+    WHEN replace(val, ',', '.') ~* '^\s*[0-9.]+\s*K\s*$'
+        THEN web.convert_to_numeric(regexp_replace(replace(val, ',', '.'),
+                                                   '^\s*([0-9]+(\.[0-9]+)?)\s*(\u00b0?\s*[CK])?\s*$', '\1', 'i'))
+    WHEN units ~* '^\s*\u00b0?\s*C(elsius)?\s*$'
+        THEN web.convert_to_numeric(regexp_replace(replace(val, ',', '.'),
+                                                   '^\s*([0-9]+(\.[0-9]+)?)\s*(\u00b0?\s*[CK])?\s*$', '\1', 'i'))
+             + 273.15
+    WHEN units ~* '^\s*K(elvin)?\s*$'
         THEN web.convert_to_numeric(regexp_replace(replace(val, ',', '.'),
                                                    '^\s*([0-9]+(\.[0-9]+)?)\s*(\u00b0?\s*[CK])?\s*$', '\1', 'i'))
 END;

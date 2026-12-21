@@ -50,7 +50,9 @@ SCOPE_PROPERTIES = {
 METHOD_NOTES = [
     'Computed by Reboxitory from wwPDB mmCIF files: model 1 unless a table has a model column (ring_protons, '
     'sidechains, protonation, proton_terms and the ensemble tables cover every model), first alternate '
-    'conformation, polymer chains only (ligands and water left out).',
+    'conformation. Solvent accessibility, secondary structure, rings and shift terms are of the polymer chains '
+    'only (ligands, ions and water left out); interactions, metal_coordination and covalent_links do include '
+    'them.',
     'Hydrogens come from Reduce (-NUClear -FLIP: nuclear positions; Asn/Gln/His flipped where Reduce chose to, '
     'recorded in residues.reduce_flipped and reduce_flip_category), not from the files; PDB/IUPAC names.',
     'Solvent accessibility: FreeSASA, 1.4 Å probe, heavy atoms; relative values use the Tien et al. (2013) maxima. '
@@ -233,8 +235,8 @@ def query_structure_geometry(arguments: dict) -> dict:
         return response
     response = _call('POST', '/v1/sql', json={'sql': arguments['sql'], 'max_rows': arguments['max_rows']})
     release = response.pop('release', {})
-    response['provenance'] = _provenance('query_structure_geometry', arguments, release, [],
-                                         counting_unit='as defined by the query')
+    response['provenance'] = _provenance('query_structure_geometry', arguments, release,
+                                         response.pop('tables', []), counting_unit='as defined by the query')
     return response
 
 
@@ -353,13 +355,13 @@ def register() -> None:
             'Runs one read-only SQL SELECT (DuckDB dialect) over the tables the other structure geometry tools use, '
             'for questions they don\'t cover. Call it without sql first to get every table and column explained. '
             'Tables: entries, chains, chain_sets (which chains are in the non-redundant sets "pisces", '
-            '"cluster95" and "cluster30": join on pdb_id and auth_asym_id), residues (dssp, phi, psi, sasa/rsa in chain and assembly), rings (centroid, '
+            '"cluster95" and "cluster30", and in "bmrb", the redundant set of chains linked to BMRB entries: join on pdb_id and auth_asym_id), residues (dssp, phi, psi, sasa/rsa in chain and assembly), rings (centroid, '
             'normal), donors (N and H coordinates), contacts (N-H/ring pairs with H within 6 Å of the ring '
             'centroid: d_hm, d_nm, height, offset, theta, angle_nhm, angle_nh_normal, interchain, seq_sep), '
             'ring_protons (every aromatic C-H proton of every model, with Haigh-Mallion ring-current factors '
             'g_<ring>_<chain|assembly> summed by ring type, for computing ring-current shifts), and the BMRB '
             'mappings: bmrb_links (BMRB entry to PDB entry, match_type exact or author), bmrb_entity_map (BMRB '
-            'entity to PDB entity by sequence alignment: identity, coverage, best) and bmrb_residue_map (BMRB '
+            'entity to PDB entity by sequence alignment: identity, bmrb_coverage, pdb_coverage, best) and bmrb_residue_map (BMRB '
             'comp_index_id to PDB label_seq_id, joined to the other tables through chains.entity_id). '
             'Interactions (model 1, in the chain\'s assembly): interactions (one row per H-bond, salt bridge, '
             'metal coordination, covalent bond, X-H...pi and cation-pi, with its geometry and ambiguity flags; '

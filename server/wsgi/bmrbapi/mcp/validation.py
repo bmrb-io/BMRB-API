@@ -6,6 +6,7 @@ maxLength, pattern and default. Anything else in a schema is ignored, so keep th
 subset. (The jsonschema package would do all of it, but depends on a compiled Rust extension.)
 """
 
+import math
 import re
 
 _TYPE_CHECKS = {
@@ -34,6 +35,8 @@ def validate(value, schema: dict, path: str = 'arguments') -> list[str]:
         errors.append('%s must be one of: %s' % (path, ', '.join(str(e) for e in schema['enum'])))
 
     if _TYPE_CHECKS['number'](value):
+        if isinstance(value, float) and not math.isfinite(value):
+            return ['%s must be a finite number' % path]
         if 'minimum' in schema and value < schema['minimum']:
             errors.append('%s must be at least %s' % (path, schema['minimum']))
         if 'maximum' in schema and value > schema['maximum']:

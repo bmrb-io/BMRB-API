@@ -15,6 +15,7 @@ from typing import Iterator
 import psycopg
 import redis
 
+from bmrbapi.exceptions import ServerException
 from bmrbapi.utils.configuration import configuration
 from bmrbapi.utils.connections import PostgresConnection, RedisConnection
 
@@ -100,7 +101,8 @@ def call_slot() -> Iterator[None]:
                 r.zrem(_ACTIVE_CALLS_KEY, token)
                 registered = False
                 raise ServerBusy()
-    except redis.RedisError as error:
+    except (redis.RedisError, ServerException) as error:
+        # ServerException: RedisConnection's own error when the sentinels can't name a master
         logger.info('MCP call limit not enforced, Redis unavailable: %s', error)
 
     try:
@@ -110,5 +112,5 @@ def call_slot() -> Iterator[None]:
             try:
                 with RedisConnection() as r:
                     r.zrem(_ACTIVE_CALLS_KEY, token)
-            except redis.RedisError as error:
+            except (redis.RedisError, ServerException) as error:
                 logger.info('Could not release MCP call slot: %s', error)

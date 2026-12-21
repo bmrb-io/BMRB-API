@@ -96,6 +96,18 @@ class RingFlipToolTests(FixtureTestCase):
                                                         'temperature_split_k': 270})['groups']
         self.assertEqual([(g['temperature_split'], g['rings']) for g in groups], [('at_or_above', 10)])
 
+    def test_temperature_bins(self):
+        # The question as asked: rings per decade of temperature in °C
+        groups = self.call('aromatic_ring_flip_stats', {'group_by': ['temperature'], 'temperature_bin_k': 10})['groups']
+        self.assertEqual({(g['temperature_c_from'], g['temperature_c_to']): g['rings'] for g in groups},
+                         {(10, 20): 6, (20, 30): 4})
+        # 5 K bins: 25 °C (298.15 K, on the edge) and 298 K both fall in 25-30 °C, not either side of it
+        groups = self.call('aromatic_ring_flip_stats', {'group_by': ['temperature']})['groups']
+        self.assertEqual({(g['temperature_c_from'], g['temperature_c_to']): g['rings'] for g in groups},
+                         {(10, 15): 6, (25, 30): 4})
+        self.assertIn('lower edge', ' '.join(self.call('aromatic_ring_flip_stats', {
+            'group_by': ['temperature']})['provenance']['notes']))
+
     def test_criteria(self):
         # Every two-valued pair must be split: PHE 5 at 10 °C (equal 13C) becomes fast
         self.assertEqual(self.counts({'require': 'all'}), dict(ZERO, slow=2, fast=4, one_value_only=1,

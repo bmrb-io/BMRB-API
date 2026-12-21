@@ -37,8 +37,9 @@ the server to aggregate over fetching large numbers of rows.
 
 Conventions to follow when analyzing the results:
 - Every chemical shift belongs to an assigned chemical shift list, measured under one set of \
-sample conditions. Identify a residue's shifts by Entry_ID, Entity_ID, Comp_index_ID and \
-Assigned_chem_shift_list_ID. Don't combine shifts from different shift lists unless asked to.
+sample conditions. Identify a residue's shifts by Entry_ID, Entity_ID, Entity_assembly_ID (which copy \
+of the entity, in a homo-oligomer), Comp_index_ID and Assigned_chem_shift_list_ID. Don't combine \
+shifts from different shift lists unless asked to.
 - Report ambiguity codes rather than dropping them. 1: unique; 2: geminal atoms or geminal methyl \
 groups; 3: aromatic atoms on opposite sides of a symmetric ring (such as TYR HD1/HD2); 4: within \
 a residue; 5: between residues; 6: between molecules; 9: ambiguous, kind not specified.

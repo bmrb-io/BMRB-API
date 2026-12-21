@@ -63,7 +63,13 @@ services:
       REBOXITORY_DUCKDB_THREADS: "${GEOMETRY_DUCKDB_THREADS:-8}"
       REBOXITORY_DUCKDB_MEMORY: "${GEOMETRY_DUCKDB_MEMORY:-32GB}"
     volumes:
-      - "${GEOMETRY_DATA_DIR:?Set GEOMETRY_DATA_DIR in server/.env (see .env.example)}:/data"
+      # Not ${VAR:?...}: that is checked for every compose command, so the API could not be started
+      #  without the geometry settings. A directory that doesn't exist stops this service only
+      - type: bind
+        source: "${GEOMETRY_DATA_DIR:-/GEOMETRY_DATA_DIR-is-not-set-in-server-env}"
+        target: /data
+        bind:
+          create_host_path: false
     networks:
       - bmrbapi_network
 
@@ -94,8 +100,19 @@ services:
       REBOXITORY_RCI_DIR: /rci
       BMRB_API_CONFIG: /config/configuration.json
     volumes:
-      - "${GEOMETRY_DATA_DIR:?Set GEOMETRY_DATA_DIR in server/.env (see .env.example)}:/data"
-      - "${PDB_ARCHIVE:?Set PDB_ARCHIVE in server/.env (see .env.example)}:/archive:ro"
+      # Not ${VAR:?...}: that is checked for every compose command, so the API could not be started
+      #  without the geometry settings. A directory that doesn't exist stops this service only
+      - type: bind
+        source: "${GEOMETRY_DATA_DIR:-/GEOMETRY_DATA_DIR-is-not-set-in-server-env}"
+        target: /data
+        bind:
+          create_host_path: false
+      - type: bind
+        source: "${PDB_ARCHIVE:-/PDB_ARCHIVE-is-not-set-in-server-env}"
+        target: /archive
+        read_only: true
+        bind:
+          create_host_path: false
       - "${GEOMETRY_PISCES_DIR:-./geometry-pisces}:/pisces"
       - /projects/BMRB/public/api/configuration.json:/config/configuration.json:ro
       # RCI (the Wishart lab's program, ported to Python 3; not in this repository, as it has no

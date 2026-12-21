@@ -56,11 +56,56 @@ FILTER_PROPERTIES = {
         'type': 'boolean', 'default': False,
         'description': 'Field strengths normally come from the experiments linked to each shift list. Many '
                        'older entries link none, and then all spectrometers in the entry are used instead. '
-                       'Set this to true to use only shift lists with linked experiments.'},
+                       'Set this to true to use only shift lists whose own linked experiments give a field '
+                       'strength (lists whose experiments name no readable field are left out too).'},
 }
 
 # The filters that need field strengths joined in
 FIELD_FILTERS = ('field_strength_range_mhz', 'require_linked_experiments')
+
+# Temperature bins, for the tools that group by temperature. Edges are at the origin plus multiples of the
+#  width, so with the defaults' origin (0 °C) 10 K bins are the Celsius decades.
+CELSIUS_ZERO_K = 273.15
+# Temperatures are snapped to this grid (from the origin) before binning. Many are recorded as whole kelvin
+#  (303 K) and others in °C (30 °C = 303.15 K): without it the two would fall either side of an edge.
+TEMPERATURE_SNAP_K = 0.5
+TEMPERATURE_BIN_PROPERTIES = {
+    'temperature_bin_k': {
+        'type': 'number', 'minimum': TEMPERATURE_SNAP_K, 'maximum': 100, 'default': 5,
+        'description': 'For group_by temperature: the width of the temperature bins, in K (= °C). With 10, the '
+                       'bins are 0-10 °C, 10-20 °C, 20-30 °C, ...'},
+    'temperature_bin_origin_k': {
+        'type': 'number', 'minimum': 0, 'maximum': 1000, 'default': CELSIUS_ZERO_K,
+        'description': 'For group_by temperature: where the bins start, in K. Bins have edges at this value plus '
+                       'multiples of temperature_bin_k, and include their lower edge but not their upper. The '
+                       'default, 273.15 K, is 0 °C. Temperatures are first rounded to the nearest %s K from this '
+                       'origin, so that one recorded as 303 K and one recorded as 30 °C (303.15 K) fall in the '
+                       'same bin.' % TEMPERATURE_SNAP_K},
+}
+TEMPERATURE_BIN_ALIASES = ('temperature_k_from', 'temperature_k_to', 'temperature_c_from', 'temperature_c_to')
+
+
+def temperature_bin_columns(temperature_sql: str, arguments: dict) -> list[tuple[str, str]]:
+    """ (SQL, alias) for the edges of the temperature bin of `temperature_sql`, in K and in °C. The width
+    and origin are written into the SQL as numeric literals (exact, so that 30 °C = 303.15 K lands on an
+    edge exactly, and textually identical wherever the expression is repeated). """
+
+    width, origin = (repr(float(arguments[name])) for name in ('temperature_bin_k', 'temperature_bin_origin_k'))
+    lower = ('({o}::numeric + floor(round(({t} - {o}::numeric) / {s}::numeric) * {s}::numeric / {w}::numeric) '
+             '* {w}::numeric)').format(t=temperature_sql, o=origin, w=width, s=repr(TEMPERATURE_SNAP_K))
+    upper = '(%s + %s::numeric)' % (lower, width)
+    celsius = repr(CELSIUS_ZERO_K)
+    return list(zip((lower, upper, '(%s - %s::numeric)' % (lower, celsius),
+                     '(%s - %s::numeric)' % (upper, celsius)), TEMPERATURE_BIN_ALIASES))
+
+
+def temperature_bin_note(arguments: dict) -> str:
+    return ('Temperature bins are %s K wide, from %s K (%s °C), and include their lower edge but not their upper; '
+            'temperatures are rounded to the nearest %s K from there first, so that 303 K and 30 °C fall in the '
+            'same bin. Each group gives its edges as temperature_k_from/temperature_k_to and '
+            'temperature_c_from/temperature_c_to; shift lists without a temperature are grouped under null.'
+            % (arguments['temperature_bin_k'], arguments['temperature_bin_origin_k'],
+               round(arguments['temperature_bin_origin_k'] - CELSIUS_ZERO_K, 2), TEMPERATURE_SNAP_K))
 
 DUPLICATE_POLICY = ('Duplicate records of the same atom in the same shift list are counted once when their '
                     'values agree. Atoms with conflicting values in the same shift list are left out, and '

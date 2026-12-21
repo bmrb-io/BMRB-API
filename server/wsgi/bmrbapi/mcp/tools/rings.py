@@ -13,20 +13,22 @@ from bmrbapi.exceptions import RequestException
 from bmrbapi.mcp import tool
 from bmrbapi.mcp.database import read_only_cursor
 from bmrbapi.mcp.provenance import provenance
-from bmrbapi.mcp.tools.common import ENTRY_IDS, check_range, range_schema
+from bmrbapi.mcp.tools.common import (ENTRY_IDS, TEMPERATURE_BIN_PROPERTIES, check_range, range_schema,
+                                       temperature_bin_columns, temperature_bin_note)
 
 TABLES = ['Atom_chem_shift', 'Assigned_chem_shift_list', 'Sample_condition_variable']
 CATEGORIES = ('slow', 'fast', 'one_value_only', 'not_reported', 'conflicting', 'not_measured')
 
-# Group keys: SQL over the per-ring rows (aliased r), and the name they are returned under
+# Group keys: SQL over the per-ring rows (aliased r), and the names they are returned under
 GROUPS = {
-    'residue_type': ('r.comp_id', 'residue_type'),
-    'temperature_split': ("CASE WHEN r.temperature_k IS NULL THEN 'unknown' "
-                          "WHEN r.temperature_k < %(temperature_split_k)s THEN 'below' ELSE 'at_or_above' END",
-                          'temperature_split'),
-    'temperature': ('round(r.temperature_k / %(temperature_bin_k)s) * %(temperature_bin_k)s', 'temperature_k'),
-    'ph': ('round(r.ph / %(ph_bin)s) * %(ph_bin)s', 'ph'),
-    'entry': ('r.entry_id', 'entry_id'),
+    'residue_type': [('r.comp_id', 'residue_type')],
+    'temperature_split': [("CASE WHEN r.temperature_k IS NULL THEN 'unknown' "
+                           "WHEN r.temperature_k < %(temperature_split_k)s THEN 'below' ELSE 'at_or_above' END",
+                           'temperature_split')],
+    # Filled in by temperature_bin_columns
+    'temperature': [],
+    'ph': [('round(r.ph / %(ph_bin)s) * %(ph_bin)s', 'ph')],
+    'entry': [('r.entry_id', 'entry_id')],
 }
 
 DESCRIPTION = (
@@ -48,7 +50,9 @@ DESCRIPTION = (
     'list assigns no Phe/Tyr ring sides of the chosen nuclei). fraction_slow is slow / (slow + fast). With '
     'require "any" (default) a ring is slow when any chosen pair is split; with "all", when every chosen '
     'pair that has both values is split. "mixed" counts rings with both a split and an equal pair. Group by '
-    'temperature_split for below/at-or-above a threshold (temperature_split_k, default 288.15 K = 15 °C).')
+    'temperature for bins of temperature_bin_k (default 5 K) from temperature_bin_origin_k (default 0 °C), so '
+    '10 K bins are 0-10 °C, 10-20 °C and so on; or by temperature_split for below/at-or-above a threshold '
+    '(temperature_split_k, default 288.15 K = 15 °C).')
 
 
 @tool(
@@ -94,7 +98,7 @@ DESCRIPTION = (
             'temperature_split_k': {'type': 'number', 'minimum': 0, 'maximum': 1000, 'default': 288.15,
                                     'description': 'For group_by temperature_split: below this, or at or above '
                                                    'it (K; 288.15 K is 15 °C).'},
-            'temperature_bin_k': {'type': 'number', 'minimum': 0.1, 'maximum': 100, 'default': 5},
+            **TEMPERATURE_BIN_PROPERTIES,
             'ph_bin': {'type': 'number', 'minimum': 0.01, 'maximum': 14, 'default': 0.5},
             'max_groups': {'type': 'integer', 'minimum': 1, 'maximum': 2000, 'default': 200},
             'include_rings': {'type': 'boolean', 'default': False,
@@ -112,7 +116,7 @@ def aromatic_ring_flip_stats(arguments: dict) -> dict:
         'min_h': arguments['min_difference_h_ppm'], 'min_c': arguments['min_difference_c_ppm'],
         'single_fast': arguments['single_value'] == 'fast',
         'temperature_split_k': arguments['temperature_split_k'],
-        'temperature_bin_k': float(arguments['temperature_bin_k']), 'ph_bin': float(arguments['ph_bin']),
+        'ph_bin': float(arguments['ph_bin']),
     }
     where = ['p.comp_id = ANY(%(residues)s)', 'p.position = ANY(%(positions)s)', 'p.nucleus = ANY(%(nuclei)s)']
     if 'entry_ids' in arguments:
@@ -178,7 +182,8 @@ categorized AS (
 )""".format(accept1=accepted('p.ambiguity_code1'), accept2=accepted('p.ambiguity_code2'),
             where=' AND '.join(where), slow=slow)
 
-    keys = [GROUPS[g] for g in arguments['group_by']]
+    keys = [key for g in arguments['group_by']
+            for key in (temperature_bin_columns('r.temperature_k', arguments) if g == 'temperature' else GROUPS[g])]
     with read_only_cursor() as cur:
         try:
             cur.execute(ctes + _aggregate_sql(keys), params)
@@ -268,6 +273,8 @@ def _notes(arguments: dict) -> list[str]:
         notes.append('Only values with ambiguity code %s%s were used.' % (
             ', '.join(str(c) for c in arguments['ambiguity_codes']),
             ' or none' if arguments['include_missing_ambiguity_code'] else ''))
+    if 'temperature' in arguments['group_by']:
+        notes.append(temperature_bin_note(arguments))
     if 'temperature_split' in arguments['group_by']:
         notes.append('temperature_split: below %s K, or at or above it; shift lists without a temperature are '
                      '"unknown".' % arguments['temperature_split_k'])

@@ -7,6 +7,7 @@ from typing import Iterable, Optional
 import psycopg
 import redis
 
+from bmrbapi.exceptions import ServerException
 from bmrbapi.mcp.server import server_version
 from bmrbapi.utils.connections import RedisConnection
 
@@ -25,7 +26,7 @@ def _entries_loaded(database: str) -> Optional[str]:
     try:
         with RedisConnection() as r:
             update_time = r.hget('%s:meta' % database, 'update_time')
-    except redis.RedisError as error:
+    except (redis.RedisError, ServerException) as error:
         logger.info('No Redis snapshot time for provenance: %s', error)
         return None
     if update_time is None:

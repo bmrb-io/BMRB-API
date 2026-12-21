@@ -1,6 +1,7 @@
 """ The entry tools: parts of one NMR-STAR entry, and any NMR-STAR category across the archive. """
 
 import copy
+import decimal
 import difflib
 
 from psycopg import sql
@@ -97,23 +98,25 @@ def get_entry(arguments: dict) -> dict:
              'loops': [{'category': loop.category.lstrip('_'), 'rows': len(loop.data)} for loop in saveframe.loops]}
             for saveframe in entry.frame_list]
     else:
-        available_saveframes = {saveframe.category for saveframe in entry.frame_list}
+        available_saveframes = {_normalize_category(saveframe.category) for saveframe in entry.frame_list}
         available_loops = {_normalize_category(loop.category) for saveframe in entry.frame_list
                            for loop in saveframe.loops}
         result['not_in_entry'] = (sorted(saveframe_filter - available_saveframes) +
                                   sorted(c for c in loop_filter if c not in available_loops))
 
-        saveframes = [sf for sf in entry.frame_list if sf.category in saveframe_filter]
+        saveframes = [sf for sf in entry.frame_list if _normalize_category(sf.category) in saveframe_filter]
         # Loops asked for by themselves, from saveframes not already returned whole
-        loop_saveframes = [sf for sf in entry.frame_list if sf.category not in saveframe_filter
+        loop_saveframes = [sf for sf in entry.frame_list if _normalize_category(sf.category) not in saveframe_filter
                            and any(_normalize_category(loop.category) in loop_filter for loop in sf.loops)]
         if arguments['format'] == 'nmrstar':
             text = [str(_truncated_copy(sf, max_rows)) for sf in saveframes]
             text += [str(_truncated_copy(loop, max_rows)) for sf in loop_saveframes for loop in sf.loops
                      if _normalize_category(loop.category) in loop_filter]
             result['nmrstar'] = '\n'.join(text)
-            result['truncated'] = any(len(loop.data) > max_rows for sf in saveframes + loop_saveframes
-                                      for loop in sf.loops)
+            # Of what is returned: every loop of a whole saveframe, only the loops asked for of the others
+            result['truncated'] = any(len(loop.data) > max_rows for sf in saveframes for loop in sf.loops) or any(
+                len(loop.data) > max_rows for sf in loop_saveframes for loop in sf.loops
+                if _normalize_category(loop.category) in loop_filter)
         else:
             result['saveframes'] = [_saveframe_json(sf, max_rows) for sf in saveframes]
             result['loops'] = [dict(_loop_json(loop, max_rows), saveframe=sf.name) for sf in loop_saveframes
@@ -174,8 +177,21 @@ def _value_condition(column: sql.Composable, numeric: bool, op: str, value, para
         raise RequestException('%s needs a single value.' % op)
 
     values = value if isinstance(value, list) else [value]
+    if any(v is None or isinstance(v, (list, dict)) for v in values):
+        raise RequestException('The values of %s must be strings or numbers.' % op)
     is_number = all(isinstance(v, (int, float)) and not isinstance(v, bool) for v in values)
     target = as_number if is_number or (numeric and op in COMPARISONS) else text
+    if target is as_number:
+        # One type for every value (a list of 1 and 2.5 can't be sent as it is), and a clear error
+        #  for a value that can't be compared with a number
+        try:
+            values = [decimal.Decimal(str(v)) for v in values]
+        except decimal.InvalidOperation:
+            raise RequestException('%s on a numeric tag needs a number, not "%s".' % (op, value))
+        if not all(v.is_finite() for v in values):
+            raise RequestException('The values of %s must be finite numbers.' % op)
+    else:
+        values = [str(v) for v in values]
     if op == 'like':
         params.append(str(value).replace('%', r'\%').replace('_', r'\_').replace('*', '%'))
         return sql.SQL('{} ILIKE %s').format(text)
@@ -183,9 +199,9 @@ def _value_condition(column: sql.Composable, numeric: bool, op: str, value, para
         params.extend(values)
         return sql.SQL('{} BETWEEN %s AND %s').format(target)
     if op in ('in', 'not_in'):
-        params.append(values if is_number else [str(v) for v in values])
+        params.append(values)
         return sql.SQL('{} {} ANY(%s)' if op == 'in' else 'NOT ({} {} ANY(%s))').format(target, sql.SQL('='))
-    params.append(value if is_number else str(value))
+    params.append(values[0])
     symbol = {'eq': '=', 'ne': '<>'}.get(op) or COMPARISONS[op]
     return sql.SQL('{} {} %s').format(target, sql.SQL(symbol))
 
@@ -208,7 +224,10 @@ def _value_condition(column: sql.Composable, numeric: bool, op: str, value, para
             'tags': {'type': 'array', 'minItems': 1, 'maxItems': 40, 'items': {'type': 'string', 'pattern': TAG_NAME},
                      'description': 'Tags (columns) to return. Default: all of them.'},
             'filters': {'type': 'array', 'maxItems': 10, 'items': FILTER},
-            'entry_ids': dict(ENTRY_IDS, maxItems=1000),
+            'entry_ids': {'type': 'array', 'minItems': 1, 'maxItems': 1000,
+                          'items': {'type': 'string', 'pattern': '^(bm[a-z]{2})?[0-9]{1,6}$'},
+                          'description': 'Entry IDs to restrict to, such as "15000" (or "bmse000001" with '
+                                         'database "metabolomics").'},
             'database': {'type': 'string', 'enum': ['macromolecules', 'metabolomics'], 'default': 'macromolecules'},
             'count_by': {'type': 'array', 'minItems': 1, 'maxItems': 4, 'items': {'type': 'string', 'pattern': TAG_NAME},
                          'description': 'Instead of rows, count the rows per distinct combination of these tags.'},
@@ -266,7 +285,11 @@ def query_nmrstar(arguments: dict) -> dict:
             selected = [tag(name) for name in arguments['tags']] if 'tags' in arguments else available
             identifiers = sql.SQL(', ').join(sql.Identifier(name) for name in selected)
             if 'order_by' in arguments:
-                order = [sql.Identifier(tag(name)) for name in arguments['order_by']]
+                order_tags = [tag(name) for name in arguments['order_by']]
+                if arguments['distinct'] and not set(order_tags) <= set(selected):
+                    raise RequestException('With distinct, order_by can only name tags that are returned (%s).'
+                                           % ', '.join(selected[:40]))
+                order = [sql.Identifier(name) for name in order_tags]
             elif entry_tag and entry_tag in selected:
                 order = [sql.SQL('length({e}::text), {e}').format(e=sql.Identifier(entry_tag))]
             else:

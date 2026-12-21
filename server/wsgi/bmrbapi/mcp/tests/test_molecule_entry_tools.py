@@ -184,6 +184,41 @@ class MoleculeAndEntryToolTests(FixtureTestCase):
                          {'201': ['author', 'exact'], '202': ['author'], '203': ['blast']})
         self.assertEqual(result['not_linked'], ['9XYZ'])
 
+    def test_query_nmrstar_inputs_that_used_to_fail(self):
+        base = {'category': 'Entity', 'tags': ['Entry_ID', 'ID']}
+        # Mixed numbers, and numbers given as text, compare as numbers or as text without an error
+        self.call('query_nmrstar', dict(base, filters=[{'tag': 'ID', 'op': 'in', 'value': [1, 2.5]}]))
+        self.call('query_nmrstar', dict(base, filters=[{'tag': 'ID', 'op': 'between', 'value': [1, '2']}]))
+        self.assertIn('strings or numbers', self.error('query_nmrstar', dict(
+            base, filters=[{'tag': 'ID', 'op': 'between', 'value': [None, 2]}])))
+        self.assertIn('order_by can only name tags that are returned', self.error('query_nmrstar', dict(
+            base, tags=['ID'], distinct=True, order_by=['Entry_ID'])))
+        self.call('query_nmrstar', dict(base, distinct=True, order_by=['ID']))
+        # A metabolomics ID is a valid entry ID (there is no metabolomics schema in the fixture)
+        self.assertNotIn('pattern', self.error('query_nmrstar', {
+            'category': 'Entity', 'database': 'metabolomics', 'entry_ids': ['bmse000001']}))
+
+    def test_temperature_and_field_parsing(self):
+        from bmrbapi.mcp.database import read_only_cursor
+        from bmrbapi.mcp.semantics import field_strength_mhz, temperature_k
+        with read_only_cursor() as cur:
+            def value_of(expression, **params):
+                cur.execute('SELECT ' + expression + ' AS v', params)
+                return float(cur.fetchone()['v'])
+
+            temperature = temperature_k('%(v)s::text', '%(u)s::text')
+            # A unit written in the value wins over the units tag
+            self.assertEqual(value_of(temperature, v='298 K', u='C'), 298.0)
+            self.assertEqual(value_of(temperature, v='25 C', u='K'), 298.15)
+            self.assertEqual(value_of(temperature, v='25', u='C'), 298.15)
+            self.assertEqual(value_of(temperature, v='298', u='K'), 298.0)
+            self.assertEqual(value_of(field_strength_mhz('%(v)s::text'), v='600,13 MHz'), 600.13)
+            self.assertEqual(value_of(field_strength_mhz('%(v)s::text'), v='14.1 T'), 600.0)
+
+    def test_not_linked_looks_past_the_limit(self):
+        result = self.call('get_pdb_links', {'entry_ids': ['201', '204'], 'limit': 1})
+        self.assertEqual((len(result['links']), result['truncated'], result['not_linked']), (1, True, []))
+
     def test_pdb_link_filters(self):
         result = self.call('get_pdb_links', {'entry_ids': ['201', '203'], 'min_sequence_identity': 99})
         self.assertEqual([l['pdb_id'] for l in result['links']], ['1UBQ'])

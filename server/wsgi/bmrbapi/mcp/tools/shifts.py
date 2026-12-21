@@ -8,9 +8,10 @@ from bmrbapi.mcp.database import prefer_hash_joins, read_only_cursor
 from bmrbapi.mcp.provenance import provenance
 from bmrbapi.mcp.semantics import field_strength_mhz, shift_list_conditions_sql
 from bmrbapi.mcp.tools.common import (CONDITION_TABLES, DUPLICATE_POLICY, ENTRY_IDS, FIELD_TABLES, FIELDS_ON,
-                                      FILTER_PROPERTIES, PH, SHIFT_TABLES, TEMPERATURE, TEMPERATURE_FLAG, column,
-                                      describe_filters, field_filters, fields_cte, needs_field_filter,
-                                      shift_filters)
+                                      FILTER_PROPERTIES, PH, SHIFT_TABLES, TEMPERATURE, TEMPERATURE_BIN_PROPERTIES,
+                                      TEMPERATURE_FLAG, column, describe_filters, field_filters, fields_cte,
+                                      needs_field_filter, shift_filters, temperature_bin_note,
+                                      temperature_bin_columns)
 
 SHIFT_LIST_KEY = {
     'type': 'object',
@@ -87,6 +88,8 @@ def get_experimental_conditions(arguments: dict) -> dict:
                     ' ORDER BY length(acl."Entry_ID"), acl."Entry_ID", length(acl."ID"), acl."ID"',
                     {'entries': entries})
         rows = cur.fetchall()
+        # Before the lists asked for are picked out: an entry whose other lists exist has shift lists
+        found_entries = {row['entry_id'] for row in rows}
         if wanted is not None:
             explicit = set(arguments.get('entry_ids', []))
             rows = [row for row in rows if (row['entry_id'], row['list_id']) in wanted or row['entry_id'] in explicit]
@@ -110,7 +113,6 @@ ORDER BY cse."Entry_ID", cse."Assigned_chem_shift_list_ID", web.convert_to_numer
                 row['experiment_id'] = _as_int(row['experiment_id'])
                 experiments[key].append(row)
 
-        found_entries = {row['entry_id'] for row in rows}
         result = {
             'shift_lists': [],
             'count': len(rows),
@@ -246,7 +248,7 @@ LIMIT %(limit)s OFFSET %(offset)s""".format(
 # --------------------------------------------------------------------------------------------------------------
 
 # group_by options: SQL over the per-atom (or per-residue) rows k, and the field strengths fg.
-# {temperature_bin_k} and {ph_bin} are filled in as literals: the same expression appears in SELECT and
+# {ph_bin} (and the temperature bins) are filled in as literals: the same expression appears in SELECT and
 #  GROUP BY, and PostgreSQL only matches them up when they are textually identical.
 GROUPS = {
     'residue_type': [('k.comp_id', 'residue_type')],
@@ -254,7 +256,8 @@ GROUPS = {
     'entry': [('k.entry_id', 'entry_id')],
     'shift_list': [('k.entry_id', 'entry_id'), ('k.list_id', 'assigned_chem_shift_list_id')],
     'ambiguity_code': [('k.ambiguity_code', 'ambiguity_code')],
-    'temperature': [('round(k.temperature_k / {temperature_bin_k}) * {temperature_bin_k}', 'temperature_k')],
+    # Filled in by temperature_bin_columns
+    'temperature': [],
     'ph': [('round(k.ph / {ph_bin}) * {ph_bin}', 'ph')],
     'field_strength': [('(SELECT array_agg(DISTINCT round(field / 10) * 10 ORDER BY round(field / 10) * 10) '
                         'FROM unnest(fg.field_strengths_mhz) AS field)', 'field_strengths_mhz')],
@@ -301,8 +304,9 @@ def _round(expression: str, digits: int = 4) -> str:
         'many residues have both atoms assigned, how many have identical or distinct values, and the '
         'distribution of the differences.\n'
         'Each atom counts once per shift list: duplicate records with the same value are merged, and atoms '
-        'with conflicting values are left out and counted. Temperatures are grouped in bins '
-        '(temperature_bin_k, default 5 K), pH in bins of ph_bin, and field strengths to the nearest 10 MHz; '
+        'with conflicting values are left out and counted. Temperatures are grouped in bins of '
+        'temperature_bin_k (default 5 K) starting at temperature_bin_origin_k (default 0 °C), so 10 K bins '
+        'are 0-10 °C, 10-20 °C and so on; pH in bins of ph_bin, and field strengths to the nearest 10 MHz; '
         'a shift list recorded at several fields is grouped under the set of fields.'),
     input_schema={
         'type': 'object',
@@ -319,7 +323,7 @@ def _round(expression: str, digits: int = 4) -> str:
             'identical_tolerance_ppm': {'type': 'number', 'minimum': 0, 'maximum': 1, 'default': 0.0,
                                         'description': 'Pair mode: differences up to this size count as '
                                                        'identical.'},
-            'temperature_bin_k': {'type': 'number', 'minimum': 0.1, 'maximum': 100, 'default': 5},
+            **TEMPERATURE_BIN_PROPERTIES,
             'ph_bin': {'type': 'number', 'minimum': 0.01, 'maximum': 14, 'default': 0.5},
             'max_groups': {'type': 'integer', 'minimum': 1, 'maximum': 2000, 'default': 200,
                            'description': 'Groups with the most data are returned first.'},
@@ -331,11 +335,19 @@ def aggregate_shifts(arguments: dict) -> dict:
     if pair_mode == ('atom_names' in arguments):
         raise RequestException('Give either atom_names (distribution mode) or pairs (pair comparison mode).')
     group_by = list(dict.fromkeys(arguments['group_by']))
+    if pair_mode and group_by == ['residue_type', 'atom_name']:
+        # The default grouping (it can't be told from one asked for): pairs take the place of atom names
+        group_by = ['residue_type']
     if pair_mode and 'atom_name' in group_by:
         raise RequestException('atom_name can\'t be a group in pair mode; groups are split by pair already.')
+    if pair_mode and 'ambiguity_code' in group_by:
+        raise RequestException('ambiguity_code can\'t be a group in pair mode; by_ambiguity_code in each group '
+                               'gives the residues by the codes of the two atoms.')
+    # Grouped by ambiguity code, each group has one code and there is nothing left to break down
+    by_code = 'ambiguity_code' in group_by
 
     params = {'tolerance': arguments['identical_tolerance_ppm']}
-    bins = {'temperature_bin_k': repr(float(arguments['temperature_bin_k'])), 'ph_bin': repr(float(arguments['ph_bin']))}
+    bins = {'ph_bin': repr(float(arguments['ph_bin']))}
     if pair_mode:
         pairs = [[a.upper(), b.upper()] for a, b in arguments['pairs']]
         params['pair_a'] = [a for a, _ in pairs]
@@ -353,7 +365,10 @@ def aggregate_shifts(arguments: dict) -> dict:
     field_join = ('LEFT JOIN f AS fg ON fg.entry_id = k.entry_id AND fg.list_id = k.list_id::text'
                   if field_group else '')
 
-    group_columns = [(sql.format(**bins), alias) for group in group_by for sql, alias in GROUPS[group]]
+    group_columns = []
+    for group in group_by:
+        group_columns += (temperature_bin_columns('k.temperature_k', arguments) if group == 'temperature'
+                          else [(sql.format(**bins), alias) for sql, alias in GROUPS[group]])
     if pair_mode:
         group_columns = [("k.atom_a || '/' || k.atom_b", 'pair')] + group_columns
     select_keys = ', '.join('%s AS %s' % (sql, alias) for sql, alias in group_columns)
@@ -405,7 +420,7 @@ GROUP BY {grouping}""".format(
         size_column = 'residues_with_both'
     else:
         query = """
-SELECT {keys}, k.ambiguity_code AS ambiguity_codes, GROUPING(k.ambiguity_code) AS is_total,
+SELECT {keys}, k.ambiguity_code AS ambiguity_codes, {is_total} AS is_total,
        count(*) FILTER (WHERE k.distinct_values = 1) AS atoms,
        count(*) FILTER (WHERE k.distinct_values > 1) AS excluded_conflicting_atoms,
        count(DISTINCT k.entry_id) FILTER (WHERE k.distinct_values = 1) AS entries,
@@ -415,7 +430,9 @@ SELECT {keys}, k.ambiguity_code AS ambiguity_codes, GROUPING(k.ambiguity_code) A
 FROM atoms AS k {join}
 WHERE k.distinct_values > 0
 GROUP BY {grouping}""".format(
-            keys=select_keys or 'NULL AS no_group', join=field_join, grouping=grouping_sets('k.ambiguity_code'),
+            keys=select_keys or 'NULL AS no_group', join=field_join,
+            is_total='1' if by_code else 'GROUPING(k.ambiguity_code)',
+            grouping=group_list if by_code else grouping_sets('k.ambiguity_code'),
             mean=_round('avg(k.value) FILTER (WHERE k.distinct_values = 1)'),
             std=_round('stddev_samp(k.value) FILTER (WHERE k.distinct_values = 1)'),
             median=_round('percentile_cont(0.5) WITHIN GROUP (ORDER BY k.value) '
@@ -468,10 +485,11 @@ GROUP BY {grouping}""".format(
                       'by_ambiguity_code counts atoms by their ambiguity code; "none" means no code was given.']
         if 'temperature' in group_by or 'temperature_range_k' in arguments:
             notes.append(TEMPERATURE_NOTE)
-        if any(group in ('temperature', 'ph', 'field_strength') for group in group_by):
-            notes.append('Grouped conditions are binned: temperature to %s K, pH to %s, field strength to the '
-                         'nearest 10 MHz. Shift lists without the value are grouped under null.'
-                         % (arguments['temperature_bin_k'], arguments['ph_bin']))
+        if 'temperature' in group_by:
+            notes.append(temperature_bin_note(arguments))
+        if any(group in ('ph', 'field_strength') for group in group_by):
+            notes.append('Grouped conditions are binned: pH to %s, field strength to the nearest 10 MHz. Shift '
+                         'lists without the value are grouped under null.' % arguments['ph_bin'])
         result = {
             'mode': 'pairs' if pair_mode else 'distribution',
             'groups': results,

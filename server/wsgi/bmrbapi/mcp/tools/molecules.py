@@ -123,7 +123,8 @@ ORDER BY 1, 2, 3""", {'entries': entries})
 
         result['provenance'] = provenance(
             cur, 'get_entity_sequences', arguments,
-            ['Entry', 'Entity', 'Entity_assembly'] + (['Entity_poly_seq'] if arguments['include_residues'] else []),
+            ['Entry', 'Entity', 'Entity_assembly'] + (['Entity_poly_seq'] if arguments['include_residues'] else [])
+            + ['web.uniprot_mappings'],
             counting_unit='one record per entity (distinct molecule) in each entry',
             notes=['sequence is the deposited one-letter code; sequence_canonical, when shown, maps non-standard '
                    'residues to their standard parents.',
@@ -195,7 +196,17 @@ LIMIT %(limit)s""".format(links=PDB_LINKS, where=where, entry_order=ENTRY_ORDER.
         rows = cur.fetchall()
 
         total = rows[0]['total'] if rows else 0
-        found = {row['entry_id' if 'entry_ids' in arguments else 'pdb_id'] for row in rows}
+        id_column = 'entry_id' if 'entry_ids' in arguments else 'pdb_id'
+        found = {row[id_column] for row in rows}
+        if total > len(rows):
+            # The links past the limit count too: an ID is not linked only if it has no link at all
+            cur.execute("""
+WITH links AS ({links})
+SELECT DISTINCT {column} AS id FROM links
+WHERE {where} AND match_type = ANY(%(match_types)s)
+  AND (match_type <> 'blast' OR coalesce(sequence_identity, 0) >= %(identity)s)""".format(
+                links=PDB_LINKS, column=id_column, where=where), params)
+            found = {row['id'] for row in cur.fetchall()}
         result = {
             'links': [{k: v for k, v in row.items() if k != 'total' and v is not None} for row in rows],
             'total_links': total,
@@ -203,7 +214,7 @@ LIMIT %(limit)s""".format(links=PDB_LINKS, where=where, entry_order=ENTRY_ORDER.
             'not_linked': [i for i in params['ids'] if i not in found],
         }
         result['provenance'] = provenance(
-            cur, 'get_pdb_links', arguments, ['Related_entries', 'Entity_db_link', 'Assembly_db_link'],
+            cur, 'get_pdb_links', arguments, ['Related_entries', 'Entity_db_link', 'Assembly_db_link', 'web.pdb_link'],
             counting_unit='one link per BMRB entry and PDB entry pair, combining every way it is known',
             notes=['exact links come from the BMRB tracking system (web.pdb_link), not from the entries.',
                    'For blast links, sequence_identity and coverage are percentages from the sequence search, and '
@@ -359,8 +370,10 @@ JOIN unnest(%(entries)s::text[], %(entities)s::text[]) AS q(entry_id, entity_id)
                 if query['sequence'] and query['polymer_type'] in POLYMER_TYPES.values():
                     searched.setdefault(query['sequence'], []).append(query)
             if len(searched) > 3:
-                notes.append('The %d entities mapped to %s have %d different sequences; the similarity search used '
-                             'the 3 most common.' % (len(queries), arguments.get('uniprot_id'), len(searched)))
+                notes.append('The %d entities%s have %d different sequences; the similarity search used '
+                             'the 3 most common.'
+                             % (len(queries), ' mapped to %s' % arguments['uniprot_id']
+                                if arguments.get('uniprot_id') else ' searched for', len(searched)))
             for _, group in sorted(searched.items(), key=lambda item: -len(item[1]))[:3]:
                 query = group[0]
                 try:
@@ -435,7 +448,9 @@ ORDER BY l.entry_id, web.convert_to_numeric(l.list_id)""".format(
         result['provenance'] = provenance(
             cur, 'find_related_entries', arguments,
             ['Entry', 'Entity'] + (['Assigned_chem_shift_list', 'Sample_condition_variable', 'Chem_shift_experiment',
-                                    'Experiment', 'NMR_spectrometer'] if arguments['include_conditions'] else []),
+                                    'Experiment', 'NMR_spectrometer', 'web.chem_shifts']
+                                   if arguments['include_conditions'] else [])
+            + (['web.uniprot_mappings'] if 'same_uniprot' in methods else []),
             counting_unit='one record per related entity; an entry can appear once for each of its entities',
             notes=['identical_sequence compares one-letter sequences (canonical where an entity has one); same_uniprot '
                    'uses BMRB\'s UniProt '
