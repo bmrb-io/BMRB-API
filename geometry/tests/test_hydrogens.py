@@ -7,7 +7,9 @@ import gemmi
 import numpy as np
 import pytest
 
-from reboxitory.hydrogens import _pdb_input, haigh_mallion_g, merge_reduce_output, parse_flips
+from reboxitory.chemistry import NH_BOND_LENGTH
+from reboxitory.hydrogens import (_pdb_input, fix_linked_nitrogens, haigh_mallion_g, linked_nitrogens,
+                                  merge_reduce_output, parse_flips)
 from reboxitory.structure import collect_chains, read_entry, read_entry_file, ring_hydrogens
 
 DATA = Path(__file__).parent / 'data'
@@ -139,3 +141,96 @@ def test_reduce_sees_the_ligands():
     hydrogens = [(r.name, a.name) for ch in structure[0] for r in ch for a in r if a.is_hydrogen()]
     assert hydrogens == [('VAL', 'HA')]
     assert not any(r.name in ('HEM', 'HOH') for ch in structure[0] for r in ch)
+
+
+# ------------------------------------------------------------------------------------------------------------
+# Nitrogens bonded to another residue
+# ------------------------------------------------------------------------------------------------------------
+
+def _unit(v):
+    return v / np.linalg.norm(v)
+
+
+def test_linked_nitrogens():
+    """ RTD-1 (1HVZ) is a head-to-tail cyclic peptide: Gly1 N is bonded to Arg18 C. The ordinary
+    entries have no such links (4HHB's hemes bind His through the iron, not to a carbon); 6OBW's lactam,
+    which the file doesn't record, is found (modeled as Asn10 ND2 to Lys6 CE). """
+
+    entry = read_entry_file(DATA / '1HVZ.cif.gz')
+    links = linked_nitrogens(entry.structure[0], entry.hetero[0] if len(entry.hetero) else None)
+    assert [(link.key, link.partner, link.partner_in_model, len(link.neighbours)) for link in links] == \
+        [(('A', 1, '', 'N'), ('A', 18, '', 'C'), True, 2)]
+    for name in ('1UBQ', '4HHB', '1L2Y'):
+        entry = read_entry_file(DATA / ('%s.cif.gz' % name))
+        assert linked_nitrogens(entry.structure[0], entry.hetero[0] if len(entry.hetero) else None) == []
+    entry = read_entry_file(DATA / 'bc-interactions' / '6OBW.cif.gz')
+    assert [(link.key, link.partner) for link in linked_nitrogens(entry.structure[0])] == \
+        [(('A', 10, '', 'ND2'), ('A', 6, '', 'CE'))]
+
+
+def test_fix_linked_nitrogens():
+    """ Reduce gives a cyclic peptide's first N an NH3+'s hydrogens, one of them pointing at the carbon
+    it is bonded to. The fix leaves one, named H, on the bisector of CA-N-C(Arg18) in their plane, and
+    no other hydrogen is touched. """
+
+    entry = read_entry_file(DATA / '1HVZ.cif.gz')
+    structure = entry.structure
+    gly, cys = structure[0]['A'][0], structure[0]['A'][1]
+    n, ca = (np.array(gly[name][0].pos.tolist()) for name in ('N', 'CA'))
+    c_arg = np.array(structure[0]['A'][17]['C'][0].pos.tolist())
+    # Imitate Reduce: three hydrogens 1.01 Å from N, one of them towards the bonded carbon
+    for name, direction in (('H1', c_arg - n), ('H2', n - ca), ('H3', np.cross(n - ca, c_arg - n))):
+        atom = gemmi.Atom()
+        atom.name, atom.element = name, gemmi.Element('H')
+        atom.pos = gemmi.Position(*(n + 1.01 * _unit(direction)))
+        gly.add_atom(atom)
+    amide = gemmi.Atom()
+    amide.name, amide.element = 'H', gemmi.Element('H')
+    amide.pos = gemmi.Position(*(np.array(cys['N'][0].pos.tolist()) + [0.0, 0.0, 1.01]))
+    cys.add_atom(amide)
+
+    assert fix_linked_nitrogens(structure, entry.hetero) == len(structure)
+    hydrogens = [atom for atom in gly if atom.is_hydrogen()]
+    assert [atom.name for atom in hydrogens] == ['H']
+    h = np.array(hydrogens[0].pos.tolist())
+    assert np.linalg.norm(h - n) == pytest.approx(NH_BOND_LENGTH)
+    angle = lambda a, b: np.degrees(np.arccos(np.dot(_unit(a), _unit(b))))
+    assert angle(ca - n, h - n) == pytest.approx(angle(c_arg - n, h - n), abs=0.01)
+    assert angle(ca - n, h - n) + angle(c_arg - n, h - n) + angle(ca - n, c_arg - n) == pytest.approx(360, abs=0.01)
+    assert np.linalg.norm(h - c_arg) > 1.9
+    # Cys2's amide H is as it was; the other models, without hydrogens, get the amide H too
+    assert [atom.name for atom in cys if atom.is_hydrogen()] == ['H']
+    assert all([a.name for a in model['A'][0] if a.is_hydrogen()] == ['H'] for model in structure)
+
+
+def test_linked_residues_downstream():
+    """ The cyclic peptide's ends are not termini: no N- or C-terminal charge templates, no N_TERM
+    protonation group. A Lys in an isopeptide is neutral (LYN), its one hydrogen HZ1 taking HZ2's charge. """
+
+    from reboxitory.stages.proton_terms import residue_charge_map, residue_template, templates
+    from reboxitory.stages.protonation import N_TERM, residue_groups
+    from reboxitory.structure import Residue, residue_donors
+
+    entry = read_entry_file(DATA / '1HVZ.cif.gz')
+    residues = collect_chains(entry.structure, 0, entry.hetero)[0].residues
+    first, last = residues[0], residues[-1]
+    assert (first.linked, last.linked) == ({'N'}, {'C'})
+    assert all(not r.linked for r in residues[1:-1])
+    assert residue_template(first, True, False, False) == 'GLY'
+    assert residue_template(last, False, True, False) == 'ARG'
+    assert N_TERM not in [group for group, _ in residue_groups(first)]
+    # Its first N is an amide donor once the fix has given it its H (with Reduce: built=False)
+    assert residue_donors(first, built=True) == []
+    first.atoms['H'] = first.atoms['N'] + [0.0, 0.0, 1.01]
+    assert [(d['donor_atom'], d['h_atom'], d['donor_kind']) for d in residue_donors(first, built=False)] == \
+        [('N', 'H', 'backbone')]
+
+    atoms = {name: np.zeros(3) for name in ('N', 'H', 'CA', 'C', 'O', 'CB', 'CG', 'CD', 'CE', 'NZ', 'HZ1')}
+    lys = Residue(subchain='A', label_seq=5, auth_chain='A', auth_seq=5, ins_code='', name='LYS', atoms=atoms,
+                  mean_b=0.0, linked=frozenset({'NZ'}))
+    assert residue_template(lys, False, False, False) == 'LYN'
+    charges = residue_charge_map(lys, 'LYN')
+    lyn = templates()['LYN']['charges']
+    assert charges['HZ1'] == pytest.approx(lyn['HZ2'])
+    assert charges['NZ'] == pytest.approx(lyn['NZ'] + lyn['HZ3'])
+    assert [group for group, _ in residue_groups(lys)] == []

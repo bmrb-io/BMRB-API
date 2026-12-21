@@ -66,7 +66,7 @@ Principles:
 | H | NMR restraints | `geometry-h-restraints` | done, merged (untested on the server mirror); torsion angles and RDCs added on `geometry` |
 | I | Deposited protonation states | `geometry-di-sidechains` | done, merged (untested with Reduce) |
 | J | MCP and `/beta` REST endpoints, documentation | `geometry-j-beta-api` | done, merged |
-| K | Integration, deployment, first full ingest | `geometry` | all merged, PIPELINE_VERSION 4; first `--all` run superseded by later changes (restraints 185c55e, proton_terms' E^2 column and Markley pseudo-atoms after it); next: redeploy and run it again (every entry reprocessed) |
+| K | Integration, deployment, first full ingest | `geometry` | all merged, PIPELINE_VERSION 5 (hydrogens on bonded N, 2026-12-21: every entry is reprocessed at the next ingest); first `--all` run superseded by later changes (restraints 185c55e, proton_terms' E^2 column and Markley pseudo-atoms after it); next: redeploy and run it again (every entry reprocessed) |
 
 ### Resume here (2026-12-10)
 
@@ -1199,11 +1199,62 @@ private socket and port also avoids colliding with other agents' pg-tmp on /tmp:
   - [ ] Startup took 14.5 min before processing began (the cache check: a stat of every archive file
     plus two restraint-file checks per entry, on the archive mount). Listing the restraint
     directories once instead of two stats per entry would help.
-- [ ] First `--all` ingest; check counts, timings and disk (estimates: interactions ~5×10^8 rows,
+- [x] Rerun of the sets (no `--all`), release `20261221T181429Z` (2026-12-21, before 07eb367, so
+      PANAV from the jar): 18,904 entries ok, 817 skipped, 115 not in the archive (48 obsolete);
+      DSSP failed on 1; RCI 17,650 ok, 263 failed; 6 restraint files unreadable; pH* 745 and pD 70
+      lists converted. Field check: no NaN, but 808 protons in 175 entries have `e_sq` > 2.3e13
+      (up to 2.7e14). Cause, below: hydrogens on nitrogens that are bonded.
+- [x] (B+E+I) **Hydrogens and charges on bonded nitrogens.** Reduce gets no LINK records
+      (`hydrogens._pdb_input`, minimal PDB) and treats every chain's first residue as a free N
+      terminus, and every Lys NZ / Asn ND2 as free, so it adds NH3+ (or NH2) hydrogens to a nitrogen
+      that is an amide. The extra hydrogens sit on the partner (H...O 1.3-1.6 Å). Found from the 808
+      (2026-12-21): 586 are H1/H2/H3 of first residues of head-to-tail cyclic peptides (cyclotides,
+      θ-defensins: 1HVZ, 2N8E, 5H1H) and lasso peptides (N to Asp CG / Glu CD: 2LS1, 5T56), recorded
+      in covalent_links for 69 entries, not recorded for others (5VAV, 7BZ8, 8DYN, 9NY3: found by
+      distance only); most of the rest are Lys NZ isopeptides (ubiquitin chains 2N13, lactam staples
+      7OSD/6CIX, pilus isopeptides 5U5O/6BBW). A few are real overlaps in NMR models (5UJN Arg74 HE,
+      1MEK, 1BPV: H...O ~0.5 Å). Recorded N-C links with an extra H, model 1: Asn ND2 860 residues
+      (260 entries, glycosylation), Lys NZ 130 (83), backbone N ~200. Charges are wrong too:
+      `residue_template` gives NTERM charges to label_seq_id 1 without a predecessor (cyclic or
+      not), and a bonded Lys keeps +1. Fix: after Reduce, find N atoms bonded (by distance, and the
+      recorded links) to a heavy atom of another residue or ligand; keep one H, placed on the
+      bisector in the amide plane (1.01 Å), and drop the others; no N-terminal template for a bonded
+      first residue; the protonation stage reports such N as amides. Needs Reduce to test, and a new
+      PIPELINE_VERSION (or deleting the affected entries' work files).
+      Why Reduce does this (checked 2026-12-21 with MolProbity's Reduce 3.24 on 1HVZ and 5T56): it is
+      Reduce's own behaviour, not our input. LINK records make no difference; it drops two of the
+      NH3+ hydrogens but leaves the third at its tetrahedral place, 0.6-0.9 Å from the bonded carbon.
+      reduce2 (cctbx; tried the PyPI wheel 2025.11 with geostd, the CCP4 monomer library and the CCD
+      split per component; the conda-forge 2026.11 build was not tried): one H in the amide plane on
+      the bisector (0° off, H...C 2.05 Å) on every bonded N tested, recorded or not (1HVZ, 5VAV, 5T56,
+      7BZ8, 2N13 Lys NZ, 3M5Q Asn ND2-NAG). But: it dropped the second H of every CH2 (HB3, HG3, Gly
+      HA3; 519 H on 1UBQ against Reduce's 629), with either library, cause not found; it crashed on
+      5U5O; 3-4 s an entry of startup and ~10 s for 4HHB model 1 (Reduce: 0.05-0.3 s); and a 20-model
+      ensemble (2N13) ran for minutes and may have exhausted the user's machine (60 GB): don't run it
+      on whole ensembles without a memory limit. Not worth switching on this evidence; try the current
+      release, with a memory limit, before deciding.
+      Done (2026-12-21, PIPELINE_VERSION 5): `hydrogens.fix_linked_nitrogens` runs after Reduce. An N
+      of an amino acid bonded to a carbon of another residue or of a ligand/glycan (as interactions.py
+      finds covalent bonds: covalent radii + `chemistry.COVALENT_TOLERANCE`; a chain's own peptide
+      bonds, backbone pairs of peptide neighbours, and an N that already has a peptide bond left out,
+      the last as clashes of poor models) keeps 3 minus its heavy neighbours: one H at 1.01 Å on the
+      bisector in the plane of its two bonds, named H (backbone N), HZ1 (Lys NZ, equivalent names) or
+      the nearest of Reduce's (Asn HD21/HD22); none on an N with three (Pro, an alkylated His ring N).
+      `structure.Residue.linked` holds the N and, for a polymer partner, its carbon; with it
+      proton_terms uses no N/C-terminal template for a cyclic peptide's ends and neutral templates for
+      a linked Lys (LYN, HZ1 taking HZ2's charge), Asp CG / Glu CD (ASH/GLH); protonation leaves out
+      N_TERM, C_TERM, LYS_AMINE and Asp/Glu carboxyl groups that are linked (an alkylated His stays);
+      a linked first N is a backbone donor. Checked with Reduce 3.24 on 1HVZ model 1: Gly1 H...C(Arg18)
+      0.89 -> 2.02 Å, e_sq 4.1e11. Tests: tests/test_hydrogens.py (1HVZ added to tests/data).
+      Not done: phi/psi of a cyclic peptide's first residue (no `previous`; the ring is not closed in
+      `collect_chains`); Cys SG bonded to a carbon (thioether, heme) is not looked at. After the next
+      ingest, rerun the field check: the 808 should be down to the real overlaps.
+- [ ] First `--all` ingest (the whole PDB, about 230,000 entries, rather than the sets' ~20,000);
+      check counts, timings and disk (estimates: interactions ~5×10^8 rows,
       proton_terms ~10^9 rows / ~45 GB, backbone ~4.5 GB, restraints ~2–3 GB per release).
-- [ ] Remove the `.worktrees/` checkouts and the `geometry-*` workstream branches once merged here
-      is confirmed good.
-- [ ] Retire the old `reboxitory` repository (point its README here).
+- [x] Remove the `.worktrees/` checkouts and the `geometry-*` workstream branches (2026-12-21; only
+      `origin/geometry` is left on the remote, merged into `v2`).
+- [x] Retire the old `reboxitory` repository (removed by the user, 2026-12-21).
 
 ---
 

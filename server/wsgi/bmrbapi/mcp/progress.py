@@ -57,7 +57,8 @@ TOOLS = [
                 'value and to the ring-current and electric-field shifts predicted from the structure.'},
     {'name': 'Relaxation rates and coupling constants', 'status': 'later',
      'summary': 'Tools like the chemical shift ones for relaxation (T1, T2, NOE) and J couplings. Until then, '
-                'query_nmrstar reaches them.'},
+                'query_nmrstar reaches them. Order parameters (S²) fitted from relaxation data are already in '
+                'query_structure_geometry.'},
 ]
 
 CHANGES = [

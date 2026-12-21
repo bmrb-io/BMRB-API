@@ -54,7 +54,10 @@ METHOD_NOTES = [
     'only (ligands, ions and water left out); interactions, metal_coordination and covalent_links do include '
     'them.',
     'Hydrogens come from Reduce (-NUClear -FLIP: nuclear positions; Asn/Gln/His flipped where Reduce chose to, '
-    'recorded in residues.reduce_flipped and reduce_flip_category), not from the files; PDB/IUPAC names.',
+    'recorded in residues.reduce_flipped and reduce_flip_category), not from the files; PDB/IUPAC names. '
+    'A nitrogen bonded to a carbon of another residue (a cyclic or lasso peptide\'s first N, a Lys NZ in an '
+    'isopeptide, an N-glycosylated Asn) keeps one hydrogen, in the plane of its two bonds (Reduce gives it '
+    'those of an unbonded N).',
     'Solvent accessibility: FreeSASA, 1.4 Å probe, heavy atoms; relative values use the Tien et al. (2013) maxima. '
     'The "assembly" values include the other chains of the biological assembly. Secondary structure: DSSP 4.',
 ]

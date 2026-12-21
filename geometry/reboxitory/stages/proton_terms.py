@@ -70,8 +70,11 @@ attribution in data/ff14sb_charges.LICENSE). The template for each residue: its 
 hydrogens Reduce gave it (HD1 and HE2: HIP, HD1: HID, otherwise HIE, AMBER's default, which is also
 what built hydrogens get); Cys is CYX when its SG is within DISULFIDE_MAX of another SG; the
 N-terminal template (NXXX) for label_seq_id 1 with no preceding residue, the C-terminal one (CXXX)
-when the residue has OXT or is the last of its entity with nothing after it; Asp, Glu, Lys and Arg
-charged. A template hydrogen missing from the structure gives its charge to the heavy atom it is
+when the residue has OXT or is the last of its entity with nothing after it, unless that N or C is
+bonded to another residue (a head-to-tail cyclic peptide: structure.Residue.linked); Asp, Glu, Lys
+and Arg charged, except when the charged group is bonded to another residue (a Lys NZ in an
+isopeptide: LYN, its one hydrogen HZ1 taking HZ2's charge; an Asp CG or Glu CD in a lasso peptide's
+ring: ASH, GLH). A template hydrogen missing from the structure gives its charge to the heavy atom it is
 bonded to, so the residue's net charge is kept; without Reduce this makes every residue
 united-atom. Residues without a template (non-standard residues such as MSE, nucleic acids) and
 everything that isn't polymer (ligands, metal ions, water) carry no charge.
@@ -286,8 +289,24 @@ def residue_protons(residue, built: bool) -> list[tuple[str, str, np.ndarray, np
     return protons
 
 
+# A residue whose charged group is bonded to another residue (Residue.linked: an isopeptide, a lasso
+#  peptide's ring) is neutral: the template of its neutral form
+LINKED_NEUTRAL = {('LYS', 'NZ'): 'LYN', ('ASP', 'CG'): 'ASH', ('GLU', 'CD'): 'GLH'}
+# A linked Lys keeps one hydrogen, HZ1 (hydrogens.fix_linked_nitrogens); LYN names its two HZ2 and HZ3
+LINKED_ALIASES = {'LYN': {'HZ1': 'HZ2'}}
+
+
 def residue_template(residue, n_terminal: bool, c_terminal: bool, disulfide: bool) -> str:
+    """ The ff14SB template of the residue. A terminus bonded to another residue (a cyclic peptide's
+    first N or last C) is not a terminus. """
+
     name = residue.name
+    linked = getattr(residue, 'linked', frozenset())
+    n_terminal = n_terminal and 'N' not in linked
+    c_terminal = c_terminal and 'C' not in linked
+    for (residue_name, atom), neutral in LINKED_NEUTRAL.items():
+        if name == residue_name and atom in linked:
+            return neutral
     if name == 'HIS':
         name = 'HIP' if residue.has('HD1', 'HE2') else 'HID' if residue.has('HD1') else 'HIE'
     elif name == 'CYS' and disulfide:
@@ -307,9 +326,13 @@ def residue_charge_map(residue, template: str) -> dict:
     entry = templates().get(template)
     if entry is None:
         return {}
-    charges = {name: q for name, q in entry['charges'].items() if name in residue.atoms}
+    # {template atom: the residue's atom that takes its charge}
+    aliases = {template_name: name for name, template_name in LINKED_ALIASES.get(template, {}).items()
+               if name in residue.atoms and template_name not in residue.atoms}
+    present = {name: aliases.get(name, name) for name in entry['charges'] if aliases.get(name, name) in residue.atoms}
+    charges = {atom: entry['charges'][name] for name, atom in present.items()}
     for hydrogen, heavy in entry['bonded'].items():
-        if hydrogen not in residue.atoms and heavy in charges:
+        if hydrogen not in present and heavy in charges:
             charges[heavy] += entry['charges'][hydrogen]
     return {name: q for name, q in charges.items() if q != 0.0}
 

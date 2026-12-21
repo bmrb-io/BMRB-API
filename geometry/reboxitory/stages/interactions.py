@@ -32,7 +32,7 @@ import gemmi
 import numpy as np
 from scipy.spatial import cKDTree
 
-from reboxitory.chemistry import AROMATIC_CH, HEAVY_ATOMS, RINGS
+from reboxitory.chemistry import AROMATIC_CH, COVALENT_TOLERANCE, HEAVY_ATOMS, RINGS
 from reboxitory.columns import B, F, I, S, prefixed
 from reboxitory.geometry import ring_plane
 from reboxitory.stages import EntryStage
@@ -55,7 +55,7 @@ PARAMETERS = {
     'metal_max': 3.5,
     'metal_carbon_max': 2.4,
     # Covalent bonds: at most the sum of the two covalent radii (gemmi's, from Cordero et al. 2008) plus this, Å
-    'covalent_tolerance': 0.4,
+    'covalent_tolerance': COVALENT_TOLERANCE,
     # X-H...pi: N, O or S to the ring centroid, Å, and (fixed N-H only) the X-H...centroid angle, degrees
     'xh_pi_max': 5.0,
     'xh_pi_min_angle': 90.0,

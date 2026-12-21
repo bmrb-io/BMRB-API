@@ -48,7 +48,9 @@ TABLES = {
                        'calculated with hydrogens; most X-ray entries have none) and Reduce\'s. Groups: His ring, '
                        'Asp/Glu carboxyl, Lys amine, Cys thiol, Tyr hydroxyl, Arg guanidinium (standard residues '
                        'only), and the chain termini (N_TERM: the N of any amino acid at label_seq_id 1; C_TERM: any '
-                       'residue with an OXT). A row is left out when there is nothing to report: the file has no '
+                       'residue with an OXT). A group covalently bonded to another residue is not titratable and '
+                       'has no row: the N terminus of a head-to-tail cyclic or a lasso peptide, a Lys NZ in an '
+                       'isopeptide, the Asp or Glu that closes a lasso peptide\'s ring. A row is left out when there is nothing to report: the file has no '
                        'hydrogens on the residue in that model and Reduce did not run (entries.hydrogens = '
                        '\'built\'), so without Reduce X-ray entries have no rows. Reduce runs with the entry\'s '
                        'ligands, metal ions and waters present, so a metal-bound His N or Cys S is left '
@@ -89,8 +91,16 @@ def state(group: str, by_atom: dict, residue_name: str) -> str:
     return OTHER_STATE
 
 
+# The atom whose bond to another residue (Residue.linked) makes a group an amide, no longer titratable. A
+#  His alkylated at one ring N keeps its other one, so it stays.
+_LINKED_ATOM = {N_TERM: 'N', 'LYS_AMINE': 'NZ', 'ASP_CARBOXYL': 'CG', 'GLU_CARBOXYL': 'CD', C_TERM: 'C'}
+
+
 def residue_groups(residue) -> list:
-    """ [(group, {heavy atom: deposited hydrogen names})] of a structure.Residue whose atoms are all there. """
+    """ [(group, {heavy atom: deposited hydrogen names})] of a structure.Residue whose atoms are all there,
+    leaving out a group bonded to another residue (Residue.linked), which isn't titratable: the N
+    terminus of a head-to-tail cyclic or a lasso peptide, a Lys NZ in an isopeptide, a lasso peptide's
+    Asp or Glu. """
 
     found = []
     side = SIDE_CHAIN.get(residue.name)
@@ -100,7 +110,8 @@ def residue_groups(residue) -> list:
         found.append((N_TERM, TERMINI[N_TERM]))
     if residue.has('OXT'):
         found.append((C_TERM, TERMINI[C_TERM]))
-    return found
+    linked = getattr(residue, 'linked', frozenset())
+    return [(group, atoms) for group, atoms in found if _LINKED_ATOM.get(group) not in linked]
 
 
 def run(data) -> dict:

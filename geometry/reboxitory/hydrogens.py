@@ -15,6 +15,14 @@ take their new positions. Its decision about each Asn/Gln/His comes back as a Fl
 side chain was flipped, and Reduce's category for the decision: K (keep), F (flip), X (uncertain:
 the two orientations score within 0.5 of each other) or C (both clash).
 
+Reduce does not know about bonds between residues other than the peptide bonds of a chain (it
+decides an N terminus by residue number, with or without LINK records), so a nitrogen bonded to a
+carbon of another residue gets the hydrogens it would have unbonded: the N-terminal NH3+ of a
+head-to-tail cyclic or a lasso peptide, the NH3+ of a Lys in an isopeptide (ubiquitin chains, lactam
+staples, pilin crosslinks), the NH2 of an N-glycosylated Asn. They point at the bonded carbon (0.6-0.9
+Å from it). fix_linked_nitrogens corrects them after Reduce: such an N keeps 3 minus its number of
+bonded heavy atoms (one for all of those), on the bisector of its two bonds, in their plane.
+
 Without Reduce (--no-reduce), the N-H and aromatic C-H hydrogens are placed geometrically instead
 (structure.py), and nothing is flipped.
 """
@@ -27,6 +35,9 @@ from typing import Optional
 
 import gemmi
 import numpy as np
+from scipy.spatial import cKDTree
+
+from reboxitory.chemistry import COVALENT_TOLERANCE, NH_BOND_LENGTH, PEPTIDE_BOND_MAX
 
 logger = logging.getLogger(__name__)
 
@@ -203,6 +214,159 @@ def add_reduce_hydrogens(structure: gemmi.Structure, reduce: str, het_dict: Opti
 
     text, names = run_reduce(structure, reduce, het_dict, timeout, context)
     return merge_reduce_output(structure, text, names)
+
+
+# ------------------------------------------------------------------------------------------------------------
+# Nitrogens bonded to another residue
+# ------------------------------------------------------------------------------------------------------------
+
+_BACKBONE = ('N', 'CA', 'C', 'O')
+# Elements that make covalent bonds counted as an N's heavy neighbours (metals coordinate; they don't count)
+_BONDING = ('C', 'N', 'O', 'S', 'P', 'Se')
+# The name of the one hydrogen kept on a bonded N, where the name is not the nearest of Reduce's: the
+#  backbone N's is the amide H, and a Lys NZ's three are equivalent (HZ1, as the CCD's first)
+_KEPT_NAME = {'N': 'H', ('LYS', 'NZ'): 'HZ1'}
+# A hydrogen within this of an N is bonded to it, Å
+_NH_MAX = 1.3
+
+
+@dataclass
+class LinkedNitrogen:
+    """ An N of an amino acid of a polymer chain covalently bonded to a carbon of another residue
+    (polymer, ligand or glycan), other than by the peptide bonds of its chain. Keys are (chain name,
+    residue number, insertion code, atom name); partner is the carbon's. """
+    key: tuple
+    partner: tuple
+    partner_in_model: bool  # the partner is a residue of the model (a polymer one), not of the context
+    position: np.ndarray
+    neighbours: np.ndarray  # every heavy atom bonded to the N: its own residue's, the previous residue's C, the partner
+
+
+def _heavy_atoms(model: gemmi.Model, context: Optional[gemmi.Model]):
+    """ Arrays of the heavy atoms of the model and the context: position, covalent radius, element,
+    name, residue index, whether it is an amino acid of a polymer chain; and, for each residue index,
+    its key, the indices of the residues peptide-bonded to it, and whether it is the model's. """
+
+    xyz, radius, element, name, owner, amino = [], [], [], [], [], []
+    keys, adjacent, in_model = [], [], []
+    for source in (model, context):
+        if source is None:
+            continue
+        for chain in source:
+            previous = None
+            for residue in chain:
+                index = len(keys)
+                keys.append((chain.name, residue.seqid.num, residue.seqid.icode.strip()))
+                adjacent.append(set())
+                in_model.append(source is model)
+                polymer = residue.entity_type == gemmi.EntityType.Polymer and source is model
+                info = gemmi.find_tabulated_residue(residue.name)
+                is_amino = polymer and info is not None and info.is_amino_acid()
+                c_prev = previous.find_atom('C', '*') if previous is not None else None
+                n_here = residue.find_atom('N', '*') if polymer else None
+                if c_prev is not None and n_here is not None and c_prev.pos.dist(n_here.pos) <= PEPTIDE_BOND_MAX and \
+                        previous.subchain == residue.subchain:
+                    adjacent[index].add(index - 1)
+                    adjacent[index - 1].add(index)
+                previous = residue if polymer else None
+                for atom in residue:
+                    if atom.is_hydrogen() or atom.element.name not in _BONDING:
+                        continue
+                    xyz.append(atom.pos.tolist())
+                    radius.append(atom.element.covalent_r)
+                    element.append(atom.element.name)
+                    name.append(atom.name)
+                    owner.append(index)
+                    amino.append(is_amino)
+    return (np.array(xyz, dtype=float).reshape(-1, 3), np.array(radius, dtype=float), element, name,
+            np.array(owner, dtype=int), np.array(amino, dtype=bool), keys, adjacent, in_model)
+
+
+def linked_nitrogens(model: gemmi.Model, context: Optional[gemmi.Model] = None) -> list[LinkedNitrogen]:
+    """ The N atoms of amino acids in the model's polymer chains that are covalently bonded to a
+    carbon of another residue, of the model or of the context (the entry's ligands, glycans, ions and
+    water; EntryFile.hetero): the N terminus of a head-to-tail cyclic or a lasso peptide, a Lys NZ in
+    an isopeptide, an N-glycosylated Asn ND2. Bonded is as interactions.py has it: at most the two
+    covalent radii plus COVALENT_TOLERANCE apart. A chain's own peptide bonds are left out, and so is
+    any pair of a backbone atom with an atom of the residue peptide-bonded to it (poor geometry, as
+    interactions._linked_backbone). So is an N that already has a peptide bond: a third bond on a chain's
+    amide N is a clash in a poor model, not chemistry. """
+
+    xyz, radius, element, name, owner, amino, keys, adjacent, in_model = _heavy_atoms(model, context)
+    if not len(xyz):
+        return []
+    nitrogens = np.flatnonzero(amino & (np.array(element) == 'N'))
+    if not len(nitrogens):
+        return []
+    tree = cKDTree(xyz)
+    reach = radius.max() * 2 + COVALENT_TOLERANCE
+    found = []
+    for n, hits in zip(nitrogens, tree.query_ball_point(xyz[nitrogens], reach)):
+        bonded = [j for j in hits if j != n and
+                  np.linalg.norm(xyz[j] - xyz[n]) <= radius[n] + radius[j] + COVALENT_TOLERANCE]
+        partners = [j for j in bonded if owner[j] != owner[n] and element[j] == 'C' and
+                    not (owner[j] in adjacent[owner[n]] and (name[n] in _BACKBONE or name[j] in _BACKBONE))]
+        if not partners:
+            continue
+        # The ordinary neighbours of a backbone N: its residue's atoms and the previous residue's C
+        peptide = [j for j in bonded if owner[j] in adjacent[owner[n]] and name[j] == 'C' and name[n] == 'N']
+        if peptide:
+            continue  # a third bond on a chain's amide N is a clash of a poor model, not chemistry
+        neighbours = [j for j in bonded if owner[j] == owner[n] or j in partners]
+        partner = min(partners, key=lambda j: np.linalg.norm(xyz[j] - xyz[n]))
+        found.append(LinkedNitrogen(key=keys[owner[n]] + (name[n],), partner=keys[owner[partner]] + (name[partner],),
+                                    partner_in_model=in_model[owner[partner]], position=xyz[n],
+                                    neighbours=xyz[neighbours]))
+    return found
+
+
+def fix_linked_nitrogens(structure: gemmi.Structure, context: Optional[gemmi.Structure] = None) -> int:
+    """ Corrects the hydrogens on the nitrogens of linked_nitrogens, in every model (in place): such an
+    N keeps 3 - (number of bonded heavy atoms) hydrogens, so one on an N with two (an amide N) and none
+    on one with three; the one is placed on the bisector of the N's two bonds, in their plane,
+    NH_BOND_LENGTH from the N. It takes the name of the backbone amide H (backbone N), HZ1 (Lys NZ), or
+    else of the nearest of the hydrogens it replaces (Asn HD21 or HD22, as Reduce had it). Returns the
+    number of nitrogens changed. """
+
+    if context is not None and len(context) != len(structure):
+        context = None
+    changed = 0
+    for index, model in enumerate(structure):
+        links = linked_nitrogens(model, context[index] if context is not None else None)
+        if not links:
+            continue
+        residues = {(chain.name, residue.seqid.num, residue.seqid.icode.strip()): residue
+                    for chain in model for residue in chain}
+        for link in links:
+            residue = residues[link.key[:3]]
+            n_name = link.key[3]
+            keep = 3 - len(link.neighbours)
+            on_n = [i for i, atom in enumerate(residue)
+                    if _is_hydrogen(atom) and np.linalg.norm(np.array(atom.pos.tolist()) - link.position) <= _NH_MAX]
+            if keep > 1 or (keep < 1 and not on_n):
+                continue  # not an N this is meant for, or already right
+            position = None
+            if keep == 1:
+                bisector = sum((link.position - x) / np.linalg.norm(link.position - x) for x in link.neighbours)
+                if np.linalg.norm(bisector) < 1e-6:
+                    continue
+                position = link.position + NH_BOND_LENGTH * bisector / np.linalg.norm(bisector)
+                name = _KEPT_NAME.get(n_name if n_name == 'N' else (residue.name, n_name))
+                if name is None:
+                    if not on_n:
+                        continue  # no name to give it
+                    name = min((residue[i] for i in on_n),
+                               key=lambda atom: np.linalg.norm(np.array(atom.pos.tolist()) - position)).name
+            for i in reversed(on_n):
+                del residue[i]
+            if position is not None:
+                hydrogen = gemmi.Atom()
+                hydrogen.name, hydrogen.element = name, gemmi.Element('H')
+                hydrogen.pos = gemmi.Position(*position)
+                hydrogen.occ, hydrogen.b_iso = 1.0, 0.0
+                residue.add_atom(hydrogen)
+            changed += 1
+    return changed
 
 
 # ------------------------------------------------------------------------------------------------------------

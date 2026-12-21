@@ -110,3 +110,6 @@ MAX_ASA = {
 
 # The longest C(i-1)-N(i) distance still counted as a peptide bond, in Å
 PEPTIDE_BOND_MAX = 2.0
+# Covalent bonds between atoms: at most the sum of the two covalent radii (gemmi's, from Cordero et al.
+#  2008, Dalton Trans 2832) plus this, Å (interactions.py's covalent rows, hydrogens.linked_nitrogens)
+COVALENT_TOLERANCE = 0.4

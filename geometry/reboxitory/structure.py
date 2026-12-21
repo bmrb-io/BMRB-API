@@ -28,7 +28,7 @@ from reboxitory.chemistry import (AMBIGUITY_AMIDE_FLIP, AMBIGUITY_HIS, AROMATIC_
 from reboxitory.config import CONTACT_CUTOFF, RING_CURRENT_CUTOFF, SASA_CONTEXT, SASA_PROBE
 from reboxitory.dssp import DsspError, run_dssp
 from reboxitory.geometry import contact_measures, dihedral, place_bisector, place_dihedral, ring_plane
-from reboxitory.hydrogens import Flip, add_reduce_hydrogens, haigh_mallion_g
+from reboxitory.hydrogens import Flip, add_reduce_hydrogens, fix_linked_nitrogens, haigh_mallion_g, linked_nitrogens
 from reboxitory.stages import entry_stages
 
 logger = logging.getLogger(__name__)
@@ -97,6 +97,10 @@ class Residue:
     mean_b: float
     previous: Optional['Residue'] = None
     next: Optional['Residue'] = None
+    # Atoms in a covalent bond to another residue other than the chain's peptide bonds, of the kind
+    #  hydrogens.linked_nitrogens finds (an N bonded to a carbon): the N, and the carbon if it is a polymer
+    #  residue's. A cyclic peptide's first N and last C, a Lys NZ in an isopeptide, an N-glycosylated Asn ND2.
+    linked: frozenset = frozenset()
 
     def key(self, prefix: str = '') -> dict:
         return {prefix + 'label_asym_id': self.subchain, prefix + 'label_seq_id': self.label_seq,
@@ -188,7 +192,7 @@ class EntryData:
         if model == 1:
             return self.chains
         if model not in self._models:
-            self._models[model] = collect_chains(self.structure, model - 1)
+            self._models[model] = collect_chains(self.structure, model - 1, self.file.hetero)
         return self._models[model]
 
     @property
@@ -267,11 +271,18 @@ def _one_letter(name: str) -> str:
     return code if code.isalpha() else 'X'
 
 
-def collect_chains(structure: gemmi.Structure, model: int = 0) -> list[Chain]:
+def collect_chains(structure: gemmi.Structure, model: int = 0, hetero: Optional[gemmi.Structure] = None) -> list[Chain]:
     """ The polymer chains of one model (0 is model 1). Residue atoms include hydrogens; the
-    coordinates and radii for solvent accessibility are of the heavy atoms only. """
+    coordinates and radii for solvent accessibility are of the heavy atoms only. hetero: the entry's
+    ligands, glycans, ions and water (EntryFile.hetero), for the links to them (Residue.linked). """
 
     classifier = _classifier()
+    context = hetero[model] if hetero is not None and len(hetero) == len(structure) else None
+    linked = {}
+    for link in linked_nitrogens(structure[model], context):
+        linked.setdefault(link.key[:3], set()).add(link.key[3])
+        if link.partner_in_model:
+            linked.setdefault(link.partner[:3], set()).add(link.partner[3])
     chains = []
     for gemmi_chain in structure[model]:
         for span in gemmi_chain.subchains():
@@ -297,7 +308,9 @@ def collect_chains(structure: gemmi.Structure, model: int = 0) -> list[Chain]:
                     names.append(atom.name)
                 residues.append(Residue(subchain=res.subchain, label_seq=res.label_seq, auth_chain=gemmi_chain.name,
                                         auth_seq=res.seqid.num, ins_code=res.seqid.icode.strip(), name=res.name,
-                                        atoms=atoms, mean_b=float(np.mean(b_values)) if b_values else None))
+                                        atoms=atoms, mean_b=float(np.mean(b_values)) if b_values else None,
+                                        linked=frozenset(linked.get((gemmi_chain.name, res.seqid.num,
+                                                                     res.seqid.icode.strip()), ()))))
             if not residues:
                 continue
             for before, after in zip(residues, residues[1:]):
@@ -460,9 +473,14 @@ def residue_donors(residue: Residue, built: bool = True, flip: Optional[Flip] = 
 
     donors = []
     previous = residue.previous
-    if residue.name != 'PRO' and previous is not None and residue.has('N', 'CA'):
-        h = place_bisector(residue.atoms['N'], previous.atoms['C'], residue.atoms['CA'], NH_BOND_LENGTH) \
-            if built else residue.atoms.get('H')
+    # The amide N of a chain, or a first N bonded to another residue (a cyclic or lasso peptide's ring,
+    #  whose H hydrogens.fix_linked_nitrogens placed; without Reduce there is no C to place it from)
+    if residue.name != 'PRO' and residue.has('N', 'CA') and (previous is not None or 'N' in residue.linked):
+        if built:
+            h = place_bisector(residue.atoms['N'], previous.atoms['C'], residue.atoms['CA'], NH_BOND_LENGTH) \
+                if previous is not None else None
+        else:
+            h = residue.atoms.get('H')
         if h is not None:
             donors.append({'donor_atom': 'N', 'h_atom': 'H', 'donor_kind': 'backbone', 'ambiguity': None,
                            'n': residue.atoms['N'], 'h': h})
@@ -555,7 +573,8 @@ def process_entry(pdb_id: str, path: Path, mkdssp: Optional[str], dssp_data_dir:
     if reduce is not None:
         flips = add_reduce_hydrogens(structure, reduce.reduce, reduce.het_dict, reduce.timeout,
                                      context=entry_file.hetero)
-    chains = collect_chains(structure)
+        fix_linked_nitrogens(structure, entry_file.hetero)
+    chains = collect_chains(structure, 0, entry_file.hetero)
     polymer = {chain.subchain: chain for chain in chains}
     protein_chains = [chain for chain in chains if chain.is_protein]
     if not protein_chains:
@@ -631,7 +650,7 @@ def process_entry(pdb_id: str, path: Path, mkdssp: Optional[str], dssp_data_dir:
 
     rows['ring_protons'], _ring_models = [], []
     for model in range(len(structure)):
-        model_chains = chains if model == 0 else collect_chains(structure, model)
+        model_chains = chains if model == 0 else collect_chains(structure, model, entry_file.hetero)
         _ring_models.append(None if model == 0 else model_chains)
         rows['ring_protons'].extend(_ring_protons(pdb_id, model + 1, structure, model_chains, built))
 

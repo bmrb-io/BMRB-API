@@ -392,6 +392,13 @@ aggregates, the ppm of the views) are returned as they are.
   for it (more chains than PDB format can name, or longer than `REBOXITORY_REDUCE_TIMEOUT`, 900 s),
   which gets built hydrogens instead (`entries.hydrogens` = `built`, the reason in
   `entries.error`). Names follow the PDB/IUPAC convention used by BMRB.
+  Reduce knows only a chain's own peptide bonds, so a nitrogen bonded to a carbon of another
+  residue (a head-to-tail cyclic or lasso peptide's first N, a Lys NZ in an isopeptide, an
+  N-glycosylated Asn ND2) gets the hydrogens it would have unbonded, one of them pointing at that
+  carbon. After Reduce such an N keeps one hydrogen (none if it has three heavy neighbours), on the
+  bisector of its two bonds (`hydrogens.fix_linked_nitrogens`), named H on a backbone N, HZ1 on a
+  Lys NZ; those residues are not termini and not charged in the electric field (ff14SB's neutral
+  templates), and the groups are not in `protonation`.
   With `--no-reduce`, N–H (1.01 Å) and aromatic C–H (1.08 Å) hydrogens are placed on the heavy
   atoms instead, within 0.17 Å and 0.1 Å of the deposited hydrogens of NMR entry 1L2Y
   (`tests/test_geometry.py`, `tests/test_hydrogens.py`), and nothing is flipped.
