@@ -150,7 +150,8 @@
             <p class="section-note">Being built now.</p>
             <ul class="tools next">
                 {% for tool in progress.next %}
-                    <li><code class="tool-name">{{ tool.name }}</code>
+                    <li>{% if ' ' in tool.name %}<span class="tool-name">{{ tool.name }}</span>{% else %}<code
+                            class="tool-name">{{ tool.name }}</code>{% endif %}
                         <span class="tool-summary">{{ tool.summary }}</span></li>
                 {% endfor %}
             </ul>

@@ -51,20 +51,25 @@ TOOLS = [
     {'name': 'residue_exposure_stats', 'status': 'next',
      'summary': 'Find how often residue types, such as the aromatic ones, are on protein surfaces across the PDB.'},
     {'name': 'query_structure_geometry', 'status': 'next',
-     'summary': 'Ask other geometric questions of PDB structures, over precomputed rings, N-H groups, contacts '
-                'and solvent exposure.'},
-    {'name': 'Relaxation, RDCs and coupling constants', 'status': 'later',
-     'summary': 'Tools like the chemical shift ones, for other kinds of NMR data.'},
-    {'name': 'Analysis on NMRbox', 'status': 'later',
-     'summary': 'Run larger analyses as jobs on NMRbox, which return tables, plots and the scripts used.'},
-    {'name': 'Structure-based predictions', 'status': 'later',
-     'summary': 'Compare observed shifts with predictions from PDB structures, for example ring-current '
-                'shifts.'},
+     'summary': 'Ask any other question of PDB structures and BMRB shifts together, in SQL: hydrogen bonds, '
+                'salt bridges, metal sites and other contacts; side-chain rotamers; NMR ensembles and their '
+                'deposited restraints (NOEs, dihedral angles, RDCs); and every BMRB shift next to its random-coil '
+                'value and to the ring-current and electric-field shifts predicted from the structure.'},
+    {'name': 'Next structure database release', 'status': 'next',
+     'summary': 'Measured order parameters (S²) from BMRB entries; two more random-coil references '
+                '(Schwarzinger et al. and POTENCI); ring currents of DNA and RNA bases and of hemes; C-H to '
+                'pi contacts; and flags on shift lists whose referencing looks off.'},
+    {'name': 'Relaxation rates and coupling constants', 'status': 'later',
+     'summary': 'Tools like the chemical shift ones for relaxation (T1, T2, NOE) and J couplings. Until then, '
+                'query_nmrstar reaches them.'},
 ]
 
 CHANGES = [
     ('2026-12-21', 'The tools as plain HTTP endpoints, for scripts and notebooks, move from /v2/beta/<tool> to '
                    '/v2/tools/<tool>. Like the MCP server, they are still in beta.'),
+    ('2026-12-11', 'query_structure_geometry covers much more: contacts of every kind, side chains, NMR '
+                   'ensembles and restraints, and BMRB shifts joined to structures, with random-coil values and '
+                   'ring-current and electric-field shifts predicted from the structure.'),
     ('2026-12-08', 'aromatic_ring_flip_stats: how many Phe and Tyr rings flip slowly, under criteria you choose.'),
     ('2026-12-07', 'Four structure geometry tools: get_structure_geometry, count_nh_pi_contacts, '
                    'residue_exposure_stats and query_structure_geometry.'),
