@@ -924,6 +924,10 @@ Found then, fixed the same day on request (tests: geometry 151 passed, 14 skippe
 - [x] (J) Corrections to the 2026-12-11 changes: the structure tools' notes said `groups` includes
       ligands (it doesn't); `find_related_entries` named `web.chem_shifts` and
       `web.uniprot_mappings` in its provenance when it hadn't read them.
+- [x] (F) The geometry copies of the two rules (`stages/bmrb_shifts.py` `_temperature_k`,
+      `_field_strength_mhz`, which build `bmrb_shift_lists`) had the same two bugs: fixed, with a
+      Postgres test. Four copies of the temperature rule now exist (API, dbloader, geometry, the
+      API's test database); any change goes to all four.
 - Tests: geometry 159 passed, 6 skipped (Reduce, DSSP) with Postgres; MCP 113 run, 1 skipped, on
   a UTF-8 cluster with fakeredis installed.
 

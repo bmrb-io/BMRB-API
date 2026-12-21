@@ -198,6 +198,25 @@ def test_missing_configuration(tmp_path):
         bmrb_db.read_links(Settings(bmrb_api_config=tmp_path / 'none.json'))
 
 
+def test_temperature_and_field_rules(settings):
+    """ The rules shared with the API's semantics.py and dbloader's web.temperature_k: a unit written in
+    the value wins over the units tag, and a decimal comma is read as a point. """
+
+    from reboxitory.stages.bmrb_shifts import _field_strength_mhz, _temperature_k
+
+    with psycopg.connect(dbname=DATABASE) as conn:
+        def value_of(expression, **params):
+            return float(conn.execute('SELECT ' + expression, params).fetchone()[0])
+
+        temperature = _temperature_k('%(v)s::text', '%(u)s::text')
+        assert value_of(temperature, v='298 K', u='C') == 298.0
+        assert value_of(temperature, v='25 C', u='K') == 298.15
+        assert value_of(temperature, v='25', u='C') == 298.15
+        assert value_of(temperature, v='298', u='K') == 298.0
+        assert value_of(_field_strength_mhz('%(v)s::text'), v='600,13 MHz') == 600.13
+        assert value_of(_field_strength_mhz('%(v)s::text'), v='14.1 T') == 600.0
+
+
 def test_shifts(release):
     _, con = release
     rows = con.execute("SELECT entry_id, assigned_chem_shift_list_id, shift_id, entity_assembly_id, entity_id, "

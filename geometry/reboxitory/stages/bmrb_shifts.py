@@ -237,12 +237,15 @@ IMPLAUSIBLE_TEMPERATURE_K = 150
 def _temperature_k(value: str, units: str) -> str:
     """ The API's semantics.temperature_k (the rule of dbloader's web.temperature_k). Keep in step. """
 
+    # A unit in the value itself wins over the units tag ("298 K" with units "C" is 298 K)
     value = "replace({v}, ',', '.')".format(v=value)
     number = ("web.convert_to_numeric(regexp_replace({v}, '^\\s*([0-9]+(\\.[0-9]+)?)\\s*(\\u00b0?\\s*[CK])?\\s*$', "
               "'\\1', 'i'))").format(v=value)
     return """CASE
-    WHEN {v} ~* '^\\s*[0-9.]+\\s*\\u00b0?\\s*C\\s*$' OR {u} ~* '^\\s*\\u00b0?\\s*C(elsius)?\\s*$' THEN {n} + 273.15
-    WHEN {v} ~* '^\\s*[0-9.]+\\s*K\\s*$' OR {u} ~* '^\\s*K(elvin)?\\s*$' THEN {n}
+    WHEN {v} ~* '^\\s*[0-9.]+\\s*\\u00b0?\\s*C\\s*$' THEN {n} + 273.15
+    WHEN {v} ~* '^\\s*[0-9.]+\\s*K\\s*$' THEN {n}
+    WHEN {u} ~* '^\\s*\\u00b0?\\s*C(elsius)?\\s*$' THEN {n} + 273.15
+    WHEN {u} ~* '^\\s*K(elvin)?\\s*$' THEN {n}
 END""".format(u=units, v=value, n=number)
 
 
@@ -251,8 +254,9 @@ def _field_strength_mhz(value: str) -> str:
 
     return """CASE
     WHEN {v} ~ '[0-9]{{3}}[^0-9.]+[0-9]{{3}}' AND {v} !~* 'T(esla)?\\M.*MHz|MHz.*T(esla)?\\M' THEN NULL
-    WHEN {v} ~* '[0-9]+(\\.[0-9]+)?\\s*M(Hz)?\\M'
-        THEN web.convert_to_numeric(substring({v} FROM '(?i)([0-9]+(?:\\.[0-9]+)?)\\s*M(?:Hz)?\\M'))
+    WHEN {v} ~* '[0-9]+([.,][0-9]+)?\\s*M(Hz)?\\M'
+        THEN web.convert_to_numeric(replace(substring({v} FROM '(?i)([0-9]+(?:[.,][0-9]+)?)\\s*M(?:Hz)?\\M'),
+                                            ',', '.'))
     WHEN {v} ~ '^\\s*[0-9]+(\\.[0-9]+)?\\s*$' AND web.convert_to_numeric({v}) BETWEEN 100 AND 1500
         THEN web.convert_to_numeric({v})
     WHEN {v} ~* '^\\s*[0-9]+([.,][0-9]+)?\\s*T(esla)?\\s*$'
