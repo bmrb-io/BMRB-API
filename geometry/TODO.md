@@ -931,6 +931,20 @@ Found then, fixed the same day on request (tests: geometry 151 passed, 14 skippe
 - Tests: geometry 159 passed, 6 skipped (Reduce, DSSP) with Postgres; MCP 113 run, 1 skipped, on
   a UTF-8 cluster with fakeredis installed.
 
+Found by running the questions against the live release (20261211T131128Z), 2026-12-21:
+
+- [x] (G) `structure_pairs` trusted RCSB's clusters, which can hold different domains of one
+      protein even at 100 % (2MRK_1, a Fyn SH2 construct, and 1SHF_1, the Fyn SH3 domain, share
+      a line of `clusters-by-entity-100.txt`). Live, 18 % of the pairs (1,369 of 7,632) had under
+      50 % identical aligned residues and a median core backbone RMSD of 10.6 Å. Partners must now
+      also match by sequence (≥ 90 % of aligned residues identical, ≥ 80 % of the shorter
+      sequence aligned), checked before ranking so a mismatch can't take the one slot per method;
+      `release.json` records candidate and matched entity pairs. **Needs a release build** (the
+      step runs per release; no re-ingest).
+- [x] (K) `/v1/sql` reported `"tables": []` for any query with `JOIN ... USING`: DuckDB's
+      `get_table_names` binds the query and fails on it. The tables now come from the parsed
+      query (`json_serialize_sql`).
+
 [SCIENCE.md](SCIENCE.md) summarises the caveats and recommends changes, in priority order;
 [QUESTIONS.md](QUESTIONS.md) has the users' questions as asked, with what limits each.
 SCIENCE.md's recommendations are proposals, not yet agreed with the user.

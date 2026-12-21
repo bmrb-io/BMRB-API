@@ -252,3 +252,8 @@ def test_tables_read_by_a_query():
     assert tables_read(con, 'WITH x AS (SELECT * FROM rings) SELECT * FROM x, main.donors, not_ours '
                             'WHERE EXISTS (SELECT 1 FROM entries)') == ['donors', 'entries', 'rings']
     assert tables_read(con, 'SELECT FROM WHERE') == []
+    # JOIN ... USING, which DuckDB's get_table_names can't bind; a view by its own name
+    assert tables_read(con, 'WITH reps AS (SELECT pdb_id, auth_asym_id FROM chain_sets) '
+                            'SELECT * FROM chains JOIN reps USING (pdb_id, auth_asym_id) '
+                            'JOIN bmrb_shifts_mapped m ON m.pdb_id = chains.pdb_id') \
+        == ['bmrb_shifts_mapped', 'chain_sets', 'chains']

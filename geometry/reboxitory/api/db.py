@@ -163,14 +163,29 @@ class Database:
         return [dict(zip(result.columns, row)) for row in result.rows]
 
 
+def _base_tables(node: Any, found: set) -> None:
+    if isinstance(node, dict):
+        if node.get('type') == 'BASE_TABLE' and node.get('table_name'):
+            found.add(node['table_name'].lower())
+        for value in node.values():
+            _base_tables(value, found)
+    elif isinstance(node, list):
+        for value in node:
+            _base_tables(value, found)
+
+
 def tables_read(connection: duckdb.DuckDBPyConnection, sql: str) -> list:
-    """ The release's tables and views a query names, for the provenance of its result. """
+    """ The release's tables and views a query names, for the provenance of its result: from the
+    parsed query, as written (a view by its own name). Not get_table_names, which binds the query
+    and fails on any JOIN ... USING (DuckDB 2.0). """
 
     try:
-        names = connection.get_table_names(sql)
-    except (duckdb.Error, AttributeError):
+        tree = json.loads(connection.execute('SELECT json_serialize_sql(?)', [sql]).fetchone()[0])
+    except (duckdb.Error, TypeError, ValueError):
         return []
-    return sorted(name for name in names if name in TABLES or name == 'release_info')
+    found = set()
+    _base_tables(tree.get('statements', []), found)
+    return sorted(name for name in found if name in TABLES or name == 'release_info')
 
 
 def check_select(connection: duckdb.DuckDBPyConnection, sql: str) -> None:

@@ -166,3 +166,36 @@ def test_skipped_without_clusters(tmp_path):
     structure_pairs.run(context)
     assert con.execute('SELECT count(*) FROM structure_pairs').fetchall() == [(0,)]
     assert 'entity_clusters' in context.info['structure_pairs']['skipped']
+
+
+def test_sequences_match():
+    ubiquitin = 'MQIFVKTLTGKTITLEVEPSDTIENVKAKIQDKEGIPPDQQRLIFAGKQLEDGRTLSDYNIQKESTLHLVLRLRGG'
+    assert structure_pairs.sequences_match(ubiquitin, ubiquitin)
+    assert structure_pairs.sequences_match(ubiquitin, 'GSHM' + ubiquitin[:-2])  # a tag, a shorter tail
+    assert structure_pairs.sequences_match(ubiquitin[10:60], ubiquitin)  # a domain of a longer chain
+    # The Fyn SH3 domain (1SHF) and a Fyn SH2 construct (2MRK), in one RCSB cluster at 100 %
+    sh3 = 'VTLFVALYDYEARTEDDLSFHKGEKFQILNSSEGDWWEARSLTTGETGYIPSNYVAPVD'
+    sh2 = ('WYFGKLGRKDAERQLLSFGNPRGTFLIRESETTKGAYSLSIRDWDDMKGDHVKHYKIRKLDNGGYYITTRAQFETLQQLVQHYSERAAGLCCRLVV'
+           'PCHK')
+    assert not structure_pairs.sequences_match(sh3, sh2)
+    assert structure_pairs.sequences_match(ubiquitin, ubiquitin[:30])  # a fragment: all of the shorter aligned
+    assert not structure_pairs.sequences_match(ubiquitin, ubiquitin[:38] + sh3[:38])  # half another protein
+    assert not structure_pairs.sequences_match(ubiquitin, None)
+
+
+def test_unmatched_cluster_members_are_not_partners(release, tmp_path):
+    """ A made-up crystal structure in ubiquitin's cluster whose sequence is another protein's
+    (a copy of 1UBQ with 1L2Y's sequence): not a partner, and not counted in n_partners_method. """
+
+    copy = tmp_path / 'copy.duckdb'
+    shutil.copy(release, copy)
+    con = duckdb.connect(str(copy))
+    _copy_entry(con, '1UBQ', '9XB1', 'X-RAY DIFFRACTION', 0.9)
+    con.execute("UPDATE entities SET sequence = (SELECT sequence FROM entities WHERE pdb_id = '1L2Y' LIMIT 1) "
+                "WHERE pdb_id = '9XB1'")
+    context = _rerun(con, tmp_path)
+    rows = _rows(con)
+    con.close()
+    assert [(r['pdb_id_b'], r['n_partners_method']) for r in rows] == [('1UBQ', 1)]
+    info = context.info['structure_pairs']
+    assert (info['candidate_entity_pairs'], info['matched_entity_pairs']) == (2, 1)
