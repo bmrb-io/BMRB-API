@@ -555,7 +555,9 @@ hydrogens standing in for Reduce's.
   acids), and His is always listed as a possible cation: check `ambiguity` (`his_neutral`,
   `his_tautomer`).
 - The C–H···π criteria are this project's own choice, not a published definition *(planned:
-  Brandl et al. 2001)*. There is no π–π stacking kind, and ligand rings are not ring partners.
+  Brandl et al. 2001)*; `h_offset` (the H's in-plane offset from the centroid) is stored for
+  Brandl's projection limit (1.2 Å for six-membered rings, 1.0 Å for five-membered). There is no
+  π–π stacking kind, and ligand rings are not ring partners.
 - `covalent` is distance within the covalent radii plus 0.4 Å: in poorly refined models it also
   catches clashes. `recorded = false` rows need a look before being called crosslinks.
 

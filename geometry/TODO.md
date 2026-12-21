@@ -960,7 +960,13 @@ The user's decisions on SCIENCE.md's improvements (2026-12-21), none started yet
 - [ ] (E) Heme macrocycle ring current from a published model (the paper needed).
 - [ ] (E) Rings of non-standard protein residues (PTR, ...) through ligand_rings.
 - [ ] (C) C-H...pi contacts, Brandl et al. 2001 criteria (check against the paper), as a new
-      `interactions` kind at loose cutoffs.
+      `interactions` kind at loose cutoffs. Partly done (2026-12-21): `xh_pi` rows already hold
+      C-H...pi to protein rings at this project's own loose cutoffs (C...centroid 4.5 Å, angle
+      120°); added `h_offset` (the H's in-plane offset), to which the projection limits recorded
+      from the paper on 2026-12-10 apply (1.2 Å six-membered, 1.0 Å five-membered). Blocked:
+      Brandl's distance and angle criteria were not written down and the paper is not in the repo
+      (needed to check them and to document a Brandl selection); the amide, carboxylate and
+      guanidinium pi-acceptors wait on the open choice of their planes (Decisions, (C)).
 - [x] (G) `bond_order.s2_distinct`: S² over pairs of different models, next to `s2` (needs a
       re-ingest: the PIPELINE_VERSION bump at merge).
 - [ ] (F) Random coil: Schwarzinger et al. 2001 as a second source (table and neighbour

@@ -198,6 +198,12 @@ def test_pi():
         assert r[ring_side + 'role'] == 'ring' and r[ring_side + 'atom'] in ('PHE', 'TYR', 'TRP5', 'TRP6', 'HIS')
         assert r[ring_side + 'element'] is None and r['mirror'] == (ring_side == 'a_')
         assert r['distance'] <= interactions.PARAMETERS['xh_pi_max'] and r['offset'] <= r['distance']
+        # The H's in-plane offset: with an H, within the H-centroid distance and within an X-H bond of X's offset
+        h_side = 'a_' if ring_side == 'b_' else 'b_'
+        assert (r['h_offset'] is None) == (r[h_side + 'h_atom'] is None)
+        if r['h_offset'] is not None:
+            assert r['h_offset'] <= r['h_distance'] + 1e-9 and abs(r['h_offset'] - r['offset']) <= 1.1
+    assert any(r['h_offset'] is not None for r in pi)
     assert any(r['a_element'] == 'C' and r['a_role'] == 'xh' and r['a_h_atom'] for r in rows('4HHB', 'xh_pi'))
     cation = rows('4HHB', 'cation_pi', mirror=False)
     assert cation and all(r['a_atom'] in ('NZ', 'CZ') and r['distance'] <= 7.0 for r in cation)

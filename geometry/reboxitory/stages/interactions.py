@@ -139,6 +139,10 @@ _INTERACTION_COLUMNS = (
                      'Å (0 = over the centre).'),
        ('theta', F, 'xh_pi, cation_pi: angle between centroid->X (or cation) and the ring normal, degrees (0 = '
                     'straight over the centroid).'),
+       ('h_offset', F, 'xh_pi: in-plane distance from the centroid to the point under the H, Å; null without an H. '
+                       'Brandl et al. 2001 (J Mol Biol 307:357, Methods p. 374) require it <= 1.2 Å for six-membered '
+                       'rings (PHE, TYR, TRP6) and <= 1.0 Å for five-membered ones (HIS, TRP5), with their '
+                       'hydrogens at C-H 1.00 Å (Reduce\'s are at nuclear positions, about 1.09 Å).'),
        ('interchain', B, 'Side b is in another polymer chain, or another copy of the same chain; null when b is '
                          'not a polymer.'),
        ('seq_sep', I, 'b_label_seq_id - a_label_seq_id when both are in the same chain copy; else null.'),
@@ -535,7 +539,7 @@ class _Rows:
         row.update(a)
         row.update(b)
         for name in ('distance', 'h_distance', 'angle', 'donor_angle', 'acceptor_angle', 'group_distance', 'height',
-                     'offset', 'theta'):
+                     'offset', 'theta', 'h_offset'):
             value = measures.get(name)
             row[name] = None if value is None else float(value)
         polymer = b['b_kind'] in (PROTEIN_KIND, POLYMER_KIND)
@@ -733,12 +737,13 @@ def _xh_ring(rows, x_block, x_atom, x_xyz, hs, x_copy, ring, ring_block, ring_xy
     carbon = x_block.elements[x_atom] == 'C'
     if measures['distance'] > (p['ch_pi_max'] if carbon else p['xh_pi_max']):
         return
-    h_name = h_distance = angle = None
+    h_name = h_distance = angle = h_offset = None
     if hs:
         distances = [np.linalg.norm(x - ring_xyz) for _, x in hs]
         best = int(np.argmin(distances))
         h_name, h_distance = hs[best][0], float(distances[best])
         angle = _angle(x_xyz, hs[best][1], ring_xyz)
+        h_offset = _ring_measures(hs[best][1], ring_xyz, normal)['offset']
     if carbon and (angle is None or angle < p['ch_pi_min_angle']):
         return
     if not carbon and x_block.fixed[x_atom] and angle is not None and angle < p['xh_pi_min_angle']:
@@ -748,7 +753,8 @@ def _xh_ring(rows, x_block, x_atom, x_xyz, hs, x_copy, ring, ring_block, ring_xy
     ring_side = rows.side('b_' if x_is_a else 'a_', ring_block, None, ring_copy, 'ring', residue_index=residue_index,
                           atom_name=ring_name)
     a, b = (x_side, ring_side) if x_is_a else (ring_side, x_side)
-    rows.add('xh_pi', a, b, same_copy, mirror=not x_is_a, h_distance=h_distance, angle=angle, **measures)
+    rows.add('xh_pi', a, b, same_copy, mirror=not x_is_a, h_distance=h_distance, angle=angle, h_offset=h_offset,
+             **measures)
 
 
 def _cation_ring(rows, c_block, c_atom, c_xyz, c_copy, ring, ring_block, ring_xyz, normal, ring_copy, same_copy,
