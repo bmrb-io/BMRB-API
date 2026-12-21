@@ -979,9 +979,15 @@ Open after the first run (QUESTIONS.md):
 - [ ] (I) Reduce's His tautomers don't track the solution state (27 % the same in every model;
       13C the same for HID/HIE/HIP). Say so in the tool notes, or drop the state from the
       advertised uses.
-- [ ] (E) Question R: the predicted HD1/HD2 ring-current difference doesn't correlate with the
-      observed split (790 split rings, r = 0.01), though HA ring currents track the observed shifts.
-      Check side naming between BMRB and Reduce, rings defined in NMR models, and other terms.
+- [x] (E) Question R, investigated (2026-12-21): not a bug. The ring protons' own shifts track
+      their predicted ring current (Phe/Tyr HD/HE, exact links, model 1: r = 0.30, 133,031
+      protons; predicted <= -1 ppm, observed -0.46 ppm from the median), so the terms and the
+      keying work for them. The difference between the two sides doesn't: r about 0 for NMR and
+      X-ray structures, small and large (> 0.15 ppm) splits, model 1 or the mean over models, with
+      or without the field term (909 NMR, 133 X-ray rings). The predicted side difference (median
+      0.12 ppm) is a small residual below the precision of the structures and of the missing terms
+      (peptide-group anisotropy, screening of the field). Answering R needs those terms, or rings
+      in high-resolution crystal structures with known slow flips (BPTI, ...) as a benchmark.
 
 [SCIENCE.md](SCIENCE.md) summarises the caveats and recommends changes, in priority order;
 [QUESTIONS.md](QUESTIONS.md) has the users' questions as asked, with what limits each.

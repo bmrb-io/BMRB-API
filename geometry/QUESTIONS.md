@@ -63,7 +63,7 @@ with what is known or behave as they physically should; it is no proof the table
 | 16 | buried Leu/Ile/Val by rotamer; Leu Cδ1−Cδ2 by rotamer | Leu mt > tp, Ile mt > mm, Val t; Cδ1−Cδ2 +1.75 ppm (mt), −0.23 (tp) | plausible in sign; compressed against the ±5 ppm of the pure rotamers |
 | 17 | (as 14, other atoms) | N-H field still has no calibration | partly |
 | 18 | His: Reduce tautomer across models; 13C by tautomer | 27 % of His keep one state in every model; Cδ2/Cε1/Cγ medians the same for HID, HIE, HIP (within 0.5 ppm) | **not usable**: Reduce's tautomers don't track the solution state |
-| R | Phe/Tyr HD1/HD2: split vs predicted side difference | ~2.4 % split whatever the prediction; among 790 split rings r = 0.01 | **no signal**: to investigate |
+| R | Phe/Tyr HD1/HD2: split vs predicted side difference | ~2.4 % split whatever the prediction; among 790 split rings r = 0.01 (also for X-ray structures and splits > 0.15 ppm) | **no signal**, not a bug: the ring protons' own shifts do track their ring current (r = 0.30); the side difference is below what the terms resolve (TODO, E) |
 
 Problems besides the result columns:
 
