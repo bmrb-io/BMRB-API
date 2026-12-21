@@ -8,3 +8,6 @@ details.mcp-schema summary { cursor: pointer; font-weight: 600; }
 
 /* The server's instructions are long lines of prose: wrap them */
 .mcp-instructions pre { white-space: pre-wrap; }
+
+/* The logo on the MCP overview has a white background: round it off, which also helps in dark mode */
+img.mcp-logo { border-radius: 16px; }

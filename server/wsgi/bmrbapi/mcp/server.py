@@ -148,6 +148,12 @@ def handle_message(message) -> Tuple[Optional[dict], int]:
     return {'jsonrpc': '2.0', 'id': request_id, 'result': result}, 200
 
 
+# The BMRB MCP logo's symbol, for clients that show an icon for the server (MCP 2025-11-25 serverInfo.icons;
+# older clients ignore the field). Served from the API's static files.
+ICONS = [{'src': 'https://api.bmrb.io/v2/static/bmrb-mcp-icon-%d.png' % size, 'mimeType': 'image/png',
+          'sizes': ['%dx%d' % (size, size)]} for size in (128, 512)]
+
+
 def _initialize(params: dict) -> dict:
     requested = params.get('protocolVersion')
     version = requested if requested in SUPPORTED_PROTOCOL_VERSIONS else SUPPORTED_PROTOCOL_VERSIONS[0]
@@ -155,7 +161,7 @@ def _initialize(params: dict) -> dict:
         'protocolVersion': version,
         'capabilities': {'tools': {'listChanged': False}},
         'serverInfo': {'name': 'bmrb', 'title': 'BMRB', 'version': server_version(),
-                       'websiteUrl': 'https://api.bmrb.io/v2/mcp/status'},
+                       'websiteUrl': 'https://api.bmrb.io/v2/mcp/status', 'icons': ICONS},
         'instructions': instructions(),
     }
 

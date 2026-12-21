@@ -1,5 +1,12 @@
 # The BMRB MCP server
 
+```{image} ../_static/bmrb-mcp-logo.png
+:alt: BMRB MCP logo
+:width: 220px
+:align: center
+:class: mcp-logo
+```
+
 The BMRB API runs an [MCP (Model Context Protocol)](https://modelcontextprotocol.io) server, which lets
 AI assistants such as Claude and ChatGPT look up and analyze BMRB data directly. You ask a scientific
 question in plain language, the assistant calls the server's tools, and BMRB does the searching and the

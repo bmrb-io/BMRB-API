@@ -19,7 +19,7 @@ from bmrbapi import application
 from bmrbapi.exceptions import RequestException
 from bmrbapi.mcp import TOOLS, tool
 from bmrbapi.mcp import database
-from bmrbapi.mcp.server import SUPPORTED_PROTOCOL_VERSIONS
+from bmrbapi.mcp.server import ICONS, SUPPORTED_PROTOCOL_VERSIONS
 from bmrbapi.mcp.validation import apply_defaults, validate
 from bmrbapi.utils import connections
 from bmrbapi.utils.configuration import configuration
@@ -95,7 +95,16 @@ class TestProtocol(McpTestCase):
             self.assertEqual(result['protocolVersion'], version)
             self.assertEqual(result['capabilities'], {'tools': {'listChanged': False}})
             self.assertEqual(result['serverInfo']['name'], 'bmrb')
+            self.assertEqual([icon['sizes'] for icon in result['serverInfo']['icons']], [['128x128'], ['512x512']])
             self.assertIn('Assigned_chem_shift_list_ID', result['instructions'])
+
+    def test_icons_are_served(self):
+        for icon in ICONS:
+            path = icon['src'].replace('https://api.bmrb.io/v2', '')
+            response = self.client.get(path)
+            self.assertEqual(response.status_code, 200, path)
+            self.assertEqual(response.mimetype, icon['mimeType'])
+            response.close()
 
     def test_initialize_offers_newest_for_an_unknown_version(self):
         result = self.rpc('initialize', {'protocolVersion': '1999-01-01'}).json['result']

@@ -76,7 +76,8 @@ curl -X POST https://api.bmrb.io/v2/mcp -H 'Content-Type: application/json' \
 
 ```text
 {"jsonrpc": "2.0", "id": 1, "result": {"protocolVersion": "2025-06-18", "capabilities": {"tools": {"listChanged": false}},
- "serverInfo": {"name": "bmrb", "title": "BMRB", "version": "v2.0", "websiteUrl": "https://api.bmrb.io/v2/mcp/status"},
+ "serverInfo": {"name": "bmrb", "title": "BMRB", "version": "v2.0", "websiteUrl": "https://api.bmrb.io/v2/mcp/status",
+                "icons": [{"src": "https://api.bmrb.io/v2/static/bmrb-mcp-icon-128.png", "mimeType": "image/png", "sizes": ["128x128"]}, ...]},
  "instructions": "These tools read the BMRB ..."}}
 ```
 
