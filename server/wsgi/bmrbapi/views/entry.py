@@ -583,10 +583,14 @@ def run_avs(entry_id: str, entry: pynmrstar.Entry, chain_id: str = None) -> dict
     """ Runs AVS (avs_rs, the Rust port of validate_assignments_31.pl) on an entry, and
     returns the residues it finds anomalous or suspicious as a loop in JSON form, or
     {"error": ...} if it failed. AVS writes 1 as every residue's Entity_assembly_ID; given
-    chain_id, for an entry that holds the shifts of that one chain, it is written instead. """
+    chain_id, for an entry that holds the shifts of that one chain, it is written instead,
+    and the residues AVS finds mistyped, which it otherwise leaves out, are returned too. """
 
     try:
-        star = avs_rs.reports(entry_id, avs_rs.entry_text(entry), ("Anomalous", "Suspicious"))[1]
+        if chain_id is None:
+            star = avs_rs.reports(entry_id, avs_rs.entry_text(entry), ("Anomalous", "Suspicious"))[1]
+        else:
+            star = avs_rs.entry_reports(entry, ("Mistyped", "Anomalous", "Suspicious")).star
         # The report's three loops all have the category _AVS_analysis, which pynmrstar
         # doesn't allow in one saveframe: the first is the one with a row for each residue.
         # It is left out when there are no such residues.

@@ -306,7 +306,9 @@ Residues that are not listed are consistent, so `data` is empty when AVS flags
 nothing. If AVS could not run, `avs` instead holds an `error` message.
 * `avs_lists` - The same loop for each protein chain of each assigned chemical
 shift list on its own: `avs_lists[position]["chains"][Entity_assembly_ID]`, with
-the lists keyed by position as in `panav` below. Entries without chemical shifts
+the lists keyed by position as in `panav` below. These loops also have the
+residues whose overall status is `Mistyped` (the carbon shifts do not fit the
+residue type), which AVS leaves out of `avs`. Entries without chemical shifts
 have no `avs_lists` key.
 * `panav` - One result for each assigned chemical shift list of the entry, keyed
 by the position of the list in the entry, counted from 0 (`"0"` is the first

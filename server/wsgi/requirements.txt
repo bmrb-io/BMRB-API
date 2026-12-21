@@ -11,7 +11,8 @@ Flask-Mail==0.10.0
 pynmrstar==3.6.2
 pybmrb==3.0.9
 # AVS, for /entry/<id>/validate: the Rust port, in the rust branch of the AVS repository. Building it needs cargo.
-avs_rs @ git+https://github.com/bmrb-io/AVS.git@rust#subdirectory=avs_rs
+# It's pinned to a commit so that changing it here rebuilds this layer of the image; a branch name would not.
+avs_rs @ git+https://github.com/bmrb-io/AVS.git@d178303568ddbb228edd38ff68e4847075fe75e2#subdirectory=avs_rs
 requests>=2.32.3,<=3
 marshmallow==4.2.4
 pybtex==0.26.1
