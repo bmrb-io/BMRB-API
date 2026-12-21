@@ -37,3 +37,38 @@ Each question should stay answerable by one tool call or one SQL statement throu
 `query_structure_geometry`. When a table changes, write the query for the affected questions
 against the test release (`tests/`), and keep a worked query per question in the documentation
 once the first full release exists (TODO K).
+
+## First run against a full release (2026-12-21)
+
+Release `20261211T131128Z` (pipeline 4, Reduce 4.17, mkdssp 4.4.10): the default sets, 19,829
+PDB entries, not `--all`. Asked through the live MCP server. "Plausible" means the numbers agree
+with what is known or behave as they physically should; it is no proof the tables are right.
+
+| # | Asked | Result | Verdict |
+|---|---|---|---|
+| 1 | `count_nh_pi_contacts` (defaults, PISCES); HN minus random coil, with and without a contact | 3,073 of 2.13 M backbone N-H (0.14 %); TYR > PHE > TRP > HIS. HN with a contact: mean −0.37 ppm, 20 % below −1 ppm (others: 0.00, 5 %) | plausible |
+| 2 | `aromatic_ring_flip_stats`, 10 K bins from 0 °C | slow fraction 6.3 % (0–10 °C), 4.4 %, 4.6 %, 3.2 %, 2.8 %, 1.9 % (50–60 °C) | plausible: falls with temperature |
+| 3 | `residue_exposure_stats` (defaults) | exposed (RSA ≥ 0.25, assembly): HIS 41 %, TYR 19 %, TRP 15 %, PHE 13 % | plausible |
+| 4 | `structure_pairs`, NMR vs best X-ray | **bug found**: 18 % of pairs weren't the same sequence (RCSB clusters join domains; fixed in `aa45949`, needs a rebuild). With ≥ 90 % identity: 1,246 NMR entries, core backbone RMSD median 1.6 Å (quartiles 1.1, 2.6) | plausible after the fix |
+| 5 | `shift_random_coil`: lists whose CA and CB are within 0.5 ppm of random coil | ≥ 80 % of residues: 513 lists, 450 entries | plausible |
+| 6 | Cys by disulfide / metal (SG ≤ 2.6 Å) / free, with Cβ shifts | Cβ median 40.9 ppm disulfide, 31.1 metal, 28.4 free buried, 28.1 free exposed | plausible: the shifts confirm the classes |
+| 7 | cluster30 representatives with 1–5 Tyr | 6,260 proteins; 36 % of their Tyr exposed (19 % in proteins with more) | plausible |
+| 8 | `groups` methyls of Val/Leu/Ile (PISCES) | 20–25 % with SASA > 10 Å²; under 1 % with no other side-chain H within 5 Å | plausible (packed) |
+| 9 | (redirect to RCSB motif search) | – | – |
+| 10 | Ser/Thr/Tyr OH partners (PISCES) | donates to protein 46–63 %, water ~59 %, nothing ~10 %. OH-π 16–24 % at the stored loose cutoffs: apply criteria | plausible |
+| 11, 13 | buried (group SASA < 5 Å²) Arg/Lys/Asp/Glu: salt bridge or H-bond | 55–70 % in a salt bridge, 97–99.7 % paired with water included | plausible (buried charges are paired) |
+| 12 | Asn/Gln NH2 proton difference vs NH2 H-bond to protein | median ~0.69 ppm either way; > 1 ppm: 16.5 % vs 9.3 % (Asn) | plausible |
+| 14 | HA ring-current shift (default calibration) vs HA minus random coil | predicted ≤ −1.0: observed −0.73; −1..−0.5: −0.27; ±0.1: −0.03; > 0.1: +0.14 | plausible: monotonic, observed about half the predicted |
+| 15 | `bond_order` S² by vector, core vs not | core ~0.96 (N-H, CA-HA), Leu methyls 0.74; outside the core ~0.2 | plausible (model spread, not measured S²) |
+| 16 | buried Leu/Ile/Val by rotamer; Leu Cδ1−Cδ2 by rotamer | Leu mt > tp, Ile mt > mm, Val t; Cδ1−Cδ2 +1.75 ppm (mt), −0.23 (tp) | plausible in sign; compressed against the ±5 ppm of the pure rotamers |
+| 17 | (as 14, other atoms) | N-H field still has no calibration | partly |
+| 18 | His: Reduce tautomer across models; 13C by tautomer | 27 % of His keep one state in every model; Cδ2/Cε1/Cγ medians the same for HID, HIE, HIP (within 0.5 ppm) | **not usable**: Reduce's tautomers don't track the solution state |
+| R | Phe/Tyr HD1/HD2: split vs predicted side difference | ~2.4 % split whatever the prediction; among 790 split rings r = 0.01 | **no signal**: to investigate |
+
+Problems besides the result columns:
+
+- `/v1/sql` provenance named no tables for queries with `JOIN ... USING` (fixed in `aa45949`).
+- `aromatic_ring_flip_stats` and the other server tools already had the new temperature bins live.
+- 1DQG's C-terminal O and OXT are 15 Å apart in the file: one salt-bridge row at 15 Å.
+- The proton-terms view times out when self-joined over everything; restrict it to the
+  structures needed first (`pdb_id IN (...)`), and pivot with `FILTER` rather than joining twice.
