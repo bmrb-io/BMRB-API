@@ -890,11 +890,11 @@ Found then, fixed the same day on request (tests: geometry 151 passed, 14 skippe
 - [x] (J) `semantics.temperature_k`: a unit written in the value now wins over `Val_units`
       ("298 K" with units "C" is 298 K), as its docstring said; the copy in
       `mcp/tests/build_test_database.py` changed with it.
-- [ ] (J) **dbloader's `web.temperature_k` (webapi.sql) must be changed the same way** (dbloader
-      was not available in the sandbox): test the value's own unit first (C, then K), then the
-      units tag (C, then K). Until then `web.chem_shifts` (used by `aggregate_shifts` and
-      `get_shift_records`) and the conditions tools differ for the rare rows where the two units
-      disagree.
+- [x] (J) dbloader's `web.temperature_k` (webapi.sql) changed the same way on 2026-12-21
+      (dbloader 3569910, bumped in dictionary 99fd48e): the value's own unit first (C, then K),
+      then the units tag. It takes effect in `web.chem_shifts` and `web.aromatic_ring_pairs` at
+      the next database reload; until then they differ from the conditions tools for the rare
+      rows where the two units disagree.
 - [x] (J) `field_strength_mhz`: a decimal comma before MHz ("600,13 MHz").
 - [x] (J) A Redis Sentinel outage (`ServerException` from `RedisConnection`) no longer fails the
       call: the call limit and the snapshot time are skipped, as for any Redis error. (No test.)

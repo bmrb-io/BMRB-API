@@ -571,6 +571,61 @@ def simulate_hsqc(entry_id):
             return response
 
 
+def run_panav(cs_loop: pynmrstar.Loop) -> dict:
+    """ Runs PANAV on a chemical shift loop, and returns its parsed result, or
+    {"error": ...} if it failed. """
+
+    with tempfile.NamedTemporaryFile(dir="/dev/shm") as chem_shifts:
+        chem_shifts.write(str(cs_loop).encode())
+        chem_shifts.flush()
+
+        panav_location = os.path.join(querymod.SUBMODULE_DIR, "panav/panav.jar")
+        try:
+            res = subprocess.check_output(["java", "-cp", panav_location, "CLI", "-f", "star", "-i",
+                                           chem_shifts.name], stderr=subprocess.STDOUT)
+            # There is a -j option that produces a somewhat usable JSON...
+            return panav_parser(res)
+        except (subprocess.CalledProcessError, ServerException, ValueError, IndexError):
+            return {"error": "PANAV failed on this entry."}
+
+
+def panav_chains(entry: pynmrstar.Entry, cs_loop: pynmrstar.Loop) -> List[tuple]:
+    """ The protein chains of a chemical shift loop, for PANAV, which is only for
+    proteins: [(Entity_assembly_ID, the chain's rows)], in the order the loop has them.
+    A chain whose entity is known not to be a polypeptide is left out. """
+
+    tags = [tag.lower() for tag in cs_loop.get_tag_names()]
+
+    def column(name):
+        name = (cs_loop.category + "." + name).lower()
+        return tags.index(name) if name in tags else None
+
+    chain_column, entity_column = column("Entity_assembly_ID"), column("Entity_ID")
+    if chain_column is None:
+        return [(".", list(cs_loop.data))] if cs_loop.data else []
+
+    polymer_types = {}
+    for saveframe in entry.get_saveframes_by_category("entity"):
+        entity_id = saveframe.get_tag("ID")
+        polymer_type = saveframe.get_tag("Polymer_type")
+        entity_type = saveframe.get_tag("Type")
+        if entity_id:
+            polymer_types[str(entity_id[0])] = (str(entity_type[0]).lower() if entity_type else "",
+                                                str(polymer_type[0]).lower() if polymer_type else "")
+
+    def is_protein(entity_id) -> bool:
+        entity_type, polymer_type = polymer_types.get(str(entity_id), ("", ""))
+        if polymer_type not in ("", ".", "?"):
+            return polymer_type.startswith("polypeptide")
+        return entity_type in ("", ".", "?", "polymer")
+
+    chains = {}
+    for row in cs_loop.data:
+        chains.setdefault(str(row[chain_column]), []).append(row)
+    return [(chain_id, rows) for chain_id, rows in chains.items()
+            if entity_column is None or is_protein(rows[0][entity_column])]
+
+
 @entry_endpoints.route('/entry/<entry_id>/validate')
 def validate_entry(entry_id):
     """ Returns the validation report for the given entry. """
@@ -626,20 +681,20 @@ def validate_entry(entry_id):
 
     # For each chemical shift loop
     for pos, cs_loop in enumerate(cs_loops):
-
-        # Put the chemical shift loop in a file
-        with tempfile.NamedTemporaryFile(dir="/dev/shm") as chem_shifts:
-            chem_shifts.write(str(cs_loop).encode())
-            chem_shifts.flush()
-
-            panav_location = os.path.join(querymod.SUBMODULE_DIR, "panav/panav.jar")
-            try:
-                res = subprocess.check_output(["java", "-cp", panav_location, "CLI", "-f", "star", "-i",
-                                               chem_shifts.name], stderr=subprocess.STDOUT)
-                # There is a -j option that produces a somewhat usable JSON...
-                result[entry_id]["panav"][pos] = panav_parser(res)
-            except subprocess.CalledProcessError:
-                result[entry_id]["panav"][pos] = {"error": "PANAV failed on this entry."}
+        # The whole list, as always. PANAV reads only the residue numbers, so if the list
+        # has more than one chain, this result mixes them: "chains" has one for each.
+        whole = run_panav(cs_loop)
+        chains = panav_chains(entry, cs_loop)
+        if len(chains) == 1 and len(chains[0][1]) == len(cs_loop.data):
+            whole["chains"] = {chains[0][0]: {key: value for key, value in whole.items()}}
+        else:
+            whole["chains"] = {}
+            for chain_id, rows in chains:
+                chain_loop = pynmrstar.Loop.from_scratch(cs_loop.category)
+                chain_loop.add_tag(cs_loop.get_tag_names())
+                chain_loop.data = rows
+                whole["chains"][chain_id] = run_panav(chain_loop)
+        result[entry_id]["panav"][pos] = whole
 
     return jsonify(result)
 
