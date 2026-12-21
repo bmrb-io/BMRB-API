@@ -10,6 +10,10 @@ Directives (usable from MyST as ```{mcp-tools}``` and so on):
 * ``mcp-instructions``: the instructions the MCP server gives to clients.
 * ``mcp-snapshot``: one line saying where and when the snapshot was taken.
 
+Descriptions are plain text, as the server gives them to agents, with a little structure read from
+it: a blank line between paragraphs, a line per paragraph, lines starting "- " as a bulleted list and
+"1. " as a numbered one, and `backticks` around code.
+
 Each tool's section gets the label ``mcp-tool-<name>``, for {ref} links from other pages. A tool in
 the snapshot that no ``mcp-tools`` directive renders is a warning, so a refreshed snapshot with a
 new tool fails the (warnings as errors) build until the tool is placed on a page.
@@ -17,6 +21,7 @@ new tool fails the (warnings as errors) build until the tool is placed on a page
 
 import json
 import os
+import re
 
 from docutils import nodes
 from docutils.parsers.rst import Directive, directives
@@ -105,11 +110,58 @@ def constraints(schema: dict, prefix: str = '') -> list:
     return found
 
 
+def inline(text: str) -> list:
+    """ Text with `backticks` around code, as nodes (as plain text if the backticks don't pair up). """
+
+    parts = text.split('`')
+    if len(parts) % 2 == 0:
+        return [nodes.Text(text)]
+    return [nodes.literal(text=part) if odd else nodes.Text(part) for odd, part in
+            ((index % 2 == 1, part) for index, part in enumerate(parts)) if part]
+
+
 def paragraph(*children) -> nodes.paragraph:
     para = nodes.paragraph()
     for child in children:
-        para += nodes.Text(child) if isinstance(child, str) else child
+        if isinstance(child, str):
+            para.extend(inline(child))
+        else:
+            para += child
     return para
+
+
+NUMBERED = re.compile(r'(\d+)\.\s+')
+
+
+def text_blocks(text: str) -> list:
+    """ A description as paragraphs and lists (see the module docstring). """
+
+    blocks = []
+    for chunk in text.split('\n\n'):
+        listing, kind = None, None
+        for line in chunk.split('\n'):
+            line = line.strip()
+            if not line:
+                continue
+            number = NUMBERED.match(line)
+            this = 'bullet' if line.startswith('- ') else 'numbered' if number else None
+            if this is None:
+                kind = None
+                blocks.append(paragraph(line))
+                continue
+            if this != kind:
+                if this == 'bullet':
+                    listing = nodes.bullet_list()
+                else:
+                    listing = nodes.enumerated_list(enumtype='arabic', prefix='', suffix='.')
+                    if number.group(1) != '1':
+                        listing['start'] = int(number.group(1))
+                blocks.append(listing)
+                kind = this
+            item = nodes.list_item()
+            item += paragraph(line[2:] if this == 'bullet' else line[number.end():])
+            listing += item
+    return blocks
 
 
 def describe_property(name: str, schema: dict, required: bool) -> list:
@@ -118,7 +170,7 @@ def describe_property(name: str, schema: dict, required: bool) -> list:
 
     body = []
     if schema.get('description'):
-        body.append(paragraph(schema['description']))
+        body.extend(text_blocks(schema['description']))
     details = []
     if required:
         details.append(nodes.strong(text='Required.'))
@@ -213,8 +265,7 @@ class McpToolsDirective(Directive):
 
         if tool.get('title'):
             section += paragraph(nodes.emphasis(text=tool['title']))
-        for chunk in tool.get('description', '').split('\n\n'):
-            section += paragraph(chunk)
+        section.extend(text_blocks(tool.get('description', '')))
 
         url = BASE_URL + tool.get('path', 'tools/' + name)
         calls = nodes.bullet_list()
