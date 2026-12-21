@@ -82,11 +82,13 @@ with E^2 terms (E); Markley 1998 pseudo-atoms (H). Every paper asked for is in h
 (Open questions). Still to do from those answers, roughly in order of size:
 
 - [ ] (K) Redeploy and run the full ingest (K's checklist).
-- [ ] (G) Both S² columns in bond_order: with self-pairs (Lange; default) and without,
-      S²' = (N·S² − 1)/(N − 1).
+- [x] (G) Both S² columns in bond_order: with self-pairs (Lange; default) and without,
+      S²' = (N·S² − 1)/(N − 1): `s2_distinct` (2026-12-21).
 - [x] (F) Random-coil set Schwarzinger 2000/2001 beside Kjaergaard & Poulsen (2026-12-21): every
       constant checked against the papers; `shift_random_coil` has a row per source (`is_default`).
-- [ ] (F) POTENCI (nielsen2018.pdf) as a third source, after a licence check.
+- [ ] (F) POTENCI (nielsen2018.pdf) as a third source. Licence checked 2026-12-21: MIT since the
+      repository's first commit (github.com/protein-nmr/POTENCI, LICENSE "Copyright (c) 2019
+      protein-nmr"; the README asks for a citation of Nielsen & Mulder 2018); numpy/scipy only.
 - [x] (F) Flag doubtful shift referencing (flag, don't exclude): `bmrb_shift_referencing`.
 - [x] (F) Load BMRB's measured order parameters (Order_param loops): `bmrb_order_parameters`.
 - [ ] (F) The API's MCP tools (server/.../mcp/semantics.py) report pH as deposited: bring them in
@@ -391,8 +393,8 @@ skips here (no Reduce in the sandbox). Tables: `proton_terms` (per entry, every 
       match the ff14SB templates (N-terminal H1-H3, Pro N-terminus H2/H3, Gly HA2/HA3, Ile HG12/HG13
       and HD11-13); a name the template lacks gets no charge (silently). Counting such atoms per entry
       would be a cheap check to add.
-- [ ] J: describe `proton_terms`, the calibration tables and `proton_shift_terms` in the MCP tool
-      descriptions, and report the calibration used in results' provenance (default:
+- [x] J: describe `proton_terms`, the calibration tables and `proton_shift_terms` in the MCP tool
+      descriptions (df23c35 and since), and report the calibration used in results' provenance (default:
       `calibrations.DEFAULT_RING_CURRENT`, also in release.json under release_steps.calibrations).
 - [ ] Question table: 14 and R become answerable for every proton (with Reduce), 17 for ring
       currents and C-H electric fields once F's references are joined (shared section; at merge).
@@ -521,8 +523,8 @@ a tool per question joining across two databases (decided 2026-12-09).
       user wants doubtful referencing flagged, not excluded (Resume here).
 - [x] pD/pH* sample conditions (2026-12-10): read and converted to the H2O-equivalent pH
       (Decisions, (F)); the MCP tools still report pH as deposited.
-- [ ] J: describe the new tables in the MCP `query_structure_geometry` description and the
-      `/v1/tables` notes (`api/app.py`, not changed here).
+- [x] J: describe the new tables in the MCP `query_structure_geometry` description (df23c35 and
+      since; `/v1/tables` serves each table's own description).
 
 Notes for the next person:
 - Release cost, measured on the full archive (12.3 M shifts) with a 40-entry structure release:
@@ -572,8 +574,8 @@ bond_order, backbone) and `stages/structure_pairs.py` enabled, tested on 1L2Y, 1
       them on the server's clusters before the first full release.
 - [ ] Decide whether `backbone` should keep every residue of the PDB (see the size note).
 - [ ] Perhaps: aromatic C-H vectors in bond_order (left out: Reduce flips and ring relabelling).
-- [ ] Both S² versions (user, 2026-12-10): add the one without self-pairs, (N·S² − 1)/(N − 1),
-      as a column; Lange's stays the default.
+- [x] Both S² versions (user, 2026-12-10): add the one without self-pairs, (N·S² − 1)/(N − 1),
+      as a column; Lange's stays the default. Done 2026-12-21: `s2_distinct`.
 - [x] RCI (Berjanskii & Wishart 2005) per residue from BMRB shifts, as another flexibility
       estimate (2026-12-10, 6ac0f45): `stages/rci.py`, tables rci_residues and
       rci_lists, a release step after bmrb_shifts. The Wishart lab's program, ported to Python 3
