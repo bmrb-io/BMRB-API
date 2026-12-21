@@ -1224,27 +1224,7 @@ private socket and port also avoids colliding with other agents' pg-tmp on /tmp:
       Why Reduce does this (checked 2026-12-21 with MolProbity's Reduce 3.24 on 1HVZ and 5T56): it is
       Reduce's own behaviour, not our input. LINK records make no difference; it drops two of the
       NH3+ hydrogens but leaves the third at its tetrahedral place, 0.6-0.9 Å from the bonded carbon.
-      reduce2 (cctbx; tried the PyPI wheel 2025.11 with geostd, the CCP4 monomer library and the CCD
-      split per component; the conda-forge 2026.11 build was not tried): one H in the amide plane on
-      the bisector (0° off, H...C 2.05 Å) on every bonded N tested, recorded or not (1HVZ, 5VAV, 5T56,
-      7BZ8, 2N13 Lys NZ, 3M5Q Asn ND2-NAG). But: it dropped the second H of every CH2 (HB3, HG3, Gly
-      HA3; 519 H on 1UBQ against Reduce's 629), with either library, cause not found; it crashed on
-      5U5O; 3-4 s an entry of startup and ~10 s for 4HHB model 1 (Reduce: 0.05-0.3 s); and a 20-model
-      ensemble (2N13) ran for minutes and may have exhausted the user's machine (60 GB): don't run it
-      on whole ensembles without a memory limit. Not worth switching on this evidence; try the current
-      release, with a memory limit, before deciding.
-      reduce2 2026.11 (conda-forge cctbx-base, with rdkit for ligands; geostd and the CCD per
-      component as chem_data, which the package lacks; 2026-12-21): the wheel's problems are gone. All
-      nine test entries ran; every bonded N got one H on the bisector (H...C 2.00-2.14 Å), named as
-      fix_linked_nitrogens names them (H, HZ1, HD21); 1UBQ 629 H with the same names as Reduce's 629
-      (4HHB, 3M5Q, 5U5O: all but ~10 names the same; the rest His tautomers, a few OH and N-terminal
-      H), positions the same (median 0.03 Å) except methyl and NH3+ rotations. 2N13 with all 20
-      models: 41 s, 1.1 GB peak (so the earlier crash was more likely the 2025.11 wheel). Costs:
-      1-11 s per model-1 entry against Reduce's 0.05-0.3 s (about 30-100x), a conda environment
-      (~750 MB with rdkit) and 1.7 GB of chem_data in the image, and a different output to parse
-      (flips are not USER MOD records). Decision (user, pending): keep Reduce 4.17 with
-      fix_linked_nitrogens; reduce2 is now a real option if its other gains (ligand hydrogens from
-      the CCD, active development) become wanted.
+      reduce2 as an alternative: the deferred item below.
       Done (2026-12-21, PIPELINE_VERSION 5): `hydrogens.fix_linked_nitrogens` runs after Reduce. An N
       of an amino acid bonded to a carbon of another residue or of a ligand/glycan (as interactions.py
       finds covalent bonds: covalent radii + `chemistry.COVALENT_TOLERANCE`; a chain's own peptide
@@ -1261,6 +1241,40 @@ private socket and port also avoids colliding with other agents' pg-tmp on /tmp:
       Not done: phi/psi of a cyclic peptide's first residue (no `previous`; the ring is not closed in
       `collect_chains`); Cys SG bonded to a carbon (thioether, heme) is not looked at. After the next
       ingest, rerun the field check: the 808 should be down to the real overlaps.
+- [ ] (deferred; user, 2026-12-21: stay with Reduce for now) **reduce2 instead of Reduce.** reduce2
+      (cctbx's mmtbx.reduce2, the Richardson lab's Python successor to Reduce) builds hydrogens from
+      the model's own bonds and the monomer library, so it gets bonded nitrogens right by itself; we
+      correct Reduce's instead (hydrogens.fix_linked_nitrogens, above). Evaluated 2026-12-21:
+      - Versions matter. The PyPI wheel (cctbx 2025.11) dropped the second H of every CH2 (HB3,
+        HG3, Gly HA3: 519 H on 1UBQ against Reduce's 629, cause not found) and crashed on 5U5O. The
+        conda-forge build, cctbx-base 2026.11, has neither problem: use it (or later).
+      - Setup (neither package ships the chemical data): micromamba, `micromamba create -c conda-forge
+        python=3.12 cctbx-base=2026.11 rdkit` (rdkit: needed for entries with ligands, else
+        ModuleNotFoundError); a chem_data folder with `geostd` (github.com/phenix-project/geostd; it
+        serves as `mon_lib` too, the CCP4 monomer library is not needed) and `chemical_components`
+        (the wwPDB CCD, components.cif.gz split into `<first letter lowercase>/data_<CODE>.cif`;
+        the ingest image already has the CCD). cctbx finds chem_data through
+        libtbx.env.find_in_repositories, which knows only its own install: wrap it to fall back to the
+        folder, then run `iotbx.cli_parser.run_program(mmtbx.programs.reduce2.Program)`. Options as our
+        Reduce flags: `use_neutron_distances=True add_flip_movers=True` (model_id counts from 1;
+        omitted, every model). ~750 MB environment, 1.7 GB chem_data.
+      - Results (2026.11): all nine test entries ran (1HVZ, 5VAV, 5T56, 7BZ8, 2N13, 5U5O, 3M5Q, 1UBQ,
+        4HHB). Every bonded N got one H on the bisector of its bonds (H...C 2.00-2.14 Å), recorded
+        link or not, named as fix_linked_nitrogens names them (H, HZ1, HD21). Against Reduce 3.24:
+        1UBQ the same 629 names; 4HHB, 3M5Q, 5U5O all but ~10 names the same (His tautomers, a few OH
+        and N-terminal H); positions the same (median 0.03 Å) except methyl and NH3+ rotations.
+        Flips come in its description file, not USER MOD records: parse_flips would be rewritten.
+      - Cost: 1-11 s for model 1 of an entry (Reduce: 0.05-0.3 s, about 30-100x); 2N13's 20 models
+        41 s, 1.1 GB peak. With the ingest's default of one worker per CPU (REBOXITORY_WORKERS=0,
+        no CPU limit in compose) on the 64-core server, ~20,000 entries at ~5-10 s are ~30-60 min
+        more per full reprocessing, and `--all` (~230,000) ~5-10 h; memory up to ~1 GB per worker on
+        ensembles. Weekly runs only process new and changed entries.
+      - Why it might be worth it later: ligand and glycan hydrogens from the CCD (Reduce's het
+        dictionary is old), bonded atoms handled in general (Cys thioethers, heme links), and it is
+        the maintained one. Switching changes hydrogens on every entry (PIPELINE_VERSION).
+      - Caution: run trials with a memory limit (ulimit -v) and keep large downloads off /tmp where
+        it is tmpfs: the first trial (the 2025.11 wheel, a 20-model ensemble, with ~4 GB of
+        downloads in a tmpfs scratch folder) exhausted a 60 GB workstation.
 - [ ] First `--all` ingest (the whole PDB, about 230,000 entries, rather than the sets' ~20,000);
       check counts, timings and disk (estimates: interactions ~5×10^8 rows,
       proton_terms ~10^9 rows / ~45 GB, backbone ~4.5 GB, restraints ~2–3 GB per release).
