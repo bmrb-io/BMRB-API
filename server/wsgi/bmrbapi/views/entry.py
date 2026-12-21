@@ -3,7 +3,7 @@ import tempfile
 import zlib
 from hashlib import md5
 from time import time as unix_time
-from typing import List, Dict, Union
+from typing import List, Dict, Optional, Union
 
 import avs_rs
 import panav_rs
@@ -577,15 +577,36 @@ def avs_entry_for(entry: pynmrstar.Entry, saveframe: pynmrstar.Saveframe, cs_loo
     return reduced
 
 
-def run_panav(cs_loop: pynmrstar.Loop) -> dict:
+def entity_sequences(entry: pynmrstar.Entry) -> dict:
+    """ The sequence of each entity, for PANAV: {Entity_ID: [(Comp_index_ID, Comp_ID)]}, from
+    its _Entity_comp_index loop. """
+
+    sequences = {}
+    for saveframe in entry.get_saveframes_by_category("entity"):
+        entity_id = saveframe.get_tag("ID")
+        for loop in saveframe.loops:
+            if loop.category.lower() == "_entity_comp_index" and entity_id:
+                if loop.tag_index("ID") is not None and loop.tag_index("Comp_ID") is not None:
+                    sequences[str(entity_id[0])] = [(str(index), str(comp))
+                                                    for index, comp in loop.get_tag(["ID", "Comp_ID"])]
+    return sequences
+
+
+def run_panav(cs_loop: pynmrstar.Loop, sequence: Optional[list] = None) -> dict:
     """ Runs PANAV (panav_rs, its Rust port, in submodules/panav_rs) on a chemical shift loop,
-    and returns its result, or {"error": ...} if it failed. The result is what this used to
-    parse from the Java PANAV's output: the offsets (0 for each where PANAV reports none),
-    the deviant and suspicious shifts (each atom with the colon PANAV prints after it), and
-    PANAV's text. """
+    and returns its result, or {"error": ...} if it failed: the offsets, the deviant and
+    suspicious shifts (each atom with the colon PANAV prints after it), and PANAV's text.
+    An offset is None for a nucleus with too few shifts to estimate one from (20 or fewer).
+
+    sequence is that of the loop's entity ([(Comp_index_ID, Comp_ID)]), if the loop is one
+    chain's: PANAV's 15N statistics depend on the residue before, which it takes from the
+    sequence, or else, less exactly, from the shifts.
+
+    This is panav_rs with the Java PANAV's bugs fixed (CHANGES.md in the submodule), so its
+    results differ from the Java's. """
 
     try:
-        found = panav_rs.check_loop(cs_loop)
+        found = panav_rs.check_loop(cs_loop, sequence=sequence or None)
     except panav_rs.PanavError:
         return {"error": "PANAV failed on this entry."}
 
@@ -594,7 +615,7 @@ def run_panav(cs_loop: pynmrstar.Loop) -> dict:
                  "atom": shift.atom + ":", "chemical_shift_value": shift.chemical_shift_value}
                 for shift in flagged]
 
-    return {'offsets': found.offsets or {nucleus: 0.0 for nucleus in panav_rs.NUCLEI},
+    return {'offsets': found.offsets or {nucleus: None for nucleus in panav_rs.NUCLEI},
             'deviants': shifts(found.deviants), 'suspicious': shifts(found.suspicious),
             'text': found.text}
 
@@ -672,21 +693,31 @@ def validate_entry(entry_id):
         # shift list's result.
         result[entry_id]["panav"] = {}
 
+    sequences = entity_sequences(entry) if cs_loops else {}
+
     # For each chemical shift loop
     for pos, cs_loop in enumerate(cs_loops):
+        entity_column = cs_loop.tag_index("Entity_ID")
+
+        def sequence_of(rows):
+            """ The sequence of the entity of a chain's rows, if the entry has it. """
+            return sequences.get(str(rows[0][entity_column])) if rows and entity_column is not None else None
+
         # The whole list, as always. PANAV reads only the residue numbers, so if the list
-        # has more than one chain, this result mixes them: "chains" has one for each.
-        whole = run_panav(cs_loop)
+        # has more than one chain, this result mixes them (and is run without a sequence):
+        # "chains" has one for each.
         chains = protein_chains(entry, cs_loop)
         if len(chains) == 1 and len(chains[0][1]) == len(cs_loop.data):
+            whole = run_panav(cs_loop, sequence_of(chains[0][1]))
             whole["chains"] = {chains[0][0]: {key: value for key, value in whole.items()}}
         else:
+            whole = run_panav(cs_loop)
             whole["chains"] = {}
             for chain_id, rows in chains:
                 chain_loop = pynmrstar.Loop.from_scratch(cs_loop.category)
                 chain_loop.add_tag(cs_loop.get_tag_names())
                 chain_loop.data = rows
-                whole["chains"][chain_id] = run_panav(chain_loop)
+                whole["chains"][chain_id] = run_panav(chain_loop, sequence_of(rows))
         result[entry_id]["panav"][pos] = whole
 
     return jsonify(result)

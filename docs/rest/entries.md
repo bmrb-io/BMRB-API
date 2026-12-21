@@ -163,8 +163,10 @@ GET /entry/{entry_id}/validate
 Runs two assignment validation programs on the entry and returns their results:
 [AVS](https://doi.org/10.1023/B:JNMR.0000015420.44364.06) (Moseley et al., 2004) and
 [PANAV](https://doi.org/10.1007/s10858-010-9407-y) (Wang et al., 2010). Both are meant for proteins.
-Both run as Rust ports ([AVS](https://github.com/bmrb-io/AVS), [PANAV](https://github.com/bmrb-io/panav)), which
-give the results of the original programs.
+Both run as Rust ports ([AVS](https://github.com/bmrb-io/AVS), [PANAV](https://github.com/bmrb-io/panav)). The AVS
+port gives the results of the original program. The PANAV port fixes six bugs of the original, so its results
+differ from it for some lists: its
+[CHANGES.md](https://github.com/bmrb-io/panav/blob/main/CHANGES.md) says how and why.
 `entry_id` may be the key of an {ref}`uploaded entry <store-entry>`, to validate a file of your own.
 
 The result is keyed by the entry ID, and has these parts:
@@ -188,7 +190,8 @@ The result is keyed by the entry ID, and has these parts:
   `panav`. Each result holds:
 
   - `offsets`: the referencing offsets PANAV detects for `CO`, `CA`, `CB` and `N`, in ppm, to be added
-    to the shifts to correct them;
+    to the shifts to correct them. An offset is `null` where the list has too few shifts of the nucleus
+    to estimate one from (20 or fewer);
   - `deviants` and `suspicious`: the assignments PANAV flags, each with `residue_number`,
     `residue_name`, `atom` and `chemical_shift_value`;
   - `text`: PANAV's own output, unparsed;
