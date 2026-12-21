@@ -1,0 +1,1507 @@
+{
+ "source": "https://api.bmrb.io/v2/tools/",
+ "retrieved": "2026-12-21",
+ "instructions": "These tools read the BMRB (Biological Magnetic Resonance Data Bank) archive of biomolecular NMR data. They are read-only, and they filter, join and aggregate on BMRB's servers, so prefer asking the server to aggregate over fetching large numbers of rows.\n\nConventions to follow when analyzing the results:\n- Every chemical shift belongs to an assigned chemical shift list, measured under one set of sample conditions. Identify a residue's shifts by Entry_ID, Entity_ID, Entity_assembly_ID (which copy of the entity, in a homo-oligomer), Comp_index_ID and Assigned_chem_shift_list_ID. Don't combine shifts from different shift lists unless asked to.\n- Report ambiguity codes rather than dropping them. 1: unique; 2: geminal atoms or geminal methyl groups; 3: aromatic atoms on opposite sides of a symmetric ring (such as TYR HD1/HD2); 4: within a residue; 5: between residues; 6: between molecules; 9: ambiguous, kind not specified.\n- Temperatures are in kelvin. Spectrometer field strength is given as the 1H frequency in MHz. A shift list can come from several experiments, recorded at different field strengths.\n- Every result includes provenance (data snapshot, tables, filters, counting unit). Keep it with any numbers you report, so the analysis can be reproduced.\n\nWhere to start:\n- What is in an entry: get_entry with only entry_id lists its saveframes and loops; get_entity_sequences gives its molecules.\n- The same protein under different conditions: find_related_entries, which also lists each entry's shift lists with their conditions.\n- Statistics over the archive: aggregate_shifts. Individual shifts: get_shift_records.\n- Phe/Tyr ring flips (slow exchange: the two sides of a ring with different shifts), with the criteria as parameters: aromatic_ring_flip_stats.\n- Anything else in NMR-STAR, across all entries: query_nmrstar.\n- Structures: get_pdb_links.\n- Residues arranged like a given site (structure motif search, such as \"residues clustered like the active site of DHFR\"): not offered here. Use the RCSB PDB's 3D Motif Search (https://www.rcsb.org/docs/search-and-browse/advanced-search/3d-motif-search; in its Search API, the \"strucmotif\" service).\n- PDB structures, and BMRB shifts joined to them: get_structure_geometry for one structure or the structures of a BMRB entry; count_nh_pi_contacts and residue_exposure_stats for statistics over a set of PDB chains; query_structure_geometry for anything else, as one SQL query over a database that holds, for each structure: secondary structure and solvent exposure per residue; aromatic rings; interactions (hydrogen bonds, salt bridges, metal sites, disulfides, X-H...pi, cation-pi); side-chain groups with their exposure and nearest neighbours, chi angles and rotamers, protonation states; for every proton, ring-current factors, the electric field along its bond and calibrations that turn them into ppm; NMR ensembles (per-residue spread, order parameters of the models, NMR vs. X-ray RMSDs); deposited NMR restraints measured in every model. The same database holds BMRB's protein shifts with their conditions (pH converted to its H2O equivalent, unlike the other tools, which give it as deposited), random-coil values, the Random Coil Index, and a residue-level map from BMRB entities to PDB chains (bmrb_shifts_mapped), so a question joining shifts to structure is one query. Call query_structure_geometry without sql for every table and column.\n- The structure tables store measurements on loose cutoffs, not verdicts: what counts as a hydrogen bond, \"exposed\" or \"unusual\" is a WHERE clause, so state the criteria used. Hydrogens are Reduce's, not the deposited ones, and a set (set_name, chain_sets) or a sequence cluster (entity_clusters) is needed to count proteins rather than redundant PDB chains.\n",
+ "tools": [
+  {
+   "name": "get_experimental_conditions",
+   "title": "Experimental conditions of shift lists",
+   "description": "Returns the conditions each assigned chemical shift list was measured under: pH, temperature (converted to K), pressure, ionic strength, and the field strengths (1H frequency, MHz) of the experiments behind it. Give either entry_ids (every shift list in those entries) or shift_lists (specific lists, as returned by get_shift_records). A shift list often comes from several experiments recorded at different fields, so field_strengths_mhz is a list. Raw values are included next to the normalized ones, and implausible temperatures are flagged rather than corrected.",
+   "inputSchema": {
+    "type": "object",
+    "properties": {
+     "entry_ids": {
+      "type": "array",
+      "items": {
+       "type": "string",
+       "pattern": "^[0-9]{1,6}$"
+      },
+      "minItems": 1,
+      "maxItems": 500,
+      "description": "BMRB entry IDs, such as \"15000\". Only macromolecule entries are supported."
+     },
+     "shift_lists": {
+      "type": "array",
+      "items": {
+       "type": "object",
+       "properties": {
+        "entry_id": {
+         "type": "string",
+         "pattern": "^[0-9]{1,6}$"
+        },
+        "assigned_chem_shift_list_id": {
+         "type": [
+          "integer",
+          "string"
+         ],
+         "pattern": "^[0-9]{1,4}$",
+         "minimum": 1
+        }
+       },
+       "required": [
+        "entry_id",
+        "assigned_chem_shift_list_id"
+       ],
+       "additionalProperties": false
+      },
+      "minItems": 1,
+      "maxItems": 2000,
+      "description": "Specific shift lists, as {entry_id, assigned_chem_shift_list_id}."
+     },
+     "include_experiments": {
+      "type": "boolean",
+      "default": false,
+      "description": "Also list each experiment behind each shift list, with its spectrometer."
+     }
+    },
+    "additionalProperties": false
+   },
+   "annotations": {
+    "title": "Experimental conditions of shift lists",
+    "readOnlyHint": true,
+    "destructiveHint": false,
+    "idempotentHint": true,
+    "openWorldHint": false
+   },
+   "path": "tools/get_experimental_conditions"
+  },
+  {
+   "name": "get_shift_records",
+   "title": "Chemical shift records",
+   "description": "Finds assigned chemical shifts across the BMRB archive. Filter by residue type, atom name (wildcards allowed), element, entry, ambiguity code, shift value, and the pH, temperature or field strength of the shift list. Each record carries the residue key (entry_id, entity_id, entity_assembly_id, comp_index_id, assigned_chem_shift_list_id) and, by default, the pH, temperature and field strengths of its shift list. Results are paged; the summary counts everything that matched, including which atom names matched. For statistics over many records, use aggregate_shifts instead of paging through them.",
+   "inputSchema": {
+    "type": "object",
+    "properties": {
+     "entry_ids": {
+      "type": "array",
+      "items": {
+       "type": "string",
+       "pattern": "^[0-9]{1,6}$"
+      },
+      "minItems": 1,
+      "maxItems": 2000,
+      "description": "BMRB entry IDs, such as \"15000\". Only macromolecule entries are supported."
+     },
+     "residue_types": {
+      "type": "array",
+      "items": {
+       "type": "string",
+       "pattern": "^[A-Za-z0-9]{1,5}$"
+      },
+      "minItems": 1,
+      "maxItems": 30,
+      "description": "Residue (chemical component) codes, such as \"PHE\" or \"TYR\". Matched case-insensitively."
+     },
+     "atom_names": {
+      "type": "array",
+      "items": {
+       "type": "string",
+       "pattern": "^[A-Za-z0-9\\'\"*]{1,8}$"
+      },
+      "minItems": 1,
+      "maxItems": 40,
+      "description": "Atom names as deposited (IUPAC), such as \"HD1\" or \"CA\". \"*\" matches any characters, so \"HD*\" also finds HD1, HD2 and the pseudo-atom names some depositors use. The results report which names matched."
+     },
+     "atom_types": {
+      "type": "array",
+      "items": {
+       "type": "string",
+       "enum": [
+        "H",
+        "C",
+        "N",
+        "O",
+        "P",
+        "F",
+        "S",
+        "D"
+       ]
+      },
+      "minItems": 1,
+      "description": "Keep only these elements."
+     },
+     "ambiguity_codes": {
+      "type": "array",
+      "items": {
+       "type": "integer",
+       "enum": [
+        1,
+        2,
+        3,
+        4,
+        5,
+        6,
+        9
+       ]
+      },
+      "minItems": 1,
+      "description": "Keep only shifts with these ambiguity codes."
+     },
+     "shift_range_ppm": {
+      "type": "array",
+      "items": {
+       "type": "number"
+      },
+      "minItems": 2,
+      "maxItems": 2,
+      "description": "Keep only shifts in this range, in ppm. Given as [min, max], inclusive."
+     },
+     "ph_range": {
+      "type": "array",
+      "items": {
+       "type": "number"
+      },
+      "minItems": 2,
+      "maxItems": 2,
+      "description": "Keep only shift lists measured at a pH in this range. Given as [min, max], inclusive."
+     },
+     "temperature_range_k": {
+      "type": "array",
+      "items": {
+       "type": "number"
+      },
+      "minItems": 2,
+      "maxItems": 2,
+      "description": "Keep only shift lists measured at a temperature in this range, in K (temperatures deposited in °C are converted). Given as [min, max], inclusive."
+     },
+     "field_strength_range_mhz": {
+      "type": "array",
+      "items": {
+       "type": "number"
+      },
+      "minItems": 2,
+      "maxItems": 2,
+      "description": "Keep only shift lists with an experiment recorded at a field strength (1H frequency, MHz) in this range. A shift list recorded at several fields matches if any of them is in the range. Given as [min, max], inclusive."
+     },
+     "require_linked_experiments": {
+      "type": "boolean",
+      "default": false,
+      "description": "Field strengths normally come from the experiments linked to each shift list. Many older entries link none, and then all spectrometers in the entry are used instead. Set this to true to use only shift lists whose own linked experiments give a field strength (lists whose experiments name no readable field are left out too)."
+     },
+     "include_conditions": {
+      "type": "boolean",
+      "default": true,
+      "description": "Add the pH, temperature and field strengths of each record's shift list."
+     },
+     "limit": {
+      "type": "integer",
+      "minimum": 1,
+      "maximum": 2000,
+      "default": 200,
+      "description": "Maximum records to return."
+     },
+     "offset": {
+      "type": "integer",
+      "minimum": 0,
+      "default": 0,
+      "description": "Records to skip, for paging."
+     }
+    },
+    "additionalProperties": false
+   },
+   "annotations": {
+    "title": "Chemical shift records",
+    "readOnlyHint": true,
+    "destructiveHint": false,
+    "idempotentHint": true,
+    "openWorldHint": false
+   },
+   "path": "tools/get_shift_records"
+  },
+  {
+   "name": "aggregate_shifts",
+   "title": "Chemical shift statistics",
+   "description": "Computes chemical shift statistics on BMRB's servers, so the archive does not have to be downloaded. Two modes:\n1. Distribution (atom_names): count, mean, standard deviation, min, max and median of the shifts, grouped by any of residue_type, atom_name, entry, shift_list, ambiguity_code, temperature, ph and field_strength.\n2. Pair comparison (pairs): for each residue, compares the shifts of two atoms in the same shift list, such as [[\"HD1\", \"HD2\"], [\"HE1\", \"HE2\"]] for the two sides of a PHE or TYR ring. Reports how many residues have both atoms assigned, how many have identical or distinct values, and the distribution of the differences.\nEach atom counts once per shift list: duplicate records with the same value are merged, and atoms with conflicting values are left out and counted. Temperatures are grouped in bins of temperature_bin_k (default 5 K) starting at temperature_bin_origin_k (default 0 °C), so 10 K bins are 0-10 °C, 10-20 °C and so on; pH in bins of ph_bin, and field strengths to the nearest 10 MHz; a shift list recorded at several fields is grouped under the set of fields.",
+   "inputSchema": {
+    "type": "object",
+    "properties": {
+     "entry_ids": {
+      "type": "array",
+      "items": {
+       "type": "string",
+       "pattern": "^[0-9]{1,6}$"
+      },
+      "minItems": 1,
+      "maxItems": 2000,
+      "description": "BMRB entry IDs, such as \"15000\". Only macromolecule entries are supported."
+     },
+     "residue_types": {
+      "type": "array",
+      "items": {
+       "type": "string",
+       "pattern": "^[A-Za-z0-9]{1,5}$"
+      },
+      "minItems": 1,
+      "maxItems": 30,
+      "description": "Residue (chemical component) codes, such as \"PHE\" or \"TYR\". Matched case-insensitively."
+     },
+     "atom_names": {
+      "type": "array",
+      "items": {
+       "type": "string",
+       "pattern": "^[A-Za-z0-9\\'\"*]{1,8}$"
+      },
+      "minItems": 1,
+      "maxItems": 40,
+      "description": "Atom names as deposited (IUPAC), such as \"HD1\" or \"CA\". \"*\" matches any characters, so \"HD*\" also finds HD1, HD2 and the pseudo-atom names some depositors use. The results report which names matched."
+     },
+     "atom_types": {
+      "type": "array",
+      "items": {
+       "type": "string",
+       "enum": [
+        "H",
+        "C",
+        "N",
+        "O",
+        "P",
+        "F",
+        "S",
+        "D"
+       ]
+      },
+      "minItems": 1,
+      "description": "Keep only these elements."
+     },
+     "ambiguity_codes": {
+      "type": "array",
+      "items": {
+       "type": "integer",
+       "enum": [
+        1,
+        2,
+        3,
+        4,
+        5,
+        6,
+        9
+       ]
+      },
+      "minItems": 1,
+      "description": "Keep only shifts with these ambiguity codes."
+     },
+     "shift_range_ppm": {
+      "type": "array",
+      "items": {
+       "type": "number"
+      },
+      "minItems": 2,
+      "maxItems": 2,
+      "description": "Keep only shifts in this range, in ppm. Given as [min, max], inclusive."
+     },
+     "ph_range": {
+      "type": "array",
+      "items": {
+       "type": "number"
+      },
+      "minItems": 2,
+      "maxItems": 2,
+      "description": "Keep only shift lists measured at a pH in this range. Given as [min, max], inclusive."
+     },
+     "temperature_range_k": {
+      "type": "array",
+      "items": {
+       "type": "number"
+      },
+      "minItems": 2,
+      "maxItems": 2,
+      "description": "Keep only shift lists measured at a temperature in this range, in K (temperatures deposited in °C are converted). Given as [min, max], inclusive."
+     },
+     "field_strength_range_mhz": {
+      "type": "array",
+      "items": {
+       "type": "number"
+      },
+      "minItems": 2,
+      "maxItems": 2,
+      "description": "Keep only shift lists with an experiment recorded at a field strength (1H frequency, MHz) in this range. A shift list recorded at several fields matches if any of them is in the range. Given as [min, max], inclusive."
+     },
+     "require_linked_experiments": {
+      "type": "boolean",
+      "default": false,
+      "description": "Field strengths normally come from the experiments linked to each shift list. Many older entries link none, and then all spectrometers in the entry are used instead. Set this to true to use only shift lists whose own linked experiments give a field strength (lists whose experiments name no readable field are left out too)."
+     },
+     "pairs": {
+      "type": "array",
+      "minItems": 1,
+      "maxItems": 10,
+      "items": {
+       "type": "array",
+       "minItems": 2,
+       "maxItems": 2,
+       "items": {
+        "type": "string",
+        "pattern": "^[A-Za-z0-9\\'\"]{1,8}$"
+       }
+      },
+      "description": "Atom pairs to compare within each residue, such as [[\"HD1\", \"HD2\"]]. Exact names only. Use instead of atom_names."
+     },
+     "group_by": {
+      "type": "array",
+      "items": {
+       "type": "string",
+       "enum": [
+        "residue_type",
+        "atom_name",
+        "entry",
+        "shift_list",
+        "ambiguity_code",
+        "temperature",
+        "ph",
+        "field_strength"
+       ]
+      },
+      "maxItems": 4,
+      "default": [
+       "residue_type",
+       "atom_name"
+      ],
+      "description": "What to group the statistics by. In pair mode, groups are always also split by pair, and atom_name is not available."
+     },
+     "identical_tolerance_ppm": {
+      "type": "number",
+      "minimum": 0,
+      "maximum": 1,
+      "default": 0.0,
+      "description": "Pair mode: differences up to this size count as identical."
+     },
+     "temperature_bin_k": {
+      "type": "number",
+      "minimum": 0.5,
+      "maximum": 100,
+      "default": 5,
+      "description": "For group_by temperature: the width of the temperature bins, in K (= °C). With 10, the bins are 0-10 °C, 10-20 °C, 20-30 °C, ..."
+     },
+     "temperature_bin_origin_k": {
+      "type": "number",
+      "minimum": 0,
+      "maximum": 1000,
+      "default": 273.15,
+      "description": "For group_by temperature: where the bins start, in K. Bins have edges at this value plus multiples of temperature_bin_k, and include their lower edge but not their upper. The default, 273.15 K, is 0 °C. Temperatures are first rounded to the nearest 0.5 K from this origin, so that one recorded as 303 K and one recorded as 30 °C (303.15 K) fall in the same bin."
+     },
+     "ph_bin": {
+      "type": "number",
+      "minimum": 0.01,
+      "maximum": 14,
+      "default": 0.5
+     },
+     "max_groups": {
+      "type": "integer",
+      "minimum": 1,
+      "maximum": 2000,
+      "default": 200,
+      "description": "Groups with the most data are returned first."
+     }
+    },
+    "additionalProperties": false
+   },
+   "annotations": {
+    "title": "Chemical shift statistics",
+    "readOnlyHint": true,
+    "destructiveHint": false,
+    "idempotentHint": true,
+    "openWorldHint": false
+   },
+   "path": "tools/aggregate_shifts"
+  },
+  {
+   "name": "get_entity_sequences",
+   "title": "Molecules and sequences of entries",
+   "description": "Returns the molecules (entities) in BMRB entries: name, type, polymer type, one-letter sequence, length, mutation and fragment notes, the entity assembly IDs that are copies of it, and UniProt accessions. Chemical shift records refer to residues by entity_assembly_id and comp_index_id; comp_index_id counts from 1 along the sequence given here. Set include_residues for the residue list itself, which also covers non-standard residues the one-letter code can't show.",
+   "inputSchema": {
+    "type": "object",
+    "properties": {
+     "entry_ids": {
+      "type": "array",
+      "items": {
+       "type": "string",
+       "pattern": "^[0-9]{1,6}$"
+      },
+      "minItems": 1,
+      "maxItems": 200,
+      "description": "BMRB entry IDs, such as \"15000\". Only macromolecule entries are supported."
+     },
+     "include_residues": {
+      "type": "boolean",
+      "default": false,
+      "description": "Also list every residue (comp_index_id and residue code)."
+     }
+    },
+    "required": [
+     "entry_ids"
+    ],
+    "additionalProperties": false
+   },
+   "annotations": {
+    "title": "Molecules and sequences of entries",
+    "readOnlyHint": true,
+    "destructiveHint": false,
+    "idempotentHint": true,
+    "openWorldHint": false
+   },
+   "path": "tools/get_entity_sequences"
+  },
+  {
+   "name": "get_pdb_links",
+   "title": "PDB structures for BMRB entries",
+   "description": "Links BMRB entries to PDB structures, in either direction: give entry_ids or pdb_ids. Each link says how it is known: \"exact\" (the structure was deposited together with the BMRB entry), \"author\" (the depositor named it), or \"blast\" (a sequence search found a PDB entry with a matching chain, with its sequence identity and coverage). Exact and author links come first, then sequence matches by identity.",
+   "inputSchema": {
+    "type": "object",
+    "properties": {
+     "entry_ids": {
+      "type": "array",
+      "items": {
+       "type": "string",
+       "pattern": "^[0-9]{1,6}$"
+      },
+      "minItems": 1,
+      "maxItems": 500,
+      "description": "BMRB entry IDs, such as \"15000\". Only macromolecule entries are supported."
+     },
+     "pdb_ids": {
+      "type": "array",
+      "minItems": 1,
+      "maxItems": 500,
+      "items": {
+       "type": "string",
+       "pattern": "^([0-9][A-Za-z0-9]{3}|pdb_[0-9A-Za-z]{8})$"
+      },
+      "description": "PDB IDs, such as \"1D3Z\"."
+     },
+     "match_types": {
+      "type": "array",
+      "minItems": 1,
+      "default": [
+       "exact",
+       "author",
+       "blast"
+      ],
+      "items": {
+       "type": "string",
+       "enum": [
+        "exact",
+        "author",
+        "blast"
+       ]
+      }
+     },
+     "min_sequence_identity": {
+      "type": "number",
+      "minimum": 0,
+      "maximum": 100,
+      "default": 0,
+      "description": "For blast links: the lowest sequence identity (%) to keep."
+     },
+     "limit": {
+      "type": "integer",
+      "minimum": 1,
+      "maximum": 2000,
+      "default": 500
+     }
+    },
+    "additionalProperties": false
+   },
+   "annotations": {
+    "title": "PDB structures for BMRB entries",
+    "readOnlyHint": true,
+    "destructiveHint": false,
+    "idempotentHint": true,
+    "openWorldHint": false
+   },
+   "path": "tools/get_pdb_links"
+  },
+  {
+   "name": "find_related_entries",
+   "title": "Entries for the same molecule",
+   "description": "Finds other BMRB entries for the same molecule, for example the same protein studied under different conditions, bound to a ligand, or as a mutant. Start from an entry (optionally one entity in it), a UniProt accession, or a sequence. Matches by identical sequence, shared UniProt accession, and sequence similarity (FASTA, above min_percent_identity over at least min_query_coverage of the query). By default each related entry comes with its shift lists and their pH, temperature and field strengths, ready for comparing conditions.",
+   "inputSchema": {
+    "type": "object",
+    "properties": {
+     "entry_id": {
+      "type": "string",
+      "pattern": "^[0-9]{1,6}$"
+     },
+     "entity_id": {
+      "type": [
+       "integer",
+       "string"
+      ],
+      "pattern": "^[0-9]{1,3}$",
+      "minimum": 1,
+      "description": "With entry_id: only this entity."
+     },
+     "uniprot_id": {
+      "type": "string",
+      "pattern": "^[A-Za-z0-9]{6,10}$"
+     },
+     "sequence": {
+      "type": "string",
+      "pattern": "^[A-Za-z\\s]{5,5000}$",
+      "description": "A one-letter sequence."
+     },
+     "polymer_type": {
+      "type": "string",
+      "enum": [
+       "protein",
+       "dna",
+       "rna"
+      ],
+      "default": "protein",
+      "description": "With sequence: what kind of polymer it is."
+     },
+     "methods": {
+      "type": "array",
+      "minItems": 1,
+      "items": {
+       "type": "string",
+       "enum": [
+        "identical_sequence",
+        "same_uniprot",
+        "similar_sequence"
+       ]
+      },
+      "default": [
+       "identical_sequence",
+       "same_uniprot",
+       "similar_sequence"
+      ]
+     },
+     "min_percent_identity": {
+      "type": "number",
+      "minimum": 30,
+      "maximum": 100,
+      "default": 90
+     },
+     "min_query_coverage": {
+      "type": "number",
+      "minimum": 0.1,
+      "maximum": 1,
+      "default": 0.8,
+      "description": "Fraction of the query sequence the alignment must cover."
+     },
+     "include_conditions": {
+      "type": "boolean",
+      "default": true
+     },
+     "limit": {
+      "type": "integer",
+      "minimum": 1,
+      "maximum": 500,
+      "default": 100,
+      "description": "Maximum related entries to return."
+     }
+    },
+    "additionalProperties": false
+   },
+   "annotations": {
+    "title": "Entries for the same molecule",
+    "readOnlyHint": true,
+    "destructiveHint": false,
+    "idempotentHint": true,
+    "openWorldHint": false
+   },
+   "path": "tools/find_related_entries"
+  },
+  {
+   "name": "get_entry",
+   "title": "Parts of a BMRB entry",
+   "description": "Returns parts of one BMRB entry (NMR-STAR). Called with only entry_id, it lists the entry's saveframes and loops, with row counts, so you can choose what to fetch. Then ask for whole saveframes by category (such as \"entry_information\", \"entity\", \"sample_conditions\", \"experiment_list\", \"assigned_chemical_shifts\") or for individual loops by category (such as \"Atom_chem_shift\", \"Experiment\", \"Sample_condition_variable\"). Loops are cut to max_loop_rows. Works for metabolomics entries (bmse...) too. For values across many entries, use query_nmrstar.",
+   "inputSchema": {
+    "type": "object",
+    "properties": {
+     "entry_id": {
+      "type": "string",
+      "pattern": "^([0-9]{1,6}|bm[a-z]{2}[0-9]{6})$",
+      "description": "A BMRB entry ID, such as \"15000\" or \"bmse000001\"."
+     },
+     "saveframe_categories": {
+      "type": "array",
+      "minItems": 1,
+      "maxItems": 20,
+      "items": {
+       "type": "string",
+       "pattern": "^_?[A-Za-z][A-Za-z0-9_]{0,79}$"
+      }
+     },
+     "loop_categories": {
+      "type": "array",
+      "minItems": 1,
+      "maxItems": 20,
+      "items": {
+       "type": "string",
+       "pattern": "^_?[A-Za-z][A-Za-z0-9_]{0,79}$"
+      }
+     },
+     "format": {
+      "type": "string",
+      "enum": [
+       "json",
+       "nmrstar"
+      ],
+      "default": "json",
+      "description": "json gives tags and loops as structured data; nmrstar gives the text."
+     },
+     "max_loop_rows": {
+      "type": "integer",
+      "minimum": 1,
+      "maximum": 5000,
+      "default": 200
+     }
+    },
+    "required": [
+     "entry_id"
+    ],
+    "additionalProperties": false
+   },
+   "annotations": {
+    "title": "Parts of a BMRB entry",
+    "readOnlyHint": true,
+    "destructiveHint": false,
+    "idempotentHint": true,
+    "openWorldHint": false
+   },
+   "path": "tools/get_entry"
+  },
+  {
+   "name": "query_nmrstar",
+   "title": "Query any NMR-STAR category",
+   "description": "Reads any NMR-STAR category (relational table) across the whole BMRB archive, such as \"Entity\", \"Sample_component\", \"Experiment\", \"NMR_spectrometer\", \"Entity_db_link\" or \"Citation\". Choose the tags (columns) to return, filter rows (eq, ne, in, not_in, like with * wildcards, lt, le, gt, ge, between, is_null, not_null; numbers compare numerically), restrict to entries, and page through the results; or set count_by to count rows per distinct combination of tags. An unknown category or tag gives an error that suggests the right name. Values are returned as deposited, as text.",
+   "inputSchema": {
+    "type": "object",
+    "properties": {
+     "category": {
+      "type": "string",
+      "pattern": "^_?[A-Za-z][A-Za-z0-9_]{0,79}$",
+      "description": "The NMR-STAR category (table), with or without the leading underscore."
+     },
+     "tags": {
+      "type": "array",
+      "minItems": 1,
+      "maxItems": 40,
+      "items": {
+       "type": "string",
+       "pattern": "^[A-Za-z][A-Za-z0-9_]{0,79}$"
+      },
+      "description": "Tags (columns) to return. Default: all of them."
+     },
+     "filters": {
+      "type": "array",
+      "maxItems": 10,
+      "items": {
+       "type": "object",
+       "properties": {
+        "tag": {
+         "type": "string",
+         "pattern": "^[A-Za-z][A-Za-z0-9_]{0,79}$"
+        },
+        "op": {
+         "type": "string",
+         "enum": [
+          "eq",
+          "ne",
+          "in",
+          "not_in",
+          "like",
+          "lt",
+          "le",
+          "gt",
+          "ge",
+          "between",
+          "is_null",
+          "not_null"
+         ]
+        },
+        "value": {
+         "type": [
+          "string",
+          "number",
+          "array",
+          "null"
+         ],
+         "description": "A list for in, not_in and between ([min, max]); nothing for is_null and not_null."
+        }
+       },
+       "required": [
+        "tag",
+        "op"
+       ],
+       "additionalProperties": false
+      }
+     },
+     "entry_ids": {
+      "type": "array",
+      "minItems": 1,
+      "maxItems": 1000,
+      "items": {
+       "type": "string",
+       "pattern": "^(bm[a-z]{2})?[0-9]{1,6}$"
+      },
+      "description": "Entry IDs to restrict to, such as \"15000\" (or \"bmse000001\" with database \"metabolomics\")."
+     },
+     "database": {
+      "type": "string",
+      "enum": [
+       "macromolecules",
+       "metabolomics"
+      ],
+      "default": "macromolecules"
+     },
+     "count_by": {
+      "type": "array",
+      "minItems": 1,
+      "maxItems": 4,
+      "items": {
+       "type": "string",
+       "pattern": "^[A-Za-z][A-Za-z0-9_]{0,79}$"
+      },
+      "description": "Instead of rows, count the rows per distinct combination of these tags."
+     },
+     "distinct": {
+      "type": "boolean",
+      "default": false,
+      "description": "Return each distinct row once."
+     },
+     "order_by": {
+      "type": "array",
+      "minItems": 1,
+      "maxItems": 4,
+      "items": {
+       "type": "string",
+       "pattern": "^[A-Za-z][A-Za-z0-9_]{0,79}$"
+      },
+      "description": "Tags to sort by. Default: entry ID, numerically."
+     },
+     "limit": {
+      "type": "integer",
+      "minimum": 1,
+      "maximum": 2000,
+      "default": 200
+     },
+     "offset": {
+      "type": "integer",
+      "minimum": 0,
+      "default": 0
+     }
+    },
+    "required": [
+     "category"
+    ],
+    "additionalProperties": false
+   },
+   "annotations": {
+    "title": "Query any NMR-STAR category",
+    "readOnlyHint": true,
+    "destructiveHint": false,
+    "idempotentHint": true,
+    "openWorldHint": false
+   },
+   "path": "tools/query_nmrstar"
+  },
+  {
+   "name": "aromatic_ring_flip_stats",
+   "title": "Aromatic ring flips (slow exchange) across BMRB",
+   "description": "Counts Phe and Tyr rings whose two sides have different chemical shifts, which means ring flips are slow on the NMR time scale (\"slow exchange\"), and those with one averaged signal (fast flips), with the definition of \"different\" as parameters. Each ring is counted once per assigned chemical shift list, so a protein measured at two temperatures counts twice.\nA side pair is delta (HD1/HD2, CD1/CD2) or epsilon (HE1/HE2, CE1/CE2). A pair is \"split\" when both atoms have values more than min_difference_h_ppm (1H, default 0.02) or min_difference_c_ppm (13C, default 0.2) apart, and \"equal\" otherwise. The defaults sit just above the precision deposited shifts usually carry (about 0.01-0.02 ppm for 1H and 0.1-0.2 ppm for 13C), so that one averaged signal entered twice with rounding differences is not taken for two signals; slow-exchange splittings are typically 0.1 ppm or more.\nEach ring falls in exactly one category: slow, fast, one_value_only (only one atom of each pair deposited: usually one averaged signal entered once, but it can't be told apart from a missing assignment), not_reported (no values for the ring's chosen pairs although the shift list assigns that nucleus for other Phe/Tyr rings: broadened out in intermediate exchange, or simply not assigned), conflicting (an atom deposited twice with different values; left out), and not_measured (the shift list assigns no Phe/Tyr ring sides of the chosen nuclei). fraction_slow is slow / (slow + fast). With require \"any\" (default) a ring is slow when any chosen pair is split; with \"all\", when every chosen pair that has both values is split. \"mixed\" counts rings with both a split and an equal pair. Group by temperature for bins of temperature_bin_k (default 5 K) from temperature_bin_origin_k (default 0 °C), so 10 K bins are 0-10 °C, 10-20 °C and so on; or by temperature_split for below/at-or-above a threshold (temperature_split_k, default 288.15 K = 15 °C).",
+   "inputSchema": {
+    "type": "object",
+    "properties": {
+     "residues": {
+      "type": "array",
+      "minItems": 1,
+      "uniqueItems": true,
+      "default": [
+       "PHE",
+       "TYR"
+      ],
+      "items": {
+       "type": "string",
+       "enum": [
+        "PHE",
+        "TYR"
+       ]
+      }
+     },
+     "positions": {
+      "type": "array",
+      "minItems": 1,
+      "uniqueItems": true,
+      "default": [
+       "delta",
+       "epsilon"
+      ],
+      "items": {
+       "type": "string",
+       "enum": [
+        "delta",
+        "epsilon"
+       ]
+      },
+      "description": "Side pairs to look at: delta (HD1/HD2, CD1/CD2), epsilon (HE1/HE2, CE1/CE2)."
+     },
+     "nuclei": {
+      "type": "array",
+      "minItems": 1,
+      "uniqueItems": true,
+      "default": [
+       "H",
+       "C"
+      ],
+      "items": {
+       "type": "string",
+       "enum": [
+        "H",
+        "C"
+       ]
+      },
+      "description": "Look at the 1H pairs, the 13C pairs, or both."
+     },
+     "require": {
+      "type": "string",
+      "enum": [
+       "any",
+       "all"
+      ],
+      "default": "any",
+      "description": "Slow when any chosen pair is split, or only when every chosen pair that has both values is split."
+     },
+     "min_difference_h_ppm": {
+      "type": "number",
+      "minimum": 0,
+      "maximum": 5,
+      "default": 0.02,
+      "description": "A 1H pair is split when its two values differ by more than this."
+     },
+     "min_difference_c_ppm": {
+      "type": "number",
+      "minimum": 0,
+      "maximum": 20,
+      "default": 0.2,
+      "description": "A 13C pair is split when its two values differ by more than this."
+     },
+     "ambiguity_codes": {
+      "type": "array",
+      "minItems": 1,
+      "uniqueItems": true,
+      "items": {
+       "type": "integer",
+       "enum": [
+        0,
+        1,
+        2,
+        3,
+        4,
+        5,
+        6,
+        9
+       ]
+      },
+      "description": "Use only values with these ambiguity codes (default: all); others count as not deposited."
+     },
+     "include_missing_ambiguity_code": {
+      "type": "boolean",
+      "default": true,
+      "description": "With ambiguity_codes: also use values deposited without a code."
+     },
+     "single_value": {
+      "type": "string",
+      "enum": [
+       "separate",
+       "fast"
+      ],
+      "default": "separate",
+      "description": "Rings with only one value per pair: keep them in one_value_only (default), or count them as fast (one averaged signal)."
+     },
+     "entry_ids": {
+      "type": "array",
+      "items": {
+       "type": "string",
+       "pattern": "^[0-9]{1,6}$"
+      },
+      "minItems": 1,
+      "maxItems": 2000,
+      "description": "BMRB entry IDs, such as \"15000\". Only macromolecule entries are supported."
+     },
+     "temperature_range_k": {
+      "type": "array",
+      "items": {
+       "type": "number"
+      },
+      "minItems": 2,
+      "maxItems": 2,
+      "description": "Only shift lists measured in this temperature range, in K. Given as [min, max], inclusive."
+     },
+     "ph_range": {
+      "type": "array",
+      "items": {
+       "type": "number"
+      },
+      "minItems": 2,
+      "maxItems": 2,
+      "description": "Only shift lists measured in this pH range. Given as [min, max], inclusive."
+     },
+     "group_by": {
+      "type": "array",
+      "uniqueItems": true,
+      "maxItems": 3,
+      "default": [
+       "residue_type"
+      ],
+      "items": {
+       "type": "string",
+       "enum": [
+        "residue_type",
+        "temperature_split",
+        "temperature",
+        "ph",
+        "entry"
+       ]
+      }
+     },
+     "temperature_split_k": {
+      "type": "number",
+      "minimum": 0,
+      "maximum": 1000,
+      "default": 288.15,
+      "description": "For group_by temperature_split: below this, or at or above it (K; 288.15 K is 15 °C)."
+     },
+     "temperature_bin_k": {
+      "type": "number",
+      "minimum": 0.5,
+      "maximum": 100,
+      "default": 5,
+      "description": "For group_by temperature: the width of the temperature bins, in K (= °C). With 10, the bins are 0-10 °C, 10-20 °C, 20-30 °C, ..."
+     },
+     "temperature_bin_origin_k": {
+      "type": "number",
+      "minimum": 0,
+      "maximum": 1000,
+      "default": 273.15,
+      "description": "For group_by temperature: where the bins start, in K. Bins have edges at this value plus multiples of temperature_bin_k, and include their lower edge but not their upper. The default, 273.15 K, is 0 °C. Temperatures are first rounded to the nearest 0.5 K from this origin, so that one recorded as 303 K and one recorded as 30 °C (303.15 K) fall in the same bin."
+     },
+     "ph_bin": {
+      "type": "number",
+      "minimum": 0.01,
+      "maximum": 14,
+      "default": 0.5
+     },
+     "max_groups": {
+      "type": "integer",
+      "minimum": 1,
+      "maximum": 2000,
+      "default": 200
+     },
+     "include_rings": {
+      "type": "boolean",
+      "default": false,
+      "description": "Also list the rings themselves, with their values."
+     },
+     "ring_categories": {
+      "type": "array",
+      "minItems": 1,
+      "uniqueItems": true,
+      "default": [
+       "slow"
+      ],
+      "items": {
+       "type": "string",
+       "enum": [
+        "slow",
+        "fast",
+        "one_value_only",
+        "not_reported",
+        "conflicting",
+        "not_measured"
+       ]
+      },
+      "description": "With include_rings: which categories to list."
+     },
+     "rings_limit": {
+      "type": "integer",
+      "minimum": 1,
+      "maximum": 2000,
+      "default": 100
+     }
+    },
+    "additionalProperties": false
+   },
+   "annotations": {
+    "title": "Aromatic ring flips (slow exchange) across BMRB",
+    "readOnlyHint": true,
+    "destructiveHint": false,
+    "idempotentHint": true,
+    "openWorldHint": false
+   },
+   "path": "tools/aromatic_ring_flip_stats"
+  },
+  {
+   "name": "get_structure_geometry",
+   "title": "Geometry of a PDB structure",
+   "description": "Returns what was computed for a PDB structure: per residue, the DSSP secondary structure, phi/psi and solvent accessibility (absolute and relative, in the chain alone and in the biological assembly); its aromatic rings (centroid, normal); its N-H (backbone and side chain, with built hydrogens); and N-H/aromatic ring contacts with distances and angles. Give a pdb_id, or a BMRB entry_id to use the structures linked to the entry: by default only those deposited with it (match_types). Residues are identified by label_asym_id/label_seq_id and by author chain and number (auth_asym_id/auth_seq_id); match BMRB residues through the sequence. Only structures in the service's sets are available, such as the PISCES non-redundant set; others come back under not_available. Tables come as columns and rows.",
+   "inputSchema": {
+    "type": "object",
+    "properties": {
+     "pdb_id": {
+      "type": "string",
+      "pattern": "^[0-9][A-Za-z0-9]{3}$",
+      "description": "A PDB ID, such as \"1UBQ\"."
+     },
+     "entry_id": {
+      "type": "string",
+      "pattern": "^[0-9]{1,6}$",
+      "description": "A BMRB entry ID."
+     },
+     "max_structures": {
+      "type": "integer",
+      "minimum": 1,
+      "maximum": 5,
+      "default": 3,
+      "description": "With entry_id: at most this many linked structures."
+     },
+     "match_types": {
+      "type": "array",
+      "minItems": 1,
+      "uniqueItems": true,
+      "default": [
+       "exact"
+      ],
+      "items": {
+       "type": "string",
+       "enum": [
+        "exact",
+        "author"
+       ]
+      },
+      "description": "With entry_id: Which BMRB-PDB links to follow: \"exact\" (the structure was deposited with the BMRB entry; the default), \"author\" (named by its depositors, such as a crystal structure of the same protein)."
+     },
+     "include": {
+      "type": "array",
+      "minItems": 1,
+      "default": [
+       "residues",
+       "rings",
+       "contacts"
+      ],
+      "items": {
+       "type": "string",
+       "enum": [
+        "residues",
+        "rings",
+        "donors",
+        "contacts"
+       ]
+      }
+     },
+     "chain": {
+      "type": "string",
+      "pattern": "^[A-Za-z0-9]{1,4}$",
+      "description": "Only this author chain."
+     },
+     "max_h_centroid": {
+      "type": "number",
+      "minimum": 0.5,
+      "maximum": 6,
+      "default": 4.0,
+      "description": "Contacts: only those with H this close to the ring centroid (Å)."
+     }
+    },
+    "additionalProperties": false
+   },
+   "annotations": {
+    "title": "Geometry of a PDB structure",
+    "readOnlyHint": true,
+    "destructiveHint": false,
+    "idempotentHint": true,
+    "openWorldHint": false
+   },
+   "path": "tools/get_structure_geometry"
+  },
+  {
+   "name": "count_nh_pi_contacts",
+   "title": "N-H...pi hydrogen bonds across the PDB",
+   "description": "Counts N-H groups that donate a hydrogen bond to the face of an aromatic ring (Phe, Tyr, His, Trp as TRP5 and TRP6), over a non-redundant set of PDB chains, under criteria you can change: H to ring centroid distance, N-H...centroid angle, and theta (angle between centroid->H and the ring normal; 0 = H over the ring center). Returns totals (N-H considered, N-H with a contact, the fraction) and counts grouped by donor or ring properties. Defaults: backbone amide N-H, H-centroid <= 3.0 Å, N-H...centroid >= 120°, theta <= 40°. When grouping only by donor properties, each group has its own denominator.",
+   "inputSchema": {
+    "type": "object",
+    "properties": {
+     "set_name": {
+      "type": [
+       "string",
+       "null"
+      ],
+      "default": "pisces",
+      "description": "Count only the chains of this set. \"pisces\" is a non-redundant set of high resolution X-ray chains (<=25% sequence identity, <=2.0 Å). \"cluster95\" and \"cluster30\" are one representative chain per RCSB sequence cluster at 95% or 30% identity (X-ray first, then EM, then NMR, then best resolution, then most modelled residues); unlike pisces they include NMR and EM structures. \"bmrb\" is the chains of PDB structures linked to BMRB entries (redundant: many entries per protein); bmrb_match_types chooses which links. null counts every processed chain, redundant ones included."
+     },
+     "max_resolution": {
+      "type": "number",
+      "minimum": 0,
+      "description": "Only entries at this resolution (Å) or better."
+     },
+     "methods": {
+      "type": "array",
+      "minItems": 1,
+      "maxItems": 5,
+      "items": {
+       "type": "string",
+       "maxLength": 40
+      },
+      "description": "Only entries whose method contains one of these, such as \"X-RAY\" or \"NMR\"."
+     },
+     "pdb_ids": {
+      "type": "array",
+      "minItems": 1,
+      "maxItems": 2000,
+      "items": {
+       "type": "string",
+       "pattern": "^[0-9][A-Za-z0-9]{3}$",
+       "description": "A PDB ID, such as \"1UBQ\"."
+      },
+      "description": "Only these entries."
+     },
+     "bmrb_match_types": {
+      "type": "array",
+      "minItems": 1,
+      "uniqueItems": true,
+      "default": [
+       "exact"
+      ],
+      "items": {
+       "type": "string",
+       "enum": [
+        "exact",
+        "author"
+       ]
+      },
+      "description": "For set_name \"bmrb\": only chains of the PDB molecules that a BMRB entity maps to through these kinds of link. Which BMRB-PDB links to follow: \"exact\" (the structure was deposited with the BMRB entry; the default), \"author\" (named by its depositors, such as a crystal structure of the same protein)."
+     },
+     "donor_kinds": {
+      "type": "array",
+      "minItems": 1,
+      "default": [
+       "backbone"
+      ],
+      "items": {
+       "type": "string",
+       "enum": [
+        "backbone",
+        "sidechain"
+       ]
+      }
+     },
+     "donor_residues": {
+      "type": "array",
+      "minItems": 1,
+      "maxItems": 30,
+      "items": {
+       "type": "string",
+       "pattern": "^[A-Za-z0-9]{1,5}$"
+      },
+      "description": "Only N-H of these residue types."
+     },
+     "donor_dssp": {
+      "type": "array",
+      "minItems": 1,
+      "items": {
+       "type": "string",
+       "enum": [
+        "H",
+        "G",
+        "I",
+        "P",
+        "E",
+        "B",
+        "T",
+        "S",
+        "-"
+       ]
+      },
+      "description": "DSSP codes: H alpha helix, G 3-10, I pi, P polyproline II, E strand, B bridge, T turn, S bend, - none."
+     },
+     "exclude_ambiguous": {
+      "type": "boolean",
+      "default": true,
+      "description": "Leave out His ring N-H, Lys NH3+ and Asn/Gln side chain amides, whose H positions are uncertain."
+     },
+     "ring_names": {
+      "type": "array",
+      "minItems": 1,
+      "default": [
+       "PHE",
+       "TYR",
+       "TRP5",
+       "TRP6",
+       "HIS"
+      ],
+      "items": {
+       "type": "string",
+       "enum": [
+        "PHE",
+        "TYR",
+        "TRP5",
+        "TRP6",
+        "HIS"
+       ]
+      }
+     },
+     "ring_dssp": {
+      "type": "array",
+      "minItems": 1,
+      "items": {
+       "type": "string",
+       "enum": [
+        "H",
+        "G",
+        "I",
+        "P",
+        "E",
+        "B",
+        "T",
+        "S",
+        "-"
+       ]
+      },
+      "description": "DSSP codes: H alpha helix, G 3-10, I pi, P polyproline II, E strand, B bridge, T turn, S bend, - none."
+     },
+     "max_h_centroid": {
+      "type": "number",
+      "minimum": 0.5,
+      "maximum": 6,
+      "default": 3.0
+     },
+     "min_nhm_angle": {
+      "type": "number",
+      "minimum": 0,
+      "maximum": 180,
+      "default": 120
+     },
+     "max_theta": {
+      "type": "number",
+      "minimum": 0,
+      "maximum": 90,
+      "default": 40
+     },
+     "max_offset": {
+      "type": "number",
+      "minimum": 0,
+      "description": "Largest in-plane distance from the centroid to the point under H, Å."
+     },
+     "min_abs_seq_sep": {
+      "type": "integer",
+      "minimum": 0,
+      "default": 0,
+      "description": "Leave out pairs fewer than this many residues apart in a chain."
+     },
+     "include_interchain": {
+      "type": "boolean",
+      "default": true
+     },
+     "group_by": {
+      "type": "array",
+      "maxItems": 4,
+      "default": [],
+      "items": {
+       "type": "string",
+       "enum": [
+        "donor_comp_id",
+        "donor_kind",
+        "donor_atom",
+        "donor_dssp",
+        "method",
+        "ring_name",
+        "ring_comp_id",
+        "ring_dssp",
+        "interchain",
+        "seq_sep"
+       ]
+      },
+      "description": "seq_sep groups ring residue minus donor residue (-5..+5, then <-5, >+5, interchain)."
+     },
+     "limit": {
+      "type": "integer",
+      "minimum": 1,
+      "maximum": 2000,
+      "default": 500
+     }
+    },
+    "additionalProperties": false
+   },
+   "annotations": {
+    "title": "N-H...pi hydrogen bonds across the PDB",
+    "readOnlyHint": true,
+    "destructiveHint": false,
+    "idempotentHint": true,
+    "openWorldHint": false
+   },
+   "path": "tools/count_nh_pi_contacts"
+  },
+  {
+   "name": "residue_exposure_stats",
+   "title": "Solvent exposure of residue types across the PDB",
+   "description": "How often residues of given types are on the protein surface, over a non-redundant set of PDB chains: counts of residues and of exposed residues (relative solvent accessibility at or above a threshold, default 0.25), the fraction exposed, mean and median relative accessibility, and optionally a histogram. Accessibility is measured in the biological assembly by default (basis \"chain\" for the chain alone). Defaults to the aromatic residues PHE, TYR, TRP, HIS, grouped by residue type.",
+   "inputSchema": {
+    "type": "object",
+    "properties": {
+     "set_name": {
+      "type": [
+       "string",
+       "null"
+      ],
+      "default": "pisces",
+      "description": "Count only the chains of this set. \"pisces\" is a non-redundant set of high resolution X-ray chains (<=25% sequence identity, <=2.0 Å). \"cluster95\" and \"cluster30\" are one representative chain per RCSB sequence cluster at 95% or 30% identity (X-ray first, then EM, then NMR, then best resolution, then most modelled residues); unlike pisces they include NMR and EM structures. \"bmrb\" is the chains of PDB structures linked to BMRB entries (redundant: many entries per protein); bmrb_match_types chooses which links. null counts every processed chain, redundant ones included."
+     },
+     "max_resolution": {
+      "type": "number",
+      "minimum": 0,
+      "description": "Only entries at this resolution (Å) or better."
+     },
+     "methods": {
+      "type": "array",
+      "minItems": 1,
+      "maxItems": 5,
+      "items": {
+       "type": "string",
+       "maxLength": 40
+      },
+      "description": "Only entries whose method contains one of these, such as \"X-RAY\" or \"NMR\"."
+     },
+     "pdb_ids": {
+      "type": "array",
+      "minItems": 1,
+      "maxItems": 2000,
+      "items": {
+       "type": "string",
+       "pattern": "^[0-9][A-Za-z0-9]{3}$",
+       "description": "A PDB ID, such as \"1UBQ\"."
+      },
+      "description": "Only these entries."
+     },
+     "bmrb_match_types": {
+      "type": "array",
+      "minItems": 1,
+      "uniqueItems": true,
+      "default": [
+       "exact"
+      ],
+      "items": {
+       "type": "string",
+       "enum": [
+        "exact",
+        "author"
+       ]
+      },
+      "description": "For set_name \"bmrb\": only chains of the PDB molecules that a BMRB entity maps to through these kinds of link. Which BMRB-PDB links to follow: \"exact\" (the structure was deposited with the BMRB entry; the default), \"author\" (named by its depositors, such as a crystal structure of the same protein)."
+     },
+     "residues": {
+      "type": "array",
+      "minItems": 1,
+      "maxItems": 30,
+      "items": {
+       "type": "string",
+       "pattern": "^[A-Za-z0-9]{1,5}$"
+      },
+      "default": [
+       "PHE",
+       "TYR",
+       "TRP",
+       "HIS"
+      ]
+     },
+     "basis": {
+      "type": "string",
+      "enum": [
+       "assembly",
+       "chain"
+      ],
+      "default": "assembly"
+     },
+     "exposed_threshold": {
+      "type": "number",
+      "minimum": 0,
+      "maximum": 2,
+      "default": 0.25
+     },
+     "complete_only": {
+      "type": "boolean",
+      "default": true,
+      "description": "Only residues with every heavy atom modeled."
+     },
+     "dssp": {
+      "type": "array",
+      "minItems": 1,
+      "items": {
+       "type": "string",
+       "enum": [
+        "H",
+        "G",
+        "I",
+        "P",
+        "E",
+        "B",
+        "T",
+        "S",
+        "-"
+       ]
+      },
+      "description": "DSSP codes: H alpha helix, G 3-10, I pi, P polyproline II, E strand, B bridge, T turn, S bend, - none."
+     },
+     "group_by": {
+      "type": "array",
+      "maxItems": 3,
+      "default": [
+       "comp_id"
+      ],
+      "items": {
+       "type": "string",
+       "enum": [
+        "comp_id",
+        "dssp",
+        "method"
+       ]
+      }
+     },
+     "histogram": {
+      "type": "boolean",
+      "default": false,
+      "description": "Add the distribution of relative accessibility in bins of 0.1."
+     }
+    },
+    "additionalProperties": false
+   },
+   "annotations": {
+    "title": "Solvent exposure of residue types across the PDB",
+    "readOnlyHint": true,
+    "destructiveHint": false,
+    "idempotentHint": true,
+    "openWorldHint": false
+   },
+   "path": "tools/residue_exposure_stats"
+  },
+  {
+   "name": "query_structure_geometry",
+   "title": "SQL over PDB structure geometry",
+   "description": "Runs one read-only SQL SELECT (DuckDB dialect) over the tables the other structure geometry tools use, for questions they don't cover. Call it without sql first to get every table and column explained. Tables: entries, chains, chain_sets (which chains are in the non-redundant sets \"pisces\", \"cluster95\" and \"cluster30\", and in \"bmrb\", the redundant set of chains linked to BMRB entries: join on pdb_id and auth_asym_id), residues (dssp, phi, psi, sasa/rsa in chain and assembly), rings (centroid, normal), donors (N and H coordinates), contacts (N-H/ring pairs with H within 6 Å of the ring centroid: d_hm, d_nm, height, offset, theta, angle_nhm, angle_nh_normal, interchain, seq_sep), ring_protons (every aromatic C-H proton of every model, with Haigh-Mallion ring-current factors g_<ring>_<chain|assembly> summed by ring type, for computing ring-current shifts), and the BMRB mappings: bmrb_links (BMRB entry to PDB entry, match_type exact or author), bmrb_entity_map (BMRB entity to PDB entity by sequence alignment: identity, bmrb_coverage, pdb_coverage, best) and bmrb_residue_map (BMRB comp_index_id to PDB label_seq_id, joined to the other tables through chains.entity_id), and entity_clusters (the RCSB sequence cluster of each protein entity at each identity level, for counting proteins rather than PDB entries). Interactions (model 1, in the chain's assembly): interactions (one row per H-bond, salt bridge, metal coordination, covalent bond, X-H...pi and cation-pi, with its geometry and ambiguity flags; protein-protein rows are listed from both sides, so filter on side a, or WHERE NOT mirror to count each once; stored cutoffs are loose, so apply your own), covalent_links (the links the file records: disulfides, metal sites, glycosylation) and metal_coordination (each metal and every atom near it, so a coordination number is a GROUP BY at your cutoff). Side chains: groups (model 1: each side-chain functional group - methyls, hydroxyls, thiols, amides, amines, guanidinium, carboxylates, imidazole, indole N-H - with its solvent accessibility and nearest hydrogens and heavy atoms of other residues), sidechains (chi1-chi5 per residue and model, p/t/m rotamer bins) and protonation (each titratable group's deposited and Reduce hydrogens and state, His HID/HIE/HIP, per model). BMRB shifts (every assigned shift of every BMRB protein entry, linked to a PDB entry or not): bmrb_shifts, bmrb_shift_lists (pH as the H2O equivalent: pH* readings in D2O, labelled so or in a D2O-only sample, converted by Krężel & Bal 2004, 0.929 pH* + 0.42, pD first taken to pH* by Glasoe & Long 1960, pD - 0.40; with the deposited value, its label, ph_scale and the samples' solvents; temperature in K, pressure, ionic strength, field strengths), ph_conversions (the constants and citation), rci_residues (Random Coil Index of every BMRB protein shift list, per residue and copy: rci, and the S², NMR RMSD and MD RMSD it predicts; Berjanskii & Wishart 2005, their program; non-standard residues left out) and rci_lists (whether RCI ran on each list), bmrb_sequences, and bmrb_shifts_mapped (each shift with its PDB residue key, ready to join to the geometry tables); random_coil_shifts and random_coil_corrections (Kjaergaard & Poulsen 2011), shift_random_coil (each backbone shift minus its corrected random-coil value), shift_statistics (by residue, atom and DSSP class) and shift_pairs, with the atom pairs it compares in shift_pair_atoms (geminal protons, Val/Leu methyls, the two sides of Phe/Tyr rings, with their difference). Ensembles (entries with several models): ensemble_residues (per residue: dihedral order parameters s_phi/s_psi, in_core, RMSF of CA, backbone and side chain after superposition), bond_order (S² of N-H, CA-HA, CA-CB and methyl axes across the models: the spread of the deposited models, not a measured order parameter; s2 over every pair of models, s2_distinct without each model paired with itself), backbone (N, CA, C coordinates per residue and model); structure_pairs (each NMR chain against the best-resolution X-ray/EM entry of its 95 % sequence cluster, any entry sharing a BMRB entry, and every other NMR entry (nmr_b, each pair once): aligned residues, CA and backbone RMSD, full and core, model 1 on model 1 and mean/min/max over every pair of models; n_partners_method counts all partners). Shift terms: proton_terms (every hydrogen of every model: ring-current factors g_<ring>_<chain|assembly>, the electric field along the X-H bond from ff14SB charges, the nearest oxygen acceptor; the proton's own residue is left out of these and stored apart, g_<ring>_own and e_bond_own), ring_current_calibrations (case1995 = default, shiftx2003, christensen2010: intensity per ring type and B, each with its citation and how it was checked), electric_field_calibrations (A for E and b_sq for E^2 per bond: case1995 C-H, the default for C-H; buckingham1960, an estimate for any X-H bond, the default for N-H, O-H, S-H; musher1962 C-H), the view proton_shift_terms (ring-current shifts in ppm under every ring-current calibration, and the field shift under the default set for the bond; positive downfield; filter on calibration or is_default; delta_rc_own and delta_el_own for the own residue, outside the totals) and the view proton_field_shifts (the field shift under every set, linear and E^2 parts apart). NMR restraints: distance_restraints (one row per atom pair of every deposited distance restraint, NOEs and H-bonds, mapped to label_asym_id/label_seq_id and atom names, with bounds and the distance in every model as a list, distances[n] for model n; an ambiguous restraint has several rows, which you combine, e.g. r^-6 sum), torsion_restraints (one row per dihedral restraint or alternative range, four atoms, bounds in degrees as deposited, which may run past +-180; angles[n] and violations[n], degrees outside the range, for model n; a restraint with several rows allows any of them: take the minimum violation), rdc_restraints (one row per atom pair of every residual dipolar coupling, value in Hz as deposited, and per model distances[n] and the unit vector ux[n], uy[n], uz[n] from atom 1 to atom 2 in that model's frame, for fitting an alignment tensor) and restraint_lists (each list's kind: distance, torsion or rdc; type, details and file; join the restraint tables on pdb_id and list_id with that kind). release_info (key, value; values other than text are JSON) says how the release was built: tool versions, parameters, sets and row counts. Aggregate in SQL rather than fetching rows.",
+   "inputSchema": {
+    "type": "object",
+    "properties": {
+     "sql": {
+      "type": "string",
+      "minLength": 1,
+      "maxLength": 20000
+     },
+     "max_rows": {
+      "type": "integer",
+      "minimum": 1,
+      "maximum": 2000,
+      "default": 200
+     }
+    },
+    "additionalProperties": false
+   },
+   "annotations": {
+    "title": "SQL over PDB structure geometry",
+    "readOnlyHint": true,
+    "destructiveHint": false,
+    "idempotentHint": true,
+    "openWorldHint": false
+   },
+   "path": "tools/query_structure_geometry"
+  }
+ ]
+}

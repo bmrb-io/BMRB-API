@@ -1,0 +1,188 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+    <meta charset="utf-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1">
+    <title>BMRB MCP Server</title>
+    <meta name="description" content="The tools the BMRB MCP server offers to AI assistants, and what is coming.">
+    <link rel="icon" type="image/png" sizes="32x32" href="../static/favicon-32x32.png">
+    <link rel="icon" type="image/png" sizes="16x16" href="../static/favicon-16x16.png">
+    <style>
+        :root {
+            --bg: #f6f7f9;
+            --surface: #ffffff;
+            --surface-2: #f0f2f5;
+            --border: #dde1e7;
+            --text: #1b1f24;
+            --muted: #5b6470;
+            --accent: #1f5fa8;
+            --live: #1d7a46;
+            --live-soft: #e1f3e8;
+            --next: #9a5b00;
+            --next-soft: #fbeed9;
+            --later: #5b6470;
+            --later-soft: #eceef1;
+            --mono: ui-monospace, SFMono-Regular, "SF Mono", Menlo, Consolas, monospace;
+            color-scheme: light;
+        }
+
+        @media (prefers-color-scheme: dark) {
+            :root {
+                --bg: #111418;
+                --surface: #191d23;
+                --surface-2: #20252c;
+                --border: #2e353e;
+                --text: #e6e9ed;
+                --muted: #9aa4b0;
+                --accent: #6ea8ec;
+                --live: #5cc98b;
+                --live-soft: #16301f;
+                --next: #f0b45a;
+                --next-soft: #3a2a12;
+                --later: #9aa4b0;
+                --later-soft: #262b32;
+                color-scheme: dark;
+            }
+        }
+
+        * { box-sizing: border-box; }
+
+        body {
+            margin: 0;
+            background: var(--bg);
+            color: var(--text);
+            font: 16px/1.6 system-ui, -apple-system, "Segoe UI", Roboto, "Helvetica Neue", Arial, sans-serif;
+        }
+
+        .wrap { max-width: 820px; margin: 0 auto; padding: 40px 16px 64px; }
+        a { color: var(--accent); }
+        code { font-family: var(--mono); font-size: 0.9em; background: var(--surface-2); padding: 2px 6px;
+               border-radius: 4px; overflow-wrap: anywhere; }
+
+        .eyebrow { color: var(--muted); font-size: 13px; letter-spacing: .06em; text-transform: uppercase;
+                   font-weight: 600; }
+        h1 { margin: 6px 0 14px; font-size: 32px; line-height: 1.2; letter-spacing: -0.01em; }
+        .lead { margin: 0; color: var(--muted); font-size: 17px; }
+
+        .state { display: flex; flex-wrap: wrap; align-items: center; gap: 10px 16px; margin-top: 24px;
+                 background: var(--surface); border: 1px solid var(--border); border-radius: 10px;
+                 padding: 16px 18px; }
+        .badge { display: inline-flex; align-items: center; gap: 8px; font-weight: 600; font-size: 14px;
+                 padding: 4px 12px; border-radius: 999px; }
+        .badge::before { content: ""; width: 8px; height: 8px; border-radius: 50%; background: currentColor; }
+        .badge.live { color: var(--live); background: var(--live-soft); }
+        .badge.soon { color: var(--next); background: var(--next-soft); }
+        .state .how { color: var(--muted); font-size: 15px; }
+
+        section { margin-top: 40px; }
+        h2 { font-size: 19px; margin: 0 0 4px; }
+        .section-note { margin: 0 0 14px; color: var(--muted); font-size: 15px; }
+
+        ul.tools { list-style: none; margin: 0; padding: 0; background: var(--surface);
+                   border: 1px solid var(--border); border-radius: 10px; overflow: hidden; }
+        ul.tools li { padding: 14px 18px; border-left: 4px solid transparent; }
+        ul.tools li + li { border-top: 1px solid var(--border); }
+        ul.tools.available li { border-left-color: var(--live); }
+        ul.tools.next li { border-left-color: var(--next); }
+        ul.tools.later li { border-left-color: var(--later-soft); }
+        .tool-name { font-weight: 600; }
+        ul.tools code.tool-name { background: none; padding: 0; color: var(--text); font-size: 15px; }
+        .tool-summary { display: block; color: var(--muted); font-size: 15px; margin-top: 2px; }
+        .empty { padding: 14px 18px; color: var(--muted); font-size: 15px; background: var(--surface);
+                 border: 1px dashed var(--border); border-radius: 10px; }
+
+        .changes { list-style: none; margin: 0; padding: 0; }
+        .changes li { display: grid; grid-template-columns: 104px 1fr; gap: 12px; padding: 8px 0; font-size: 15px; }
+        .changes li + li { border-top: 1px solid var(--border); }
+        .changes time { font-family: var(--mono); font-size: 13.5px; color: var(--muted); padding-top: 2px; }
+
+        footer { margin-top: 48px; font-size: 13.5px; color: var(--muted); border-top: 1px solid var(--border);
+                 padding-top: 16px; }
+
+        @media (max-width: 560px) {
+            .wrap { padding-top: 24px; }
+            h1 { font-size: 26px; }
+            .changes li { grid-template-columns: 1fr; gap: 0; }
+        }
+    </style>
+</head>
+<body>
+<div class="wrap">
+
+    <div class="eyebrow">BMRB · Model Context Protocol</div>
+    <h1>BMRB MCP server</h1>
+    <p class="lead">{{ progress.summary }}</p>
+
+    <div class="state">
+        {% if progress.stage == 'live' %}
+            <span class="badge live">Live</span>
+            <span class="how">Add <code>https://api.bmrb.io/v2/mcp</code> as a connector in your AI assistant.
+                No sign-in is needed.</span>
+        {% elif progress.stage == 'beta' %}
+            <span class="badge soon">Beta</span>
+            <span class="how">Add <code>https://api.bmrb.io/v2/mcp</code> as a connector in your AI assistant
+                to try it. No sign-in is needed. Tools may still change without notice.</span>
+        {% else %}
+            <span class="badge soon">In development</span>
+            <span class="how">Not accepting connections yet. When it is, you will add
+                <code>https://api.bmrb.io/v2/mcp</code> as a connector in your AI assistant.</span>
+        {% endif %}
+    </div>
+
+    <section>
+        <h2>Available now</h2>
+        <p class="section-note">Tools an assistant can use today.</p>
+        {% if progress.available %}
+            <ul class="tools available">
+                {% for tool in progress.available %}
+                    <li><code class="tool-name">{{ tool.name }}</code>
+                        <span class="tool-summary">{{ tool.summary }}</span></li>
+                {% endfor %}
+            </ul>
+        {% else %}
+            <div class="empty">None yet. The first tools are being built now.</div>
+        {% endif %}
+    </section>
+
+    {% if progress.next %}
+        <section>
+            <h2>Coming next</h2>
+            <p class="section-note">Being built now.</p>
+            <ul class="tools next">
+                {% for tool in progress.next %}
+                    <li><code class="tool-name">{{ tool.name }}</code>
+                        <span class="tool-summary">{{ tool.summary }}</span></li>
+                {% endfor %}
+            </ul>
+        </section>
+    {% endif %}
+
+    {% if progress.later %}
+        <section>
+            <h2>Later</h2>
+            <p class="section-note">Planned once the first tools are in use.</p>
+            <ul class="tools later">
+                {% for tool in progress.later %}
+                    <li><span class="tool-name">{{ tool.name }}</span>
+                        <span class="tool-summary">{{ tool.summary }}</span></li>
+                {% endfor %}
+            </ul>
+        </section>
+    {% endif %}
+
+    <section>
+        <h2>Recent changes</h2>
+        <ul class="changes">
+            {% for change in progress.changes %}
+                <li><time>{{ change.date }}</time><span>{{ change.text }}</span></li>
+            {% endfor %}
+        </ul>
+    </section>
+
+    <footer>
+        Last updated {{ progress.last_updated }} · <a href="status?format=json">This page as JSON</a> ·
+        Questions: <a href="mailto:help@bmrb.io">help@bmrb.io</a>
+    </footer>
+</div>
+</body>
+</html>

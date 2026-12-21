@@ -12,9 +12,8 @@ from typing import Union, List, Generator, Tuple, Optional
 import pynmrstar
 import simplejson as json
 from flask import request
-from psycopg2 import ProgrammingError
-from psycopg2.extensions import AsIs
-from psycopg2.extras import DictCursor
+from psycopg import sql
+from psycopg.errors import ProgrammingError
 from redis import StrictRedis
 
 from bmrbapi.exceptions import RequestException, ServerException
@@ -27,6 +26,10 @@ SUBMODULE_DIR = os.path.join(os.path.dirname(_QUERYMOD_DIR), "submodules")
 
 # Set up logging
 logging.basicConfig()
+
+# Cache for dictionary metadata that is static across all entries.
+# Populated lazily on first access per process (safe with multiprocessing fork).
+_dict_cache = {}
 
 
 def locate_entry(entry_id: str, r_conn: StrictRedis) -> str:
@@ -123,12 +126,6 @@ def get_valid_entries_from_redis(search_ids: Union[str, list],
                 raise RequestException("Entry '%s' does not exist in the public database." % entry_id, status_code=404)
 
 
-def wrap_it_up(item: all) -> AsIs:
-    """ Quote items in a way that postgres accepts and that doesn't allow
-    SQL injection."""
-    return AsIs('"' + item + '"')
-
-
 def get_category_and_tag(tag_name: str) -> List[str]:
     """ Returns the tag category and the tag formatted as needed for DB
     queries. Returns an error if an invalid tag is provided. """
@@ -164,56 +161,50 @@ def select(fetch_list: List[str], table: str, where_dict: dict = None, database:
     if modifiers is None:
         modifiers = []
 
-    # Make sure they aren't trying to inject (parameterized queries are safe while
-    # this is not, but there is no way to parametrize a table name...)
+    # Make sure they aren't trying to inject
     if '"' in table:
         raise RequestException("Invalid 'from' parameter.")
 
-    # Prepare the query
+    table_ref = sql.SQL("{}.{}").format(sql.Identifier(database), sql.Identifier(table))
+    data_params = []
+
+    # Build SELECT clause
     if len(fetch_list) == 1 and fetch_list[0] == "*":
-        parameters = []
-    else:
-        parameters = [wrap_it_up(x) for x in fetch_list]
-    query = "SELECT "
-    if "count" in modifiers:
-        # Build the 'select * from *' part of the query
-        query += "count(" + "),count(".join(["%s"] * len(fetch_list))
-        query += ') from %s."%s"' % (database, table)
-    else:
-        if len(fetch_list) == 1 and fetch_list[0] == "*":
-            query += '* from %s."%s"' % (database, table)
+        if "count" in modifiers:
+            select_clause = sql.SQL("count(*)")
         else:
-            # Build the 'select * from *' part of the query
-            query += ",".join(["%s"] * len(fetch_list))
-            query += ' from %s."%s"' % (database, table)
+            select_clause = sql.SQL("*")
+    else:
+        columns = [sql.Identifier(x) for x in fetch_list]
+        if "count" in modifiers:
+            select_clause = sql.SQL(",").join(
+                [sql.SQL("count({})").format(c) for c in columns]
+            )
+        else:
+            select_clause = sql.SQL(",").join(columns)
 
+    query = sql.SQL("SELECT {} FROM {}").format(select_clause, table_ref)
+
+    # Build WHERE clause
     if len(where_dict) > 0:
-        query += " WHERE"
-        need_and = False
-
+        where_parts = []
         for key in where_dict:
-            if need_and:
-                query += " AND"
             if "lower" in modifiers:
-                query += " regexp_replace(LOWER(%s),'\n','') LIKE LOWER(%s)"
+                where_parts.append(
+                    sql.SQL("regexp_replace(LOWER({}),E'\\n','') LIKE LOWER(%s)").format(sql.Identifier(key))
+                )
             else:
-                query += " regexp_replace(%s,'\n','') LIKE %s"
-            parameters.extend([wrap_it_up(key), where_dict[key].replace("*", "%")])
-            need_and = True
+                where_parts.append(
+                    sql.SQL("regexp_replace({},E'\\n','') LIKE %s").format(sql.Identifier(key))
+                )
+            data_params.append(where_dict[key].replace("*", "%"))
 
-    # TODO: build ordering in based on dictionary
-    #    if "count" not in modifiers:
-    #        query += ' ORDER BY "Entry_ID"'
-    #        # Order the parameters as ints if they are normal BMRB IDS
-    #        if database == "macromolecules":
-    #            query += "::int "
-
-    query += ';'
+        query = query + sql.SQL(" WHERE ") + sql.SQL(" AND ").join(where_parts)
 
     with PostgresConnection() as cur:
         # Do the query
         try:
-            cur.execute(query, parameters)
+            cur.execute(query, data_params if data_params else None)
             rows = cur.fetchall()
         except ProgrammingError as error:
             if configuration['debug']:
@@ -240,7 +231,7 @@ def select(fetch_list: List[str], table: str, where_dict: dict = None, database:
                     result[table + "." + search_field].append(row[s_index])
 
         if configuration['debug']:
-            result['debug'] = cur.query
+            result['debug'] = {'query': query.as_string(cur), 'params': data_params}
 
     return result
 
@@ -317,9 +308,13 @@ SELECT tagfield
             raise RequestException("Invalid tag queried, unable to determine entryidflag.")
 
 
-def get_printable_tags(category: str, cur: DictCursor) -> Tuple[List[str], List[str]]:
+def get_printable_tags(category: str, cur) -> Tuple[List[str], List[str]]:
     """ Returns a list of the tags that should be printed for the given
     category and a list of tags that are pointers."""
+
+    cache_key = ('printable_tags', category)
+    if cache_key in _dict_cache:
+        return _dict_cache[cache_key]
 
     # Figure out the loop tags
     cur.execute('''SELECT a.tagfield,a.internalflag,p.printflag,a.dictionaryseq,a.sfpointerflg
@@ -348,11 +343,12 @@ def get_printable_tags(category: str, cur: DictCursor) -> Tuple[List[str], List[
             if configuration['debug']:
                 print("Skipping private tag: %s" % row[0])
 
+    _dict_cache[cache_key] = (tags_to_use, pointer_tags)
     return tags_to_use, pointer_tags
 
 
 def create_saveframe_from_db(database: str, category: str, entry_id: str, id_search_field: str,
-                             cur: DictCursor) -> Optional[pynmrstar.Saveframe]:
+                             cur) -> Optional[pynmrstar.Saveframe]:
     """ Builds a saveframe from the database. You specify the database:
     (metabolomics, macromolecules, chemcomps, combined), the category of the
     saveframe, the identifier of the saveframe, and the name of the tag that
@@ -361,24 +357,20 @@ def create_saveframe_from_db(database: str, category: str, entry_id: str, id_sea
     You can optionally pass a cursor to reuse an existing postgresql
     connection."""
 
-    # Look up information about the tags to use later
-    # cur.execute('''SELECT adit_item_tbl.originaltag,adit_item_tbl.internalflag,
-    # printflag,adit_item_tbl.dictionaryseq,rowindexflg FROM dict.adit_item_tbl,
-    # dict.adit_item_tbl WHERE adit_item_tbl.originaltag=
-    # adit_item_tbl.originaltag''')
+    # Get the list of which tags should be used to order data (cached - same for all entries)
+    if 'tag_order' not in _dict_cache:
+        cur.execute('''SELECT originaltag,rowindexflg from dict.adit_item_tbl''')
+        _dict_cache['tag_order'] = {x['originaltag']: x['rowindexflg'] for x in cur.fetchall()}
+    tag_order = _dict_cache['tag_order']
 
-    # Get the list of which tags should be used to order data
-    cur.execute('''SELECT originaltag,rowindexflg from dict.adit_item_tbl''')
-    tag_order = {x['originaltag']: x['rowindexflg'] for x in cur.fetchall()}
-
-    # Set the search path
-    cur.execute('''SET search_path=%(path)s, pg_catalog;''', {'path': database})
-
-    # Check if we are allowed to print it
-    cur.execute('''SELECT internalflag,printflag FROM dict.cat_grp
-                WHERE sfcategory=%(sf_cat)s ORDER BY groupid''',
-                {'sf_cat': category})
-    internalflag, printflag = cur.fetchone()
+    # Check if we are allowed to print it (cached per category)
+    cat_grp_key = ('cat_grp', category)
+    if cat_grp_key not in _dict_cache:
+        cur.execute('''SELECT internalflag,printflag FROM dict.cat_grp
+                    WHERE sfcategory=%(sf_cat)s ORDER BY groupid''',
+                    {'sf_cat': category})
+        _dict_cache[cat_grp_key] = cur.fetchone()
+    internalflag, printflag = _dict_cache[cat_grp_key]
 
     # Sorry, we won't print internal saveframes
     if internalflag == "Y":
@@ -391,74 +383,86 @@ def create_saveframe_from_db(database: str, category: str, entry_id: str, id_sea
                         "%s.%s", database, category)
         return None
 
-    # Get table name from category name
-    cur.execute("""SELECT DISTINCT tagcategory FROM dict.adit_item_tbl
-                WHERE originalcategory=%(category)s AND loopflag<>'Y'""",
-                {"category": category})
-    table_name = cur.fetchone()['tagcategory']
+    # Get table name from category name (cached per category)
+    table_key = ('table_name', category)
+    if table_key not in _dict_cache:
+        cur.execute("""SELECT DISTINCT tagcategory FROM dict.adit_item_tbl
+                    WHERE originalcategory=%(category)s AND loopflag<>'Y'""",
+                    {"category": category})
+        _dict_cache[table_key] = cur.fetchone()['tagcategory']
+    table_name = _dict_cache[table_key]
 
-    logging.debug("Will look in table: %s", table_name)
+    # Figure out which tags to display (cached per table)
+    tags_to_use, pointer_tags = get_printable_tags(table_name, cur)
 
-    # Get the sf_id for later
-    cur.execute('''SELECT "Sf_ID","Sf_framecode" FROM %(table_name)s
-                WHERE %(search_field)s=%(id)s ORDER BY "Sf_ID"''',
-                {"id": entry_id, 'table_name': wrap_it_up(table_name),
-                 "search_field": wrap_it_up(id_search_field)})
+    # Fetch the saveframe row — single query replaces the former Sf_ID lookup + separate tag value fetch. The
+    # tables are named with their schema, rather than by setting search_path, which would stay set on the pooled
+    # connection after this returns.
+    cur.execute(
+        sql.SQL('SELECT * FROM {} WHERE {} = %s ORDER BY "Sf_ID"').format(
+            sql.Identifier(database, table_name), sql.Identifier(id_search_field)
+        ), [entry_id])
+    tag_vals = cur.fetchone()
 
-    # There is no matching saveframe found for their search term
-    # and search field
-    if cur.rowcount == 0:
+    # There is no matching saveframe found for their search term and search field
+    if tag_vals is None:
         raise RequestException("No matching saveframe found.")
-    sf_id, sf_framecode = cur.fetchone()
+
+    sf_id = tag_vals['Sf_ID']
+    sf_framecode = tag_vals['Sf_framecode']
+    # Save column metadata now — cached get_printable_tags won't touch the cursor,
+    # but on first call per worker it would overwrite cur.description
+    col_description = cur.description
 
     # Create the NMR-STAR saveframe
     built_frame = pynmrstar.Saveframe.from_scratch(sf_framecode)
     built_frame.tag_prefix = "_" + table_name
 
-    # Figure out which tags to display
-    tags_to_use, pointer_tags = get_printable_tags(table_name, cur)
-
-    # Get the tag values
-    cur.execute('''SELECT * FROM %(table_name)s WHERE "Sf_ID"=%(sf_id)s''',
-                {'sf_id': sf_id, 'table_name': wrap_it_up(table_name)})
-    tag_vals = cur.fetchone()
-
     # Add the tags, and optionally add $ if the tag is a pointer
-    for pos, tag in enumerate(cur.description):
+    for pos, tag in enumerate(col_description):
         if tag.name in tags_to_use:
             if tag.name in pointer_tags:
                 built_frame.add_tag(tag.name, "$" + tag_vals[pos])
             else:
                 built_frame.add_tag(tag.name, tag_vals[pos])
 
-    # Figure out which loops we might need to insert
-    cur.execute('''SELECT tagcategory,min(dictionaryseq) AS seq FROM dict.adit_item_tbl
-                WHERE originalcategory=%(category)s GROUP BY tagcategory ORDER BY seq''',
-                {'category': category})
+    # Figure out which loops we might need to insert (cached per category)
+    loops_key = ('loops', category)
+    if loops_key not in _dict_cache:
+        cur.execute('''SELECT tagcategory,min(dictionaryseq) AS seq FROM dict.adit_item_tbl
+                    WHERE originalcategory=%(category)s GROUP BY tagcategory ORDER BY seq''',
+                    {'category': category})
+        # The first result is the saveframe, so drop it
+        cur.fetchone()
+        _dict_cache[loops_key] = [x['tagcategory'] for x in cur.fetchall()]
+    loops = _dict_cache[loops_key]
 
-    # The first result is the saveframe, so drop it
-    cur.fetchone()
-
-    # Figure out which loops we might need to add
-    loops = [x['tagcategory'] for x in cur.fetchall()]
+    # The loops with tags to print, in tables that have any rows. Most of the loop tables a saveframe category
+    # allows are empty, so asking which aren't, all in one query, saves a query of each of them. (Whether the table
+    # has rows at all, rather than rows of this saveframe, which on a table without an index on Sf_ID would cost a
+    # second scan of it. It is asked every time, so a table that has rows after a reload is never left out.)
+    printable = [each_loop for each_loop in loops if get_printable_tags(each_loop, cur)[0]]
+    present = set()
+    if printable:
+        cur.execute(sql.SQL(' UNION ALL ').join(
+            sql.SQL('SELECT {} WHERE EXISTS (SELECT 1 FROM {})').format(
+                sql.Literal(each_loop), sql.Identifier(database, each_loop))
+            for each_loop in printable))
+        present = {row[0] for row in cur.fetchall()}
 
     # Add the loops
-    for each_loop in loops:
-
-        logging.debug("Doing loop: %s", each_loop)
-
+    for each_loop in printable:
         tags_to_use, pointer_tags = get_printable_tags(each_loop, cur)
 
-        # If there are any tags in the loop to use
-        if len(tags_to_use) > 0:
+        if each_loop in present:
             # Create the loop
             bmrb_loop = pynmrstar.Loop.from_scratch(category=each_loop)
             bmrb_loop.add_tag(tags_to_use)
 
             # Get the loop data
-            to_fetch = ",".join(['"' + x + '"' for x in tags_to_use])
-            query = 'SELECT ' + to_fetch
-            query += ' FROM %(table_name)s WHERE "Sf_ID" = %(id)s'
+            to_fetch_sql = sql.SQL(",").join([sql.Identifier(x) for x in tags_to_use])
+            query = sql.SQL('SELECT {} FROM {} WHERE "Sf_ID" = %s').format(
+                to_fetch_sql, sql.Identifier(database, each_loop))
 
             # Determine how to order the data in the loops
             order_tags = []
@@ -468,7 +472,8 @@ def create_saveframe_from_db(database: str, category: str, entry_id: str, id_sea
                     if configuration['debug']:
                         print("Ordering loop %s by %s." % (each_loop, tag))
             if len(order_tags) > 0:
-                query += ' ORDER BY %s' % '"' + '","'.join(order_tags) + '"'
+                query = query + sql.SQL(' ORDER BY {}').format(
+                    sql.SQL(',').join([sql.Identifier(t) for t in order_tags]))
             else:
                 if configuration['debug']:
                     print("No order in loop: %s" % each_loop)
@@ -477,14 +482,13 @@ def create_saveframe_from_db(database: str, category: str, entry_id: str, id_sea
                     if "ordinal" in tag or "Ordinal" in tag:
                         if configuration['debug']:
                             print("Found tag to order by (ordinal): %s" % tag)
-                        query += ' ORDER BY "%s"' % tag
+                        query = query + sql.SQL(' ORDER BY {}').format(sql.Identifier(tag))
                         break
 
             # Perform the query
-            cur.execute(query, {"id": sf_id,
-                                "table_name": wrap_it_up(each_loop)})
+            cur.execute(query, [sf_id])
             if configuration['debug']:
-                print(cur.query)
+                print(query.as_string(cur))
 
             # Add the data
             for row in cur:

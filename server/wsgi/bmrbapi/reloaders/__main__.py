@@ -18,7 +18,7 @@ from bmrbapi.reloaders.timedomain import timedomain
 from bmrbapi.reloaders.uniprot import uniprot
 from bmrbapi.reloaders.xml_generate import xml
 from bmrbapi.utils.configuration import configuration
-from bmrbapi.utils.connections import PostgresConnection, RedisConnection
+from bmrbapi.utils.connections import PostgresConnection, RedisConnection, reset_pools
 
 loaded = {'metabolomics': [], 'macromolecules': [], 'chemcomps': []}
 to_process = {'metabolomics': [], 'macromolecules': [], 'chemcomps': []}
@@ -115,10 +115,16 @@ opt.add_option("--redis-host", action="store", dest="redis_host", default=None,
                help="The Redis host to use, if not using sentinels.")
 opt.add_option("--redis-port", action="store", dest="redis_port", default=None,
                help="The port to try to connect to Redis on.")
+opt.add_option("--redis-password", action="store", dest="redis_password", default=None,
+               help="The password for the Redis connection.")
 opt.add_option("--flush", action="store_true", dest="flush", default=False,
                help="Flush all keys in the DB prior to reloading. This will interrupt service until the DB is rebuilt! "
                     "(So only use it on the staging DB.)")
 opt.add_option("--verbose", action="store_true", dest="verbose", default=False, help="Be verbose")
+# Each worker process holds its own Postgres connection, so the default is capped to stay within max_connections
+opt.add_option("--processors", action="store", dest="processors", type="int", default=min(os.cpu_count() or 1, 32),
+               help="Number of processors to use for multiprocessing. Defaults to the number of available "
+                    "processors, at most 32, since each one holds a Postgres connection.")
 # Parse the command line input
 (options, cmd_input) = opt.parse_args()
 
@@ -128,6 +134,8 @@ configuration['postgres']['host'] = options.sql_host
 configuration['postgres']['database'] = options.sql_database
 configuration['postgres']['port'] = options.sql_port
 configuration['redis']['db'] = options.redis_db
+if options.redis_password:
+    configuration['redis']['password'] = options.redis_password
 if options.redis_host:
     configuration['redis']['sentinels'][0][0] = options.redis_host
 if options.redis_port:
@@ -165,10 +173,18 @@ if options.timedomain:
     timedomain()
     logger.info('Finished timedomain data reload...')
 
+# Reloaders that failed. The rest still run -- a bad entry in the XML export is no reason to leave Redis stale --
+#  and then the process exits non-zero, so that the failure is not just a line in the log.
+failed = []
+
 if options.xml:
     logger.info('Doing XML generation...')
-    xml(configuration['internal_data_directory'])
-    logger.info('Finished XML reload...')
+    try:
+        xml(configuration['internal_data_directory'])
+        logger.info('Finished XML reload...')
+    except Exception:
+        logger.exception('XML generation failed.')
+        failed.append('xml')
 
 if options.uniprot:
     logger.info('Doing UniProt reload...')
@@ -248,7 +264,10 @@ if options.chemcomps or options.macromolecules or options.metabolomics:
 
     logger.info('Updating entries in Redis...')
 
-    with multiprocessing.Pool() as pool:
+    # Close parent's connection pools before forking to avoid inheriting SSL connections
+    reset_pools()
+
+    with multiprocessing.Pool(processes=options.processors, initializer=reset_pools) as pool:
         for res in pool.map(one_entry, to_process['combined']):
             add_to_loaded(res)
 
@@ -285,3 +304,7 @@ if options.molprobity_full:
     logger.info('Doing full MolProbity reload...')
     molprobity_full()
     logger.info('Finished full MolProbity reload...')
+
+if failed:
+    logger.critical('Failed: %s', ', '.join(failed))
+    sys.exit(1)

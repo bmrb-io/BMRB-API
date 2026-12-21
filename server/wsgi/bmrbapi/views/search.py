@@ -1,16 +1,20 @@
+import logging
 import os
 import shlex
 import subprocess
 import textwrap
+import time
 import warnings
 from decimal import Decimal
 from tempfile import NamedTemporaryFile
 from typing import List, Dict, Iterable, Set
 from urllib.parse import quote
 
-import psycopg2
-from flask import jsonify, request, Blueprint, url_for
-from psycopg2 import ProgrammingError
+import psycopg
+import simplejson
+from flask import jsonify, request, Blueprint, Response, stream_with_context, url_for
+from psycopg import sql
+from psycopg.errors import ProgrammingError
 
 import bmrbapi.views.sql.search as sql_statements
 from bmrbapi.exceptions import RequestException, ServerException
@@ -19,10 +23,71 @@ from bmrbapi.utils.connections import PostgresConnection
 from bmrbapi.utils.decorators import require_content_type_json
 from bmrbapi.utils.querymod import SUBMODULE_DIR, get_db, get_entry_id_tag, select as qselect, \
     get_database_from_entry_id, get_valid_entries_from_redis, \
-    get_category_and_tag, wrap_it_up, select as querymod_select
+    get_category_and_tag, select as querymod_select
+
+logger = logging.getLogger(__name__)
 
 # Set up the blueprint
 search_endpoints = Blueprint('search', __name__)
+
+# Cache for FASTA sequence databases, keyed by polymer type.
+# Each entry: {'sequences': [...], 'fasta_file': path, 'timestamp': time.time()}
+_fasta_cache: dict = {}
+_FASTA_CACHE_TTL = 3600  # 1 hour
+
+
+def _get_fasta_db(polymer_type: str):
+    """Return (sequences, fasta_file_path) for the given polymer type, using cache when fresh."""
+
+    cached = _fasta_cache.get(polymer_type)
+    if cached and time.time() - cached['timestamp'] < _FASTA_CACHE_TTL:
+        if os.path.isfile(cached['fasta_file']):
+            return cached['sequences'], cached['fasta_file']
+
+    with PostgresConnection(schema="macromolecules") as cur:
+        cur.execute('''
+SELECT ROW_NUMBER() OVER (ORDER BY 1) AS id, entity."Entry_ID",entity."ID",
+  regexp_replace(entity."Polymer_seq_one_letter_code", E'[\\n\\r]+', '', 'g' ),
+  replace(regexp_replace(entry."Title", E'[\\n\\r]+', ' ', 'g' ), '  ', ' ')
+FROM "Entity" as entity
+  LEFT JOIN "Entry" as entry
+  ON entity."Entry_ID" = entry."ID"
+  WHERE entity."Polymer_seq_one_letter_code" IS NOT NULL AND "Polymer_type" = %s''', [polymer_type])
+        sequences = cur.fetchall()
+
+    wrapper = textwrap.TextWrapper(width=80, expand_tabs=False,
+                                   replace_whitespace=False,
+                                   drop_whitespace=False, break_on_hyphens=False)
+    seq_strings = [">%s\n%s\n" % (x[0], "\n".join(wrapper.wrap(x[3]))) for x in sequences]
+
+    # Write to a persistent temp file (not auto-deleted)
+    fasta_file = NamedTemporaryFile(dir="/tmp", prefix="bmrb_fasta_%s_" % polymer_type.replace(" ", "_"),
+                                    suffix=".fa", delete=False)
+    try:
+        fasta_file.write("".join(seq_strings).encode())
+        fasta_file.flush()
+        fasta_file.close()
+    except Exception:
+        fasta_file.close()
+        os.unlink(fasta_file.name)
+        raise
+
+    # Clean up old cached file if it exists
+    old = _fasta_cache.get(polymer_type)
+    if old:
+        try:
+            os.unlink(old['fasta_file'])
+        except OSError:
+            pass
+
+    _fasta_cache[polymer_type] = {
+        'sequences': sequences,
+        'fasta_file': fasta_file.name,
+        'timestamp': time.time(),
+    }
+    logger.info("Rebuilt FASTA cache for '%s': %d sequences", polymer_type, len(sequences))
+
+    return sequences, fasta_file.name
 
 
 def get_extra_data_available(bmrb_id):
@@ -205,7 +270,7 @@ ORDER BY count(DISTINCT atom_shift."Val") DESC) sq
 
         # Send query string if in debug mode
         if configuration['debug']:
-            result['debug'] = cur.query
+            result['debug'] = {'query': sql, 'params': terms}
 
         for entry in cur:
             title = entry[3].replace("\n", "") if entry[3] else None
@@ -274,6 +339,11 @@ def get_chemical_shifts():
     database: str = get_db("macromolecules", valid_list=['macromolecules', 'metabolomics'])
     dictionary_result: bool = request.args.get('dictionary_result', False)
 
+    if not any([shift_val, atom_type, atom_id, comp_id, phs, temperatures]):
+        raise RequestException('Please apply at least one filter to your query. If you want all chemical shifts,'
+                               ' they are available on the web site at'
+                               ' https://bmrb.io/ftp/pub/bmrb/relational_tables/nmr-star3.1/Atom_chem_shift.csv')
+
     sql = '''
 SELECT "Atom_chem_shift.Entry_ID",
        "Atom_chem_shift.Entity_ID",
@@ -309,11 +379,8 @@ WHERE
 
     # See if a specific residue is needed
     if comp_id:
-        sql += "("
-        for comp in comp_id:
-            sql += '''"Atom_chem_shift.Comp_ID" = %s OR '''
-            args.append(comp.upper())
-        sql += "1 = 2) AND "
+        sql += '''"Atom_chem_shift.Comp_ID" = ANY(%s) AND '''
+        args.append([c.upper() for c in comp_id])
 
     # See if specific phs are needed
     if phs:
@@ -361,19 +428,41 @@ WHERE
     sql += '''database=%s'''
     args.append(database)
 
-    # Do the query
-    with PostgresConnection(real_dict_cursor=dictionary_result) as cur:
-        cur.execute(sql, args)
+    # Do the query, streaming results to avoid loading everything into memory
+    def generate():
+        batch_size = 5000
+        with PostgresConnection(real_dict_cursor=dictionary_result) as cur:
+            cur.execute(sql, args)
 
-        if not dictionary_result:
-            result = {'columns': [desc[0] for desc in cur.description],
-                      'data': cur.fetchall()}
-            # Send query string if in debug mode
-            if configuration['debug']:
-                result['debug'] = cur.query
-            return jsonify(result)
-        else:
-            return jsonify(cur.fetchall())
+            if not dictionary_result:
+                columns = [desc[0] for desc in cur.description]
+                yield '{"columns": ' + simplejson.dumps(columns) + ', "data": ['
+                first = True
+                while True:
+                    rows = cur.fetchmany(batch_size)
+                    if not rows:
+                        break
+                    for row in rows:
+                        if not first:
+                            yield ','
+                        first = False
+                        yield simplejson.dumps(list(row))
+                yield ']}'
+            else:
+                yield '['
+                first = True
+                while True:
+                    rows = cur.fetchmany(batch_size)
+                    if not rows:
+                        break
+                    for row in rows:
+                        if not first:
+                            yield ','
+                        first = False
+                        yield simplejson.dumps(dict(row.items()))
+                yield ']'
+
+    return Response(stream_with_context(generate()), content_type='application/json')
 
 
 @search_endpoints.route('/search/get_all_values_for_tag/<tag_name>')
@@ -388,10 +477,13 @@ def get_all_values_for_tag(tag_name):
         # Use Entry_ID normally, but occasionally use ID depending on the context
         id_field = get_entry_id_tag(tag_name, database=database)
 
-        query = '''SELECT "%s", array_agg(%%s) from "%s" GROUP BY "%s";'''
-        query = query % (id_field, params[0], id_field)
+        query = sql.SQL('SELECT {id_field}, array_agg({tag}) FROM {table} GROUP BY {id_field}').format(
+            id_field=sql.Identifier(id_field),
+            tag=sql.Identifier(params[1]),
+            table=sql.Identifier(params[0])
+        )
         try:
-            cur.execute(query, [wrap_it_up(params[1])])
+            cur.execute(query)
         except ProgrammingError as e:
             sp = str(e).split('\n')
             if len(sp) > 3:
@@ -412,7 +504,7 @@ def get_all_values_for_tag(tag_name):
                 res[x[0]] = sub_res
 
         if configuration['debug']:
-            res['query'] = cur.query
+            res['query'] = query.as_string(cur)
 
     return res
 
@@ -474,51 +566,41 @@ def get_pdb_ids_from_bmrb_id(bmrb_id):
         return jsonify([{"pdb_id": x[0], "match_type": x[1], "comment": x[2]} for x in cur.fetchall()])
 
 
+FASTA_BINARY = os.path.join(SUBMODULE_DIR, "fasta36", "bin", "fasta36")
+
+
 @search_endpoints.route('/search/fasta/<sequence>')
 def fasta_search(sequence):
     """Performs a FASTA search on the specified query in the BMRB database."""
 
-    fasta_binary = os.path.join(SUBMODULE_DIR, "fasta36", "bin", "fasta36")
     a_type = request.args.get('type', 'polymer')
     e_val = request.args.get('e_val')
 
     # Map the type to the exact name
     a_type = {'polymer': 'polypeptide(L)', 'rna': 'polyribonucleotide', 'dna': 'polydeoxyribonucleotide'}[a_type]
 
-    if not os.path.isfile(fasta_binary):
+    return jsonify(run_fasta(sequence, a_type, e_val))
+
+
+def run_fasta(sequence: str, polymer_type: str, e_value=None) -> List[dict]:
+    """ Searches the sequences of one polymer type ('polypeptide(L)', 'polyribonucleotide',
+    'polydeoxyribonucleotide') for `sequence` with fasta36. Also used by the MCP tools. """
+
+    if not os.path.isfile(FASTA_BINARY):
         raise ServerException("Unable to perform FASTA search. Server improperly installed.")
 
-    with PostgresConnection(schema="macromolecules") as cur:
-        cur.execute('''
-SELECT ROW_NUMBER() OVER (ORDER BY 1) AS id, entity."Entry_ID",entity."ID",
-  regexp_replace(entity."Polymer_seq_one_letter_code", E'[\\n\\r]+', '', 'g' ),
-  replace(regexp_replace(entry."Title", E'[\\n\\r]+', ' ', 'g' ), '  ', ' ')
-FROM "Entity" as entity
-  LEFT JOIN "Entry" as entry
-  ON entity."Entry_ID" = entry."ID"
-  WHERE entity."Polymer_seq_one_letter_code" IS NOT NULL AND "Polymer_type" = %s''', [a_type])
+    sequences, db_file = _get_fasta_db(polymer_type)
 
-        sequences = cur.fetchall()
-
-    wrapper = textwrap.TextWrapper(width=80, expand_tabs=False,
-                                   replace_whitespace=False,
-                                   drop_whitespace=False, break_on_hyphens=False)
-    seq_strings = [">%s\n%s\n" % (x[0], "\n".join(wrapper.wrap(x[3]))) for x in sequences]
-
-    # Use temporary files to store the FASTA search string and FASTA DB
-    with NamedTemporaryFile(dir="/tmp") as fasta_file, \
-            NamedTemporaryFile(dir="/tmp") as sequence_file:
-        fasta_file.write((">query\n%s" % sequence.upper()).encode())
-        fasta_file.flush()
-
-        sequence_file.write(("".join(seq_strings)).encode())
-        sequence_file.flush()
+    # Use a temporary file for the query sequence only
+    with NamedTemporaryFile(dir="/tmp") as query_file:
+        query_file.write((">query\n%s" % sequence.upper()).encode())
+        query_file.flush()
 
         # Set up the FASTA arguments
-        fasta_arguments = [fasta_binary, "-m", "8"]
-        if e_val:
-            fasta_arguments.extend(["-E", e_val])
-        fasta_arguments.extend([fasta_file.name, sequence_file.name])
+        fasta_arguments = [FASTA_BINARY, "-m", "8"]
+        if e_value:
+            fasta_arguments.extend(["-E", str(e_value)])
+        fasta_arguments.extend([query_file.name, db_file])
 
         # Run FASTA
         res = subprocess.check_output(fasta_arguments, stderr=subprocess.STDOUT).decode()
@@ -536,7 +618,7 @@ FROM "Entity" as entity
                             'q.end': int(cols[7]), 's.start': int(cols[8]), 's.end': int(cols[9]),
                             'e-value': Decimal(cols[10]), 'bit_score': Decimal(cols[11])})
 
-    return jsonify(results)
+    return results
 
 
 @search_endpoints.route('/instant')
@@ -587,7 +669,7 @@ def instant():
     with PostgresConnection() as cur:
         try:
             cur.execute(instant_query_one, [term, term, term])
-        except psycopg2.ProgrammingError:
+        except psycopg.errors.ProgrammingError:
             if configuration['debug']:
                 raise
             return [{"label": "Instant search temporarily offline.", "value": "error",
@@ -618,12 +700,13 @@ def instant():
 
         debug = {}
         if configuration['debug']:
-            debug['query1'] = cur.query
+            debug['query1'] = {'query': instant_query_one, 'params': [term, term, term]}
 
         # Second query
         try:
+            cur.execute("SELECT set_limit(.5)")
             cur.execute(instant_query_two, [term, term, term, term])
-        except psycopg2.ProgrammingError:
+        except psycopg.errors.ProgrammingError:
             if configuration['debug']:
                 raise
             return [{"label": "Instant search temporarily offline.", "value": "error",
@@ -651,7 +734,7 @@ def instant():
 
                 result.append(res)
         if configuration['debug']:
-            debug['query2'] = cur.query
+            debug['query2'] = {'query': instant_query_two, 'params': [term, term, term, term]}
             result.append({"debug": debug})
 
     def needs_remove(negated_term_list, check_result):

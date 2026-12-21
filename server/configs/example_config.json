@@ -33,6 +33,10 @@
     "metabolomics_entry_directory": "/websites/www/ftp/pub/bmrb/metabolomics/entry_directories/%s",
     "local-ips": ["127.0.0.1", "your.sub.net"],
     "secret_key": "CHANGE_ME!",
+    "reboxitory": {
+        "url": "http://reboxitory_host:8100",
+        "timeout": 60
+    },
     "log": {
         "json": "/tmp/api_json_configure.log",
         "request": "/tmp/api_request_configure.log",

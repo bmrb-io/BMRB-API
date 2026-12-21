@@ -4,15 +4,13 @@
 import logging
 import os
 import subprocess
-import time
 import traceback
-from logging.handlers import RotatingFileHandler, SMTPHandler
+from logging.handlers import SMTPHandler
 
 import simplejson
 from flask import Flask, request, jsonify, url_for, render_template
 from flask.json.provider import JSONProvider
 from flask_mail import Mail
-from pythonjsonlogger import jsonlogger
 from werkzeug.exceptions import NotFound
 
 from bmrbapi.exceptions import RequestException, ServerException
@@ -24,9 +22,11 @@ from bmrbapi.views.db_links import db_endpoints
 from bmrbapi.views.dictionary import dictionary_endpoints
 from bmrbapi.views.entry import entry_endpoints
 from bmrbapi.views.internal import internal_endpoints
+from bmrbapi.views.mcp import mcp_endpoints
 from bmrbapi.views.metadata import meta_endpoints
 from bmrbapi.views.molprobity import molprobity_endpoints
 from bmrbapi.views.search import search_endpoints
+from bmrbapi.views.tools import tool_endpoints
 
 # Set up the flask application
 application = Flask(__name__)
@@ -37,6 +37,9 @@ application.register_blueprint(entry_endpoints)
 application.register_blueprint(internal_endpoints)
 application.register_blueprint(dictionary_endpoints)
 application.register_blueprint(meta_endpoints)
+application.register_blueprint(mcp_endpoints)
+# The MCP tools as REST endpoints, /tools/<tool>
+application.register_blueprint(tool_endpoints)
 
 # Set debug if running from command line
 if application.debug:
@@ -48,46 +51,8 @@ if application.debug:
 # Set up paths for imports and such
 local_dir = os.path.dirname(__file__)
 
-# Set up the logging
-
-# First figure out where to log
-request_log_file = os.path.join(local_dir, "logs", "requests.log")
-application_log_file = os.path.join(local_dir, "logs", "application.log")
-request_json_file = os.path.join(local_dir, "logs", "json_requests.log")
-if querymod.configuration.get('log'):
-    if configuration['log'].get('json'):
-        request_json_file = configuration['log']['json']
-    if configuration['log'].get('request'):
-        request_log_file = configuration['log']['request']
-    if configuration['log'].get('application'):
-        application_log_file = configuration['log']['application']
-
-# Set up the standard logger
-app_formatter = logging.Formatter('[%(asctime)s]:%(levelname)s:%(funcName)s: %(message)s')
-application_log = RotatingFileHandler(application_log_file, maxBytes=1048576, backupCount=100)
-application_log.setFormatter(app_formatter)
-application.logger.addHandler(application_log)
+# Set up logging to stderr (captured by Docker)
 application.logger.setLevel(logging.WARNING)
-
-# Set up the request loggers
-
-# Plain text logger
-request_formatter = logging.Formatter('[%(asctime)s]: %(message)s')
-request_log = RotatingFileHandler(request_log_file, maxBytes=1048576, backupCount=100)
-request_log.setFormatter(request_formatter)
-rlogger = logging.getLogger("rlogger")
-rlogger.setLevel(logging.INFO)
-rlogger.addHandler(request_log)
-rlogger.propagate = False
-
-# JSON logger
-json_formatter = jsonlogger.JsonFormatter()
-application_json = RotatingFileHandler(request_json_file, maxBytes=1048576, backupCount=100)
-application_json.setFormatter(json_formatter)
-jlogger = logging.getLogger("jlogger")
-jlogger.setLevel(logging.INFO)
-jlogger.addHandler(application_json)
-jlogger.propagate = False
 
 # Set up the SMTP handler
 if (querymod.configuration.get('smtp')
@@ -164,29 +129,26 @@ def handle_other_errors(error):
         return ServerException(f"Server error. Contact {configuration['smtp']['from_address']}.").to_response()
 
 
-# Set up logging
 @application.before_request
-def log_request():
-    """ Log all requests. """
-
-    try:
-        user_agent = request.headers.get('User-Agent', '?').split()[0]
-    except IndexError:
-        user_agent = '?'
-
-    rlogger.info("%s %s %s %s %s", request.remote_addr, request.method,
-                 request.full_path,
-                 user_agent,
-                 request.headers.get('Application', 'unknown'))
-
-    jlogger.info({"user-agent": request.headers.get('User-Agent'),
-                  "method": request.method, "endpoint": request.endpoint,
-                  "application": request.headers.get('Application'),
-                  "path": request.full_path, "ip": request.remote_addr,
-                  "local": querymod.check_local_ip(), "time": time.time()})
-
-    # Run the custom validator on all requests
+def validate_request():
+    """ Validate all requests. """
     validate_parameters()
+
+
+@application.route('/robots.txt')
+def robots_txt():
+    """ Serves the robots.txt file. """
+    return """
+User-agent: *
+Disallow: /current/entry/*/simulate_hsqc
+Disallow: /v2/entry/*/simulate_hsqc
+Disallow: /current/search/chemical_shifts
+Disallow: /v2/search/chemical_shifts
+Disallow: /current/mcp
+Disallow: /v2/mcp
+Disallow: /current/tools
+Disallow: /v2/tools
+""", 200, {'Content-Type': 'text/plain'}
 
 
 # Show what routes are available, determined programmatically
@@ -238,8 +200,8 @@ def get_status():
             stats[key]['num_chemical_shifts'] = int(pg.fetchone()['reltuples'])
 
     try:
-        stats['version'] = subprocess.check_output(["git", "describe", "--abbrev=0"]).strip()
-    except subprocess.CalledProcessError:
+        stats['version'] = subprocess.check_output(["git", "describe", "--abbrev=0"], stderr=subprocess.DEVNULL).strip()
+    except (subprocess.CalledProcessError, FileNotFoundError):
         with open(os.path.join(os.path.dirname(os.path.realpath(__file__)), 'version.txt'), 'r') as version_file:
             stats['version'] = version_file.read().strip()
 

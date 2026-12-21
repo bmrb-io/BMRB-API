@@ -1,4 +1,5 @@
 import os
+import re
 import subprocess
 import tempfile
 import zlib
@@ -6,6 +7,7 @@ from hashlib import md5
 from time import time as unix_time
 from typing import List, Dict, Union
 
+import avs_rs
 import pynmrstar
 import werkzeug.utils
 from flask import Blueprint, Response, request, jsonify, send_file, make_response
@@ -571,6 +573,119 @@ def simulate_hsqc(entry_id):
             return response
 
 
+AVS_TAGS = ["Assembly_ID", "Entity_assembly_ID", "Entity_ID", "Comp_index_ID", "Comp_ID",
+            "Comp_overall_assignment_score", "Comp_typing_score", "Comp_SRO_score",
+            "Comp_1H_shifts_analysis_status", "Comp_13C_shifts_analysis_status",
+            "Comp_15N_shifts_analysis_status"]
+
+
+def run_avs(entry_id: str, entry: pynmrstar.Entry, chain_id: str = None) -> dict:
+    """ Runs AVS (avs_rs, the Rust port of validate_assignments_31.pl) on an entry, and
+    returns the residues it finds anomalous or suspicious as a loop in JSON form, or
+    {"error": ...} if it failed. AVS writes 1 as every residue's Entity_assembly_ID; given
+    chain_id, for an entry that holds the shifts of that one chain, it is written instead,
+    and the residues AVS finds mistyped, which it otherwise leaves out, are returned too. """
+
+    try:
+        if chain_id is None:
+            star = avs_rs.reports(entry_id, avs_rs.entry_text(entry), ("Anomalous", "Suspicious"))[1]
+        else:
+            star = avs_rs.entry_reports(entry, ("Mistyped", "Anomalous", "Suspicious")).star
+        # The report's three loops all have the category _AVS_analysis, which pynmrstar
+        # doesn't allow in one saveframe: the first is the one with a row for each residue.
+        # It is left out when there are no such residues.
+        residues = re.search(r"^loop_\n.*?^stop_$", star, re.S | re.M)
+        if residues:
+            loop = pynmrstar.Loop.from_string(residues.group(0)).filter(AVS_TAGS)
+        else:
+            loop = pynmrstar.Loop.from_scratch("AVS_analysis")
+            loop.add_tag(AVS_TAGS)
+    except (ValueError, KeyError, IndexError, AttributeError, pynmrstar.exceptions.ParsingError,
+            pynmrstar.exceptions.InvalidStateError):
+        return {'error': "AVS failed to run on this entry."}
+    loop.category = "AVS_analysis"
+    if chain_id is not None:
+        chain_column = AVS_TAGS.index("Entity_assembly_ID")
+        for row in loop.data:
+            row[chain_column] = chain_id
+    return loop.get_json(serialize=False)
+
+
+def avs_entry_for(entry: pynmrstar.Entry, saveframe: pynmrstar.Saveframe, cs_loop: pynmrstar.Loop,
+                  rows: List[list]) -> pynmrstar.Entry:
+    """ An entry for AVS with the given rows of one chemical shift loop as its only
+    shifts: the assembly and entity saveframes of the entry, and a copy of the loop's
+    saveframe with those rows. """
+
+    reduced = pynmrstar.Entry.from_scratch(entry.entry_id)
+    for other in entry:
+        if other.category in ("assembly", "entity"):
+            reduced.add_saveframe(other)
+    shifts = pynmrstar.Saveframe.from_scratch(saveframe.name, saveframe.tag_prefix)
+    shifts.add_tags([[tag[0], tag[1]] for tag in saveframe.tags])
+    chain_loop = pynmrstar.Loop.from_scratch(cs_loop.category)
+    chain_loop.add_tag(cs_loop.get_tag_names())
+    chain_loop.data = [list(row) for row in rows]
+    shifts.add_loop(chain_loop)
+    reduced.add_saveframe(shifts)
+    return reduced
+
+
+def run_panav(cs_loop: pynmrstar.Loop) -> dict:
+    """ Runs PANAV on a chemical shift loop, and returns its parsed result, or
+    {"error": ...} if it failed. """
+
+    with tempfile.NamedTemporaryFile(dir="/dev/shm") as chem_shifts:
+        chem_shifts.write(str(cs_loop).encode())
+        chem_shifts.flush()
+
+        panav_location = os.path.join(querymod.SUBMODULE_DIR, "panav/panav.jar")
+        try:
+            res = subprocess.check_output(["java", "-cp", panav_location, "CLI", "-f", "star", "-i",
+                                           chem_shifts.name], stderr=subprocess.STDOUT)
+            # There is a -j option that produces a somewhat usable JSON...
+            return panav_parser(res)
+        except (subprocess.CalledProcessError, ServerException, ValueError, IndexError):
+            return {"error": "PANAV failed on this entry."}
+
+
+def protein_chains(entry: pynmrstar.Entry, cs_loop: pynmrstar.Loop) -> List[tuple]:
+    """ The protein chains of a chemical shift loop, for PANAV and AVS, which are only
+    for proteins: [(Entity_assembly_ID, the chain's rows)], in the order the loop has
+    them. A chain whose entity is known not to be a polypeptide is left out. """
+
+    tags = [tag.lower() for tag in cs_loop.get_tag_names()]
+
+    def column(name):
+        name = (cs_loop.category + "." + name).lower()
+        return tags.index(name) if name in tags else None
+
+    chain_column, entity_column = column("Entity_assembly_ID"), column("Entity_ID")
+    if chain_column is None:
+        return [(".", list(cs_loop.data))] if cs_loop.data else []
+
+    polymer_types = {}
+    for saveframe in entry.get_saveframes_by_category("entity"):
+        entity_id = saveframe.get_tag("ID")
+        polymer_type = saveframe.get_tag("Polymer_type")
+        entity_type = saveframe.get_tag("Type")
+        if entity_id:
+            polymer_types[str(entity_id[0])] = (str(entity_type[0]).lower() if entity_type else "",
+                                                str(polymer_type[0]).lower() if polymer_type else "")
+
+    def is_protein(entity_id) -> bool:
+        entity_type, polymer_type = polymer_types.get(str(entity_id), ("", ""))
+        if polymer_type not in ("", ".", "?"):
+            return polymer_type.startswith("polypeptide")
+        return entity_type in ("", ".", "?", "polymer")
+
+    chains = {}
+    for row in cs_loop.data:
+        chains.setdefault(str(row[chain_column]), []).append(row)
+    return [(chain_id, rows) for chain_id, rows in chains.items()
+            if entity_column is None or is_protein(rows[0][entity_column])]
+
+
 @entry_endpoints.route('/entry/<entry_id>/validate')
 def validate_entry(entry_id):
     """ Returns the validation report for the given entry. """
@@ -580,61 +695,49 @@ def validate_entry(entry_id):
     except StopIteration:
         raise RequestException("Entry '%s' does not exist in the public database." % entry_id)
 
-    result = {entry_id: {'avs': {}}}
-    # Put the chemical shift loop in a file
-    with tempfile.NamedTemporaryFile(dir="/dev/shm") as star_file:
-        star_file.write(str(entry).encode())
-        star_file.flush()
+    cs_loops = entry.get_loops_by_category("atom_chem_shift")
 
-        avs_location = os.path.join(querymod.SUBMODULE_DIR, "avs/validate_assignments_31.pl")
-        res = subprocess.check_output([avs_location, entry_id, "-nitrogen", "-fmean",
-                                       "-aromatic", "-std", "-anomalous", "-suspicious",
-                                       "-star_output", star_file.name])
+    # AVS on the entry as a whole. It files every shift under its entity, residue and atom, so with
+    # more than one shift list (or more than one chain of an entity) it checks the first value it
+    # was given for each atom: "avs_lists" below has a run for each chain of each list.
+    result = {entry_id: {'avs': run_avs(entry_id, entry)}}
 
-        error_loop = pynmrstar.Entry.from_string(res.decode())
-        try:
-            error_loop = error_loop.get_loops_by_category("_AVS_analysis_r")[0]
-            error_loop = error_loop.filter(["Assembly_ID", "Entity_assembly_ID",
-                                            "Entity_ID", "Comp_index_ID",
-                                            "Comp_ID",
-                                            "Comp_overall_assignment_score",
-                                            "Comp_typing_score",
-                                            "Comp_SRO_score",
-                                            "Comp_1H_shifts_analysis_status",
-                                            "Comp_13C_shifts_analysis_status",
-                                            "Comp_15N_shifts_analysis_status"])
-            error_loop.category = "AVS_analysis"
-
-            # Modify the chemical shift loops with the new data
-            shift_lists = entry.get_loops_by_category("atom_chem_shift")
-            for loop in shift_lists:
-                loop.add_tag(["AVS_analysis_status", "PANAV_analysis_status"])
-                for row in loop.data:
-                    row.extend(["Consistent", "Consistent"])
-
-            result[entry_id]["avs"] = error_loop.get_json(serialize=False)
-        except IndexError:
-            result[entry_id]["avs"] = {'error': "AVS failed to run on this entry."}
+    if cs_loops:
+        result[entry_id]["avs_lists"] = {}
+    position = 0
+    for saveframe in entry:
+        for cs_loop in saveframe.loops:
+            if cs_loop.category.lower() != "_atom_chem_shift":
+                continue
+            chains = {}
+            for chain_id, rows in protein_chains(entry, cs_loop):
+                chains[chain_id] = run_avs(entry_id, avs_entry_for(entry, saveframe, cs_loop, rows), chain_id)
+            result[entry_id]["avs_lists"][position] = {"chains": chains}
+            position += 1
 
     # PANAV
-    # For each chemical shift loop
-    for pos, cs_loop in enumerate(entry.get_loops_by_category("atom_chem_shift")):
-
-        # There is at least one chem shift saveframe for this entry
+    if cs_loops:
+        # There is at least one chem shift saveframe for this entry. This must be
+        # created once, before the loop: creating it per loop kept only the last
+        # shift list's result.
         result[entry_id]["panav"] = {}
-        # Put the chemical shift loop in a file
-        with tempfile.NamedTemporaryFile(dir="/dev/shm") as chem_shifts:
-            chem_shifts.write(str(cs_loop).encode())
-            chem_shifts.flush()
 
-            panav_location = os.path.join(querymod.SUBMODULE_DIR, "panav/panav.jar")
-            try:
-                res = subprocess.check_output(["java", "-cp", panav_location, "CLI", "-f", "star", "-i",
-                                               chem_shifts.name], stderr=subprocess.STDOUT)
-                # There is a -j option that produces a somewhat usable JSON...
-                result[entry_id]["panav"][pos] = panav_parser(res)
-            except subprocess.CalledProcessError:
-                result[entry_id]["panav"][pos] = {"error": "PANAV failed on this entry."}
+    # For each chemical shift loop
+    for pos, cs_loop in enumerate(cs_loops):
+        # The whole list, as always. PANAV reads only the residue numbers, so if the list
+        # has more than one chain, this result mixes them: "chains" has one for each.
+        whole = run_panav(cs_loop)
+        chains = protein_chains(entry, cs_loop)
+        if len(chains) == 1 and len(chains[0][1]) == len(cs_loop.data):
+            whole["chains"] = {chains[0][0]: {key: value for key, value in whole.items()}}
+        else:
+            whole["chains"] = {}
+            for chain_id, rows in chains:
+                chain_loop = pynmrstar.Loop.from_scratch(cs_loop.category)
+                chain_loop.add_tag(cs_loop.get_tag_names())
+                chain_loop.data = rows
+                whole["chains"][chain_id] = run_panav(chain_loop)
+        result[entry_id]["panav"][pos] = whole
 
     return jsonify(result)
 

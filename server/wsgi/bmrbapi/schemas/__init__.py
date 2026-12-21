@@ -2,11 +2,13 @@ from flask import request
 from marshmallow import Schema
 
 from bmrbapi.exceptions import ServerException, RequestException
+from bmrbapi.schemas.tools import *
 from bmrbapi.schemas.db_links import *
 from bmrbapi.schemas.default import *
 from bmrbapi.schemas.dictionary import *
 from bmrbapi.schemas.entry import *
 from bmrbapi.schemas.internal import *
+from bmrbapi.schemas.mcp import *
 from bmrbapi.schemas.metadata import *
 from bmrbapi.schemas.molprobity import *
 from bmrbapi.schemas.search import *
@@ -38,6 +40,10 @@ class CatchAll(Schema):
 
 
 class GetStatus(Schema):
+    pass
+
+
+class RobotsTxt(Schema):
     pass
 
 

@@ -1,20 +1,23 @@
-wheel==0.40.0
-flask==2.3.2
-psycopg2-binary==2.9.6
-simplejson==3.19.1
-python-json-logger==2.0.4
-flask-cors==5.0.0
-redis==4.5.5
-gitpython==3.1.43
-Flask-Mail==0.9.1
-pynmrstar==3.3.2
-pybmrb==3.0.8
-requests==2.32.3
-marshmallow==3.19.0
-marshmallow_enum==1.5.1
-pybtex==0.24.0
+wheel
+setuptools
+flask==3.1.3
+psycopg[binary]==3.3.3
+psycopg_pool==3.3.0
+simplejson==3.20.2
+flask-cors==6.0.2
+redis==7.4.0
+gitpython==3.1.46
+Flask-Mail==0.10.0
+pynmrstar==3.6.2
+pybmrb==3.0.9
+# AVS, for /entry/<id>/validate: the Rust port, in the rust branch of the AVS repository. Building it needs cargo.
+# It's pinned to a commit so that changing it here rebuilds this layer of the image; a branch name would not.
+avs_rs @ git+https://github.com/bmrb-io/AVS.git@d178303568ddbb228edd38ff68e4847075fe75e2#subdirectory=avs_rs
+requests>=2.32.3,<=3
+marshmallow==4.2.4
+pybtex==0.26.1
 # For iNext loading
-pandas==2.2.3
-xlrd==2.0.1
+pandas==3.0.2
+xlrd==2.0.2
 # For XML generation
-lxml==4.9.2
+lxml==6.0.2

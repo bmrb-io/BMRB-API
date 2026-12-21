@@ -7,3 +7,9 @@
 **/env
 **/virtual_env
 
+# setup_virtualenv.sh creates venv/, and old ones get kept alongside it. Neither belongs in the
+#  image (it installs its own packages), and sending them is slow from network storage.
+**/venv
+**/venv_*
+**/__pycache__
+**/*.pyc
