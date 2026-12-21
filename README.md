@@ -286,6 +286,40 @@ The information returned:
 
 Example: [Experiments for entry bmse000001](https://api.bmrb.io/v2/entry/bmse000001/experiments)
 
+#### Validate the chemical shift assignments of an entry (GET)
+
+**/entry/$entry_id/validate**
+
+Runs two assignment validation tools on the entry and returns their results:
+[AVS](https://doi.org/10.1021/ac0490206) (Moseley et al., 2004) and
+[PANAV](https://doi.org/10.1007/s10858-010-9407-y) (Wang et al., 2010). Both are
+meant for proteins. `$entry_id` may also be the key returned by the
+[store entry](#store-entry-post) endpoint, to validate a file of your own.
+
+The result is keyed by the entry ID, and has two parts:
+
+* `avs` - The residues AVS finds suspicious or anomalous, as a loop (`tags` and
+`data`) with one row per residue: its overall, typing and SRO scores and the
+status of its 1H, 13C and 15N shifts. Residues that are not listed are consistent.
+If AVS could not run, `avs` instead holds an `error` message.
+* `panav` - One result for each assigned chemical shift list of the entry, keyed
+by the position of the list in the entry, counted from 0 (`"0"` is the first
+`_Atom_chem_shift` loop). Entries without chemical shifts have no `panav` key.
+Each result holds:
+  * `offsets` - The referencing offsets PANAV detects for `CO`, `CA`, `CB` and
+  `N`, in ppm, to be added to the shifts to correct them.
+  * `deviants` and `suspicious` - The assignments PANAV flags, each with
+  `residue_number`, `residue_name`, `atom` and `chemical_shift_value`.
+  * `text` - PANAV's own output, unparsed.
+
+  If PANAV failed on a list, its result instead holds an `error` message.
+
+PANAV reads only the residue numbers of a shift list, not its chains. For a list
+with the shifts of more than one chain, its offsets and flagged residues are
+therefore not reliable.
+
+Example: [Validation of entry 15000](https://api.bmrb.io/v2/entry/15000/validate)
+
 #### Get tag enumerations (GET)
 
 **/enumerations/$tag_name[?term=$search_term]**

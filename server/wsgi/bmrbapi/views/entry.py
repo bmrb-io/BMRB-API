@@ -617,11 +617,16 @@ def validate_entry(entry_id):
             result[entry_id]["avs"] = {'error': "AVS failed to run on this entry."}
 
     # PANAV
-    # For each chemical shift loop
-    for pos, cs_loop in enumerate(entry.get_loops_by_category("atom_chem_shift")):
-
-        # There is at least one chem shift saveframe for this entry
+    cs_loops = entry.get_loops_by_category("atom_chem_shift")
+    if cs_loops:
+        # There is at least one chem shift saveframe for this entry. This must be
+        # created once, before the loop: creating it per loop kept only the last
+        # shift list's result.
         result[entry_id]["panav"] = {}
+
+    # For each chemical shift loop
+    for pos, cs_loop in enumerate(cs_loops):
+
         # Put the chemical shift loop in a file
         with tempfile.NamedTemporaryFile(dir="/dev/shm") as chem_shifts:
             chem_shifts.write(str(cs_loop).encode())
