@@ -311,12 +311,17 @@ Each result holds:
   * `deviants` and `suspicious` - The assignments PANAV flags, each with
   `residue_number`, `residue_name`, `atom` and `chemical_shift_value`.
   * `text` - PANAV's own output, unparsed.
+  * `chains` - The same four values for each protein chain of the list on its
+  own, keyed by `Entity_assembly_ID`.
 
-  If PANAV failed on a list, its result instead holds an `error` message.
+  If PANAV failed on a list or on a chain, that result instead holds an `error`
+  message.
 
 PANAV reads only the residue numbers of a shift list, not its chains. For a list
-with the shifts of more than one chain, its offsets and flagged residues are
-therefore not reliable.
+with the shifts of more than one chain, the values for the list as a whole mix
+the chains and are not reliable: use those in `chains`. For a list with one
+chain the two are the same. Chains that are not polypeptides are left out of
+`chains`.
 
 Example: [Validation of entry 15000](https://api.bmrb.io/v2/entry/15000/validate)
 
