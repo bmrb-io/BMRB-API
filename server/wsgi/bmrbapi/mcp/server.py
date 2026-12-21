@@ -69,7 +69,7 @@ GEOMETRY_INSTRUCTIONS = """\
 structures of a BMRB entry; count_nh_pi_contacts and residue_exposure_stats for statistics over a \
 set of PDB chains; query_structure_geometry for anything else, as one SQL query over a database \
 that holds, for each structure: secondary structure and solvent exposure per residue; aromatic \
-rings; interactions (hydrogen bonds, salt bridges, metal sites, disulfides, X-H...pi, cation-pi); \
+rings; interactions (hydrogen bonds, salt bridges, metal sites, disulfides, X-H...pi, C-H...pi, cation-pi); \
 side-chain groups with their exposure and nearest neighbours, chi angles and rotamers, \
 protonation states; for every proton, ring-current factors, the electric field along its bond \
 and calibrations that turn them into ppm; NMR ensembles (per-residue spread, order parameters of \

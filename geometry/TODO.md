@@ -91,8 +91,10 @@ with E^2 terms (E); Markley 1998 pseudo-atoms (H). Every paper asked for is in h
 - [x] (F) Load BMRB's measured order parameters (Order_param loops): `bmrb_order_parameters`.
 - [ ] (F) The API's MCP tools (server/.../mcp/semantics.py) report pH as deposited: bring them in
       step with bmrb_shift_lists.ph? Ask the user.
-- [ ] (C) C-H…π by Brandl et al. 2001 (Decisions, (C)): open choices on the amide, carboxylate and
-      guanidinium planes, and whether occupancy/B filter or are columns.
+- [x] (C) C-H…π by Brandl et al. 2001 (Decisions, (C)), 2026-12-21: `ch_pi` for the amide,
+      carboxylate and guanidinium planes (conjugated atoms: this project's choice, the paper
+      names none), `h_offset` for every X-H...pi row. Occupancy/B: neither filter nor column yet
+      (no per-atom occupancy or B is kept; with the altloc/occupancy columns of SCIENCE §4).
 - [-] (B+C) Every assembly that lists the chain, tagged with assembly_id: not done, by the user's
       decision of 2026-12-21 (keep the first assembly, documented).
 - [ ] (E) Formal charges for metals, ligands and modified residues from the CCD; water only with
@@ -961,14 +963,12 @@ The user's decisions on SCIENCE.md's improvements (2026-12-21), none started yet
       point-dipole heme model of Shulman et al.; neither is here to check).
 - [ ] (E) Heme macrocycle ring current from a published model (the paper needed).
 - [ ] (E) Rings of non-standard protein residues (PTR, ...) through ligand_rings.
-- [ ] (C) C-H...pi contacts, Brandl et al. 2001 criteria (check against the paper), as a new
-      `interactions` kind at loose cutoffs. Partly done (2026-12-21): `xh_pi` rows already hold
-      C-H...pi to protein rings at this project's own loose cutoffs (C...centroid 4.5 Å, angle
-      120°); added `h_offset` (the H's in-plane offset), to which the projection limits recorded
-      from the paper on 2026-12-10 apply (1.2 Å six-membered, 1.0 Å five-membered). Blocked:
-      Brandl's distance and angle criteria were not written down and the paper is not in the repo
-      (needed to check them and to document a Brandl selection); the amide, carboxylate and
-      guanidinium pi-acceptors wait on the open choice of their planes (Decisions, (C)).
+- [x] (C) C-H...pi contacts, Brandl et al. 2001 criteria, checked against the paper
+      (10.1006/jmbi.2000.4473, Methods p. 374) on 2026-12-21: d(C-X) <= 4.5 Å and C-H...X >= 120°
+      are the stored cutoffs already (the README called them this project's own: corrected);
+      d(Hp-X) < 1.2 Å (Arg, Phe, Tyr, Trp-6) or < 1.0 Å (Asn, Gln, Asp, Glu, His, Trp-5) is a
+      WHERE on `h_offset`; new kind `ch_pi` for the amide, carboxylate and guanidinium planes.
+      Needs a re-ingest (PIPELINE_VERSION at merge).
 - [x] (G) `bond_order.s2_distinct`: S² over pairs of different models, next to `s2` (needs a
       re-ingest: the PIPELINE_VERSION bump at merge).
 - [x] (F) Random coil: Schwarzinger et al. as a second source (2026-12-21). Base values from

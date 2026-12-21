@@ -17,7 +17,7 @@ from reboxitory.stages import interactions
 
 DATA = Path(__file__).parent / 'data'
 BC = DATA / 'bc-interactions'
-SYMMETRIC_KINDS = ('hbond', 'salt_bridge', 'covalent', 'disulfide', 'xh_pi', 'cation_pi')
+SYMMETRIC_KINDS = ('hbond', 'salt_bridge', 'covalent', 'disulfide', 'xh_pi', 'ch_pi', 'cation_pi')
 
 
 def _path(pdb_id: str) -> Path:
@@ -205,6 +205,19 @@ def test_pi():
             assert r['h_offset'] <= r['h_distance'] + 1e-9 and abs(r['h_offset'] - r['offset']) <= 1.1
     assert any(r['h_offset'] is not None for r in pi)
     assert any(r['a_element'] == 'C' and r['a_role'] == 'xh' and r['a_h_atom'] for r in rows('4HHB', 'xh_pi'))
+    # C-H to the amide, carboxylate and guanidinium planes of Brandl et al. 2001: carbon donors only, the
+    #  plane's name on the ring side, and the same measures as xh_pi
+    ch = rows('4HHB', 'ch_pi')
+    assert {r['b_atom'] for r in ch if not r['mirror']} == {'AMIDE', 'CARBOXYLATE', 'GUANIDINIUM'}
+    for r in ch:
+        xh, ring = ('a_', 'b_') if not r['mirror'] else ('b_', 'a_')
+        assert r[xh + 'role'] == 'xh' and r[xh + 'element'] == 'C' and r[ring + 'role'] == 'ring'
+        assert r[ring + 'comp_id'] in {'AMIDE': ('ASN', 'GLN'), 'CARBOXYLATE': ('ASP', 'GLU'),
+                                       'GUANIDINIUM': ('ARG',)}[r[ring + 'atom']]
+        assert r['distance'] <= 4.5 and r['angle'] >= 120 and r['h_offset'] <= r['h_distance']
+    # Brandl's three criteria select some (Tyr CE1-H over an Arg guanidinium, among others)
+    limit = {'GUANIDINIUM': 1.2, 'AMIDE': 1.0, 'CARBOXYLATE': 1.0}
+    assert any(r['h_offset'] < limit[r['b_atom']] for r in ch if not r['mirror'])
     cation = rows('4HHB', 'cation_pi', mirror=False)
     assert cation and all(r['a_atom'] in ('NZ', 'CZ') and r['distance'] <= 7.0 for r in cation)
 

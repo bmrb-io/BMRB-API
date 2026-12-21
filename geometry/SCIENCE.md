@@ -174,8 +174,8 @@ own. Rotamers are 120° bins. Protonation states are templates (deposited) or a 
 - **Keep ambiguity as columns, not decisions**: `acid_could_donate` for Asp/Glu within
   hydrogen-bond distance of an acceptor-only atom (a signature of a protonated acid);
   water-mediated contacts as a kind (`water_bridge`: two polar atoms sharing a water).
-- Add `pi_pi` (ring pairs with centroid distance, interplanar angle and offset stored) and the
-  Brandl et al. (2001) C–H···π measurements (decided).
+- Add `pi_pi` (ring pairs with centroid distance, interplanar angle and offset stored). The
+  Brandl et al. (2001) C–H···π measurements are done (2026-12-21: `ch_pi`, `h_offset`).
 - **Rotamers**: beside χ and the p/t/m letters, add the name and probability from a rotamer
   library, as columns: the backbone-dependent library (Shapovalov & Dunbrack 2011) for a
   probability given φ/ψ, and MolProbity's (Lovell et al. 2000; Top8000) for a name and an outlier

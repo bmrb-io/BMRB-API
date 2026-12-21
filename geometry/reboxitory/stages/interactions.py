@@ -34,6 +34,7 @@ from scipy.spatial import cKDTree
 
 from reboxitory.chemistry import AROMATIC_CH, HEAVY_ATOMS, RINGS
 from reboxitory.columns import B, F, I, S, prefixed
+from reboxitory.geometry import ring_plane
 from reboxitory.stages import EntryStage
 from reboxitory.stages._hetero import (METAL_KIND, POLYMER_KIND, PROTEIN_KIND, WATER_KIND, assembly_subchains,
                                        hetero_copies, hetero_residues, link_key, recorded_pairs, struct_conn)
@@ -58,7 +59,8 @@ PARAMETERS = {
     # X-H...pi: N, O or S to the ring centroid, Å, and (fixed N-H only) the X-H...centroid angle, degrees
     'xh_pi_max': 5.0,
     'xh_pi_min_angle': 90.0,
-    # C-H...pi: C to the ring centroid, Å, and the C-H...centroid angle, degrees
+    # C-H...pi: C to the ring centroid, Å, and the C-H...centroid angle, degrees (Brandl et al. 2001's values,
+    #  Methods p. 374; their third criterion, h_offset, is stored for queries)
     'ch_pi_max': 4.5,
     'ch_pi_min_angle': 120.0,
     # Cation-pi: Lys NZ or Arg CZ to the ring centroid, Å
@@ -87,6 +89,12 @@ CATIONS = {'LYS': ('NZ',), 'ARG': ('NE', 'NH1', 'NH2'), 'HIS': ('ND1', 'NE2')}
 ANIONS = {'ASP': ('OD1', 'OD2'), 'GLU': ('OE1', 'OE2')}
 # The atom standing for the cation in cation-pi
 PI_CATIONS = {'LYS': 'NZ', 'ARG': 'CZ'}
+# The other pi-systems of Brandl et al. 2001 (J Mol Biol 307:357; Table 2 and Methods p. 374: the amide of
+#  Asn/Gln, the carboxylate of Asp/Glu, the guanidinium of Arg), as C-H...pi acceptors (kind ch_pi). The paper
+#  doesn't name the atoms of these planes; these are the conjugated atoms (this project's choice, 2026-12-21)
+PI_GROUPS = {'ASN': ('AMIDE', ('CG', 'OD1', 'ND2')), 'GLN': ('AMIDE', ('CD', 'OE1', 'NE2')),
+             'ASP': ('CARBOXYLATE', ('CG', 'OD1', 'OD2')), 'GLU': ('CARBOXYLATE', ('CD', 'OE1', 'OE2')),
+             'ARG': ('GUANIDINIUM', ('NE', 'CZ', 'NH1', 'NH2'))}
 
 _SIDE = [
     ('label_asym_id', S, 'label_asym_id.'),
@@ -96,13 +104,14 @@ _SIDE = [
     ('ins_code', S, 'Insertion code, or empty.'),
     ('comp_id', S, 'Residue, ligand or ion code (HOH for water).'),
     ('atom', S, 'Atom name: the heavy atom (the donor N/O/S, not its H; for X-H...pi, the X). For the ring of '
-                'xh_pi and cation_pi rows, the ring instead, as rings.ring_name (PHE, TYR, TRP5, TRP6, HIS).'),
+                'xh_pi and cation_pi rows, the ring instead, as rings.ring_name (PHE, TYR, TRP5, TRP6, HIS); '
+                'for the pi-system of ch_pi rows, AMIDE (Asn, Gln), CARBOXYLATE (Asp, Glu) or GUANIDINIUM (Arg).'),
     ('element', S, 'Element ("N", "O", "S", "Zn", ...); null for a ring.'),
     ('kind', S, '"protein", "polymer" (another polymer: nucleic acid), "branched" (oligosaccharide), "ligand", '
                 '"metal" (an ion: a residue of one metal atom; a heme iron is in a "ligand") or "water".'),
     ('operator', S, 'Assembly operator of this copy, as named in the mmCIF.'),
     ('role', S, 'hbond: "donor" or "acceptor"; salt_bridge: "cation" or "anion"; metal: "ligand" (the '
-                'coordinating atom) or "metal"; covalent and disulfide: "bonded"; xh_pi: "xh" or "ring"; '
+                'coordinating atom) or "metal"; covalent and disulfide: "bonded"; xh_pi, ch_pi: "xh" or "ring"; '
                 'cation_pi: "cation" or "ring".'),
     ('h_atom', S, 'The hydrogen of this side, if it has one in the structure: for a donor, its H nearest the '
                   'acceptor (so for an NH2, which of the two); for X-H...pi, its H nearest the centroid; for a '
@@ -119,7 +128,7 @@ _SIDE = [
 _INTERACTION_COLUMNS = (
     [('pdb_id', S, 'PDB ID.'),
      ('assembly_id', S, 'The assembly (chains.assembly_id of side a\'s chain).'),
-     ('kind', S, 'hbond, salt_bridge, metal, covalent, disulfide, xh_pi, cation_pi.')]
+     ('kind', S, 'hbond, salt_bridge, metal, covalent, disulfide, xh_pi, ch_pi, cation_pi.')]
     + prefixed('a_', _SIDE, 'Side a (a protein atom, in its chain\'s reference copy)')
     + prefixed('b_', _SIDE, 'Side b (any atom of the assembly)')
     + [('distance', F, 'Å. hbond: donor to acceptor (heavy atoms); salt_bridge: the closest N...O of the two '
@@ -139,10 +148,10 @@ _INTERACTION_COLUMNS = (
                      'Å (0 = over the centre).'),
        ('theta', F, 'xh_pi, cation_pi: angle between centroid->X (or cation) and the ring normal, degrees (0 = '
                     'straight over the centroid).'),
-       ('h_offset', F, 'xh_pi: in-plane distance from the centroid to the point under the H, Å; null without an H. '
-                       'Brandl et al. 2001 (J Mol Biol 307:357, Methods p. 374) require it <= 1.2 Å for six-membered '
-                       'rings (PHE, TYR, TRP6) and <= 1.0 Å for five-membered ones (HIS, TRP5), with their '
-                       'hydrogens at C-H 1.00 Å (Reduce\'s are at nuclear positions, about 1.09 Å).'),
+       ('h_offset', F, 'xh_pi, ch_pi: in-plane distance from the centre of the pi-system to the point under the '
+                       'H, Å; null without an H. Brandl et al. 2001 (J Mol Biol 307:357, Methods p. 374) require it '
+                       '< 1.2 Å for PHE, TYR, TRP6 and GUANIDINIUM and < 1.0 Å for HIS, TRP5, AMIDE and CARBOXYLATE, '
+                       'with their hydrogens at C-H 1.00 Å (Reduce\'s are at nuclear positions, about 1.09 Å).'),
        ('interchain', B, 'Side b is in another polymer chain, or another copy of the same chain; null when b is '
                          'not a polymer.'),
        ('seq_sep', I, 'b_label_seq_id - a_label_seq_id when both are in the same chain copy; else null.'),
@@ -178,7 +187,9 @@ TABLES = {
             'metal (a protein N, O or S near a metal atom; see metal_coordination for all the partners of a '
             'metal), covalent and disulfide (bonds between residues found by distance, other than the peptide '
             'bond: crosslinks, covalent ligands, glycosylation; recorded says whether the file records them), '
-            'xh_pi (N-H, O-H, S-H, C-H to a protein aromatic ring), cation_pi (Lys NZ or Arg CZ to a ring). '
+            'xh_pi (N-H, O-H, S-H, C-H to a protein aromatic ring), ch_pi (C-H to the other pi-systems of Brandl '
+            'et al. 2001: the Asn/Gln amide, Asp/Glu carboxylate and Arg guanidinium planes, centre and plane of '
+            'their conjugated atoms), cation_pi (Lys NZ or Arg CZ to a ring). '
             'Pairs within one residue are left out. Ligand rings are not included (only protein rings). '
             'Rows are stored generously: %s. Tighten in WHERE. Usual definitions, from the sources checked: '
             'H-bond, Baker & Hubbard (1984) Prog Biophys Mol Biol 44:97: h_distance < 2.5 and angle > 120 '
@@ -186,7 +197,11 @@ TABLES = {
             'config.py cites the sources): hbond distance <= 4.1 (Hubbard & Haider 2001, 3.5 Å, + 0.6), water '
             'bridges 2.5-4.1 (Jiang et al. 2005, widened), salt bridges between charge centres (group_distance) '
             '<= 5.5 (Barlow & Thornton 1983, 4.0 Å, + 1.5), cation-pi <= 6.0 (Gallivan & Dougherty 1999), metal '
-            'coordination <= 3.0 (Harding 2001). Hydrogens: Reduce\'s, or without Reduce (entries.hydrogens = '
+            'coordination <= 3.0 (Harding 2001); C-H...pi, Brandl et al. 2001 (J Mol Biol 307:357, Methods p. '
+            '374): C-H donors (a_role = \'xh\' AND a_element = \'C\') with distance (C to the pi centre) <= 4.5, '
+            'angle (C-H...centre) >= 120, and h_offset < 1.2 (PHE, TYR, TRP6, GUANIDINIUM) or < 1.0 (HIS, TRP5, '
+            'AMIDE, CARBOXYLATE), over kinds xh_pi and ch_pi; they also required occupancy 1.0 and B < 80 Å² '
+            'for every atom, which these rows cannot apply (first alternate conformation, no B). Hydrogens: Reduce\'s, or without Reduce (entries.hydrogens = '
             '"built") only N-H and aromatic C-H: then O-H, S-H, NH3+ rows are heavy-atom rows (h_atom null) and '
             'aliphatic C-H...pi rows are missing. Waters and ligands have no hydrogens: their H-bonds are judged '
             'by the heavy atoms, each water both donor and acceptor. A water-mediated H-bond is two rows sharing '
@@ -220,7 +235,8 @@ TABLES['interactions']['description'] = TABLES['interactions']['description'] % 
     'and angle >= %(hbond_min_dha)g; salt_bridge: distance or group_distance <= %(salt_bridge_max)g Å; metal: '
     'distance <= %(metal_max)g Å; covalent: distance <= the two covalent radii (gemmi, from Cordero et al. 2008 '
     'Dalton Trans 2832) + %(covalent_tolerance)g Å; xh_pi: X to centroid <= %(xh_pi_max)g Å (fixed N-H also angle '
-    '>= %(xh_pi_min_angle)g), C-H: <= %(ch_pi_max)g Å and angle >= %(ch_pi_min_angle)g; cation_pi: distance <= '
+    '>= %(xh_pi_min_angle)g), C-H: <= %(ch_pi_max)g Å and angle >= %(ch_pi_min_angle)g (Brandl\'s own two); ch_pi '
+    'as C-H xh_pi; cation_pi: distance <= '
     '%(cation_pi_max)g Å' % PARAMETERS)
 
 
@@ -251,6 +267,7 @@ class Block:
     disulfide: set = field(default_factory=set)  # atom indices of Cys SG in a disulfide
     groups: list = field(default_factory=list)  # (role, residue index, atom indices, ambiguity)
     rings: list = field(default_factory=list)  # (residue index, ring name, centroid, normal)
+    pi_groups: list = field(default_factory=list)  # the same for PI_GROUPS (C-H donors only)
     xh: list = field(default_factory=list)  # atom indices of X-H sites for X-H...pi
     pi_cations: list = field(default_factory=list)  # atom indices
     center: np.ndarray = None
@@ -431,6 +448,10 @@ def polymer_block(data, chain, elements: list) -> Block:
         if residue.name in RINGS:
             for ring in residue_rings(residue):
                 block.rings.append((residue_index, ring['ring_name'], ring['centroid'], ring['normal']))
+        if residue.name in PI_GROUPS and all(n in index for n in PI_GROUPS[residue.name][1]):
+            group_name, names = PI_GROUPS[residue.name]
+            centroid, normal, _ = ring_plane(np.array([residue.atoms[n] for n in names]))
+            block.pi_groups.append((residue_index, group_name, centroid, normal))
         # X-H sites: every heavy atom with an H (N, O, S, C), and hydroxyls and thiols without one
         for name, atom in index.items():
             element = block.elements[atom]
@@ -726,8 +747,8 @@ def _salt_bridges(rows: _Rows, home: _Placed, other: _Placed, same_copy: bool):
 
 
 def _xh_ring(rows, x_block, x_atom, x_xyz, hs, x_copy, ring, ring_block, ring_xyz, normal, ring_copy, same_copy,
-             x_is_a):
-    """ One X-H...pi row, if it meets the criteria. """
+             x_is_a, kind='xh_pi'):
+    """ One X-H...pi row (or ch_pi, to a PI_GROUPS plane), if it meets the criteria. """
 
     p = PARAMETERS
     if x_atom in x_block.disulfide:
@@ -753,7 +774,7 @@ def _xh_ring(rows, x_block, x_atom, x_xyz, hs, x_copy, ring, ring_block, ring_xy
     ring_side = rows.side('b_' if x_is_a else 'a_', ring_block, None, ring_copy, 'ring', residue_index=residue_index,
                           atom_name=ring_name)
     a, b = (x_side, ring_side) if x_is_a else (ring_side, x_side)
-    rows.add('xh_pi', a, b, same_copy, mirror=not x_is_a, h_distance=h_distance, angle=angle, h_offset=h_offset,
+    rows.add(kind, a, b, same_copy, mirror=not x_is_a, h_distance=h_distance, angle=angle, h_offset=h_offset,
              **measures)
 
 
@@ -810,6 +831,34 @@ def _pi(rows: _Rows, home: _Placed, other: _Placed, same_copy: bool):
                     continue
                 _cation_ring(rows, ob, j, ob.coords[j], other.copy, ring, hb, centroids[r], normals[r], home.copy,
                              same_copy, False)
+    _ch_groups(rows, home, other, same_copy)
+
+
+def _ch_groups(rows: _Rows, home: _Placed, other: _Placed, same_copy: bool):
+    """ C-H...pi to the amide, carboxylate and guanidinium planes (kind ch_pi), both ways round. """
+
+    hb, ob = home.block, other.block
+    reach = PARAMETERS['ch_pi_max']
+    home_ch = [i for i in hb.xh if hb.elements[i] == 'C']
+    if ob.pi_groups and home_ch:
+        tree = ob.tree('pi_groups', lambda: (np.array([g[2] for g in ob.pi_groups]), np.arange(len(ob.pi_groups))))
+        for k, g in _pairs(tree, home.coords[home_ch], reach):
+            i, group = home_ch[k], ob.pi_groups[g]
+            if same_copy and hb.res[i] == group[0]:
+                continue
+            _xh_ring(rows, hb, i, home.coords[i], home.h(i), home.copy, group, ob, group[2], group[3], other.copy,
+                     same_copy, True, kind='ch_pi')
+    other_ch = [j for j in ob.xh if ob.elements[j] == 'C']
+    if hb.pi_groups and other_ch:
+        centroids = home.move(np.array([g[2] for g in hb.pi_groups]))
+        normals = np.array([g[3] for g in hb.pi_groups]) @ home.rotation.T
+        ch_tree = ob.tree('ch', lambda: (ob.coords[other_ch], np.array(other_ch)))
+        for r, j in _pairs(ch_tree, centroids, reach):
+            group = hb.pi_groups[r]
+            if same_copy and ob.res[j] == group[0]:
+                continue
+            _xh_ring(rows, ob, j, ob.coords[j], ob.hydrogens.get(j, []), other.copy, group, hb, centroids[r],
+                     normals[r], home.copy, same_copy, False, kind='ch_pi')
 
 
 # ----------------------------------------------------------------------------------------------------------

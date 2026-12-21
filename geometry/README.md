@@ -559,10 +559,17 @@ hydrogens standing in for Reduce's.
 - Salt bridges are between protein groups only (no ligand phosphates or carboxylates, no nucleic
   acids), and His is always listed as a possible cation: check `ambiguity` (`his_neutral`,
   `his_tautomer`).
-- The C–H···π criteria are this project's own choice, not a published definition *(planned:
-  Brandl et al. 2001)*; `h_offset` (the H's in-plane offset from the centroid) is stored for
-  Brandl's projection limit (1.2 Å for six-membered rings, 1.0 Å for five-membered). There is no
-  π–π stacking kind, and ligand rings are not ring partners.
+- C–H···π follows Brandl et al. 2001: C–H to aromatic rings in `xh_pi`, C–H to the Asn/Gln
+  amide, Asp/Glu carboxylate and Arg guanidinium planes in `ch_pi`, both stored at Brandl's
+  distance (C to the centre ≤ 4.5 Å) and angle (≥ 120°). Their third criterion is a `WHERE` on
+  `h_offset` (the H's in-plane offset: < 1.2 Å for Phe, Tyr, Trp-6, Arg; < 1.0 Å for His, Trp-5,
+  amide, carboxylate); the table description has the full recipe. The paper doesn't say which
+  atoms define the amide, carboxylate and guanidinium planes: the conjugated ones are used (Asn
+  CG, OD1, ND2; Arg NE, CZ, NH1, NH2; ...), centred on their mean, as the rings are, where Brandl
+  used the centre of mass. Their rule of occupancy 1.0 and B < 80 Å² for every atom can't be
+  applied (no per-atom occupancy or B is stored; SCIENCE §4). Hydrogens are Reduce's at nuclear
+  positions (C–H about 1.09 Å; Brandl's HGEN put them at 1.00 Å), and without Reduce only
+  aromatic C–H have one. There is no π–π stacking kind, and ligand rings are not ring partners.
 - `covalent` is distance within the covalent radii plus 0.4 Å: in poorly refined models it also
   catches clashes. `recorded = false` rows need a look before being called crosslinks.
 
