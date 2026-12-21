@@ -343,7 +343,7 @@ class TestValidation(unittest.TestCase):
 class TestCallLimit(McpTestCase):
 
     def test_limit(self):
-        with mock.patch.dict(configuration, {'mcp': {'max_concurrent_calls': 1}}):
+        with mock.patch.dict(configuration, {'mcp': {'max_concurrent_calls': 1, 'max_wait': 0}}):
             with database.call_slot():
                 with self.assertRaises(database.ServerBusy):
                     with database.call_slot():
@@ -356,11 +356,49 @@ class TestCallLimit(McpTestCase):
                 pass
 
     def test_busy_is_a_tool_error(self):
-        with mock.patch.dict(configuration, {'mcp': {'max_concurrent_calls': 1}}):
+        with mock.patch.dict(configuration, {'mcp': {'max_concurrent_calls': 1, 'max_wait': 0}}):
             with database.call_slot():
                 result = self.call('test_echo', {'word': 'a'})['result']
         self.assertTrue(result['isError'])
         self.assertIn('try again', result['content'][0]['text'])
+
+    def test_waits_for_a_slot(self):
+        with mock.patch.dict(configuration, {'mcp': {'max_concurrent_calls': 1, 'max_wait': 5}}):
+            first = database.call_slot()
+            first.__enter__()
+            # Released by the third try
+            tries = []
+
+            def sleep(seconds):
+                tries.append(connections._redis.zcard('mcp:waiting_calls'))
+                if len(tries) == 3:
+                    first.__exit__(None, None, None)
+            with mock.patch('bmrbapi.mcp.database.time.sleep', sleep):
+                with database.call_slot():
+                    self.assertEqual(connections._redis.zcard('mcp:active_calls'), 1)
+            self.assertEqual(tries, [1, 1, 1])
+        self.assertEqual(connections._redis.zcard('mcp:active_calls'), 0)
+        self.assertEqual(connections._redis.zcard('mcp:waiting_calls'), 0)
+
+    def test_gives_up_waiting(self):
+        with mock.patch.dict(configuration, {'mcp': {'max_concurrent_calls': 1, 'max_wait': 0.25}}):
+            with database.call_slot():
+                started = time.monotonic()
+                with self.assertRaises(database.ServerBusy):
+                    with database.call_slot():
+                        pass
+                self.assertGreaterEqual(time.monotonic() - started, 0.25)
+                self.assertEqual(connections._redis.zcard('mcp:waiting_calls'), 0)
+                self.assertEqual(connections._redis.zcard('mcp:active_calls'), 1)
+
+    def test_only_so_many_wait(self):
+        connections._redis.zadd('mcp:waiting_calls', {'another': time.time()})
+        with mock.patch.dict(configuration, {'mcp': {'max_concurrent_calls': 1, 'max_waiting_calls': 1}}):
+            with database.call_slot(), mock.patch('bmrbapi.mcp.database.time.sleep') as sleep:
+                with self.assertRaises(database.ServerBusy):
+                    with database.call_slot():
+                        pass
+                sleep.assert_not_called()
 
     def test_slots_of_killed_workers_expire(self):
         connections._redis.zadd('mcp:active_calls', {'killed-worker': time.time() - 3600})

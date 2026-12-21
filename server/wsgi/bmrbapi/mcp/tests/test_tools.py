@@ -274,7 +274,7 @@ class TestShiftToolsOverRest(RestMatchesMcp, FixtureTestCase):
                                  'group_by': []},
             query=[('residue_types', 'PHE'), ('residue_types', 'TYR'), ('pairs', '["HD1","HD2"]'),
                    ('pairs', '["HE1","HE2"]'), ('group_by', '[]')])
-        self.assertEqual({g['pair'] for g in result['groups']}, {'HD1/HD2', 'HE1/HE2'})
+        self.assertEqual({g['pair'] for g in self.records(result)}, {'HD1/HD2', 'HE1/HE2'})
         self.assertEqual(result['provenance']['tool'], 'aggregate_shifts')
         self.assert_same('aggregate_shifts', {'atom_names': ['CA'], 'group_by': ['temperature'],
                                               'temperature_range_k': [290, 320]},

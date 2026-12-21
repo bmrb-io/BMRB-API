@@ -54,7 +54,7 @@ services:
     container_name: geometry
     restart: always
     user: "${GEOMETRY_UID:-17473}:${GEOMETRY_GID:-10144}"
-    command: ["reboxitory", "serve", "--port", "8100", "--workers", "${GEOMETRY_API_WORKERS:-4}"]
+    command: ["reboxitory", "serve", "--port", "8100", "--workers", "${GEOMETRY_API_WORKERS:-6}"]
     ports:
       - "127.0.0.1:${GEOMETRY_PORT:-8100}:8100"
     environment:

@@ -153,8 +153,8 @@ The HTTP endpoints and MCP share the same limits:
 
 - every query is read-only, and stops after about 25 seconds (each database statement of a tool;
   structure geometry queries after 60 seconds);
-- only a few tool calls run at once across the server, shared between MCP and these endpoints (beyond
-  that you get a 503);
+- a dozen tool calls run at once across the server, shared between MCP and these endpoints (beyond
+  that, a call waits up to two seconds for its turn, and then gets a 503);
 - each tool limits how many rows or groups it returns (see `limit`, `max_rows`, `max_groups` and the
   like in its schema), and says when a result was cut short;
 - the API's {ref}`rate limit <rate-limiting>` applies.

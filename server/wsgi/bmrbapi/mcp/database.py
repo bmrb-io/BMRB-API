@@ -23,9 +23,14 @@ logger = logging.getLogger(__name__)
 
 # Defaults, overridable in the "mcp" section of configuration.json
 DEFAULT_STATEMENT_TIMEOUT = 25  # seconds; the replica cancels conflicting queries after 30s by default
-DEFAULT_MAX_CONCURRENT_CALLS = 4  # out of uWSGI's 10 workers
+# Running and waiting calls each hold one of uWSGI's 32 workers (wsgi.conf): together at most half of them
+DEFAULT_MAX_CONCURRENT_CALLS = 12
+DEFAULT_MAX_WAITING_CALLS = 4
+DEFAULT_MAX_WAIT = 2  # seconds
 
 _ACTIVE_CALLS_KEY = 'mcp:active_calls'
+_WAITING_CALLS_KEY = 'mcp:waiting_calls'
+_WAIT_INTERVAL = 0.1  # seconds between tries for a slot
 # A call still registered after uWSGI's harakiri limit belonged to a worker that was killed
 _STALE_CALL_SECONDS = 300
 
@@ -75,31 +80,57 @@ def is_recovery_conflict(error: Exception) -> bool:
     return isinstance(error, psycopg.errors.SerializationFailure) and 'conflict with recovery' in str(error)
 
 
+def _take_place(r, key: str, token: str, limit: int, expires_after: float) -> bool:
+    """ Adds `token` to the places taken under a Redis key, a sorted set scored by start time, unless
+    `limit` are taken already. Places taken longer than `expires_after` seconds ago were left behind by
+    a killed worker, and are given up. """
+
+    now = time.time()
+    pipe = r.pipeline()
+    pipe.zremrangebyscore(key, '-inf', now - expires_after)
+    pipe.zadd(key, {token: now})
+    pipe.zcard(key)
+    pipe.expire(key, _STALE_CALL_SECONDS)
+    if pipe.execute()[2] <= limit:
+        return True
+    r.zrem(key, token)
+    return False
+
+
+def _wait_for_slot(r, token: str, limit: int) -> bool:
+    """ Tries for a slot for max_wait seconds. A waiting call holds a uWSGI worker too, so only
+    max_waiting_calls wait at once; any more are turned away as soon as they find no slot. """
+
+    max_wait = float(_setting('max_wait', DEFAULT_MAX_WAIT))
+    if max_wait <= 0 or not _take_place(r, _WAITING_CALLS_KEY, token,
+                                        int(_setting('max_waiting_calls', DEFAULT_MAX_WAITING_CALLS)), max_wait + 5):
+        return False
+    try:
+        give_up = time.monotonic() + max_wait
+        while time.monotonic() < give_up:
+            time.sleep(_WAIT_INTERVAL)
+            if _take_place(r, _ACTIVE_CALLS_KEY, token, limit, _STALE_CALL_SECONDS):
+                return True
+        return False
+    finally:
+        r.zrem(_WAITING_CALLS_KEY, token)
+
+
 @contextmanager
 def call_slot() -> Iterator[None]:
-    """ Holds one of the limited slots for a running MCP call; raises ServerBusy if none is free.
-
-    Slots are kept in a Redis sorted set scored by start time, so a slot left behind by a killed
-    worker expires instead of leaking. If Redis is unavailable the call goes ahead: the limit is
-    there to protect the workers, not worth failing every call over. """
+    """ Holds one of the limited slots for a running MCP call, waiting a moment for one if they are all
+    taken; raises ServerBusy if none comes free. If Redis is unavailable the call goes ahead: the limit
+    is there to protect the workers, not worth failing every call over. """
 
     limit = int(_setting('max_concurrent_calls', DEFAULT_MAX_CONCURRENT_CALLS))
     token = uuid.uuid4().hex
-    now = time.time()
     registered = False
 
     try:
         with RedisConnection() as r:
-            pipe = r.pipeline()
-            pipe.zremrangebyscore(_ACTIVE_CALLS_KEY, '-inf', now - _STALE_CALL_SECONDS)
-            pipe.zadd(_ACTIVE_CALLS_KEY, {token: now})
-            pipe.zcard(_ACTIVE_CALLS_KEY)
-            pipe.expire(_ACTIVE_CALLS_KEY, _STALE_CALL_SECONDS)
-            active = pipe.execute()[2]
-            registered = True
-            if active > limit:
-                r.zrem(_ACTIVE_CALLS_KEY, token)
-                registered = False
+            registered = (_take_place(r, _ACTIVE_CALLS_KEY, token, limit, _STALE_CALL_SECONDS)
+                          or _wait_for_slot(r, token, limit))
+            if not registered:
                 raise ServerBusy()
     except (redis.RedisError, ServerException) as error:
         # ServerException: RedisConnection's own error when the sentinels can't name a master
