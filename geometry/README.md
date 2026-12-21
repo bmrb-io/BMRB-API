@@ -263,10 +263,11 @@ of the C–H bond is not in the deposition. Most are backbone ¹⁵N.
 `bmrb_shift_referencing` has PANAV's reference offsets (Wang, Wang & Wishart 2010, J Biomol NMR
 47:85) for C′, CA, CB and N of every BMRB protein shift list, per copy of the entity, with the
 assignments it calls deviant or suspicious: panav_rs (https://github.com/bmrb-io/panav), the
-Rust port of PANAV the API's validation runs, which gives the Java PANAV's output, run on the
-shifts of `bmrb_shifts` (the same output as for the deposited loop on the 42 lists checked). An
-offset is the correction to add; `flagged` marks offsets of 1 ppm (¹³C) or 2 ppm (¹⁵N) and more,
-this pipeline's threshold. The shifts themselves are left as deposited.
+Rust port of PANAV the API's validation runs, with six of the Java PANAV's bugs fixed (its
+CHANGES.md), run on the shifts of `bmrb_shifts` and the sequences of `bmrb_sequences`. An offset is
+the correction to add, null for an atom with 20 or fewer shifts; `flagged` marks offsets of 1 ppm
+(¹³C) or 2 ppm (¹⁵N) and more, this pipeline's threshold. The shifts themselves are left as
+deposited.
 
 ### NMR restraints
 
@@ -635,7 +636,7 @@ hydrogens standing in for Reduce's.
   lists offset by a constant, from another reference compound or an indirect-referencing mistake)
   are in every table, and in every `delta` of `shift_random_coil`; `bmrb_shift_referencing` has
   PANAV's offsets per list and chain to filter on or correct with. PANAV's ¹⁵N offsets scatter
-  more than its ¹³C ones, and an offset without shifts of its atom is null.
+  more than its ¹³C ones, and an offset is null for an atom with 20 or fewer shifts.
 - Deuterium isotope effects are not corrected: in perdeuterated proteins the ¹³Cα and ¹³Cβ shifts
   move upfield, which shows up as secondary shift. Neither the labelling of the sample nor a
   correction is in the tables.

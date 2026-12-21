@@ -1018,6 +1018,9 @@ The user's decisions on SCIENCE.md's improvements (2026-12-21), none started yet
       became panav_rs, the Rust port the API's validation uses too (a pinned dependency): the same
       table as the jar's on all 1203 runs from 1000 random entries' shifts, a millisecond a run,
       so no Java in the image and no cache.
+      Then panav_rs 0.2.0 (pinned at d6564b3), with six of the jar's bugs fixed (its CHANGES.md):
+      the sequence is passed from `bmrb_sequences`, and an offset is null with 20 or fewer shifts
+      (so `MIN_SHIFTS` = 10 for `flagged` is gone). The table changes at the next release build.
 - [x] (F) Measured order parameters: `bmrb_order_parameters` (NMR-STAR `Order_param` with its
       list's units, protein entities, values as deposited; `vector` names the `bond_order` vector)
       and the view `bmrb_order_parameters_mapped`, in the BMRB step. About 20,000 values in 258

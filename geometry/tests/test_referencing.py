@@ -6,6 +6,7 @@ import csv
 from pathlib import Path
 
 import duckdb
+import panav_rs
 import pytest
 
 from reboxitory.config import Settings
@@ -19,7 +20,7 @@ def test_run_panav():
             for n, (i, comp, atom, value) in enumerate([(1, 'MET', 'CA', 55.4), (2, 'GLN', 'CA', 55.1)], 1)]
     result = referencing.run_panav(rows)
     assert result['status'] == 'ok' and result['no_reference'] and result['offsets'] == dict.fromkeys(
-        ('CO', 'CA', 'CB', 'N'), 0.0)
+        ('CO', 'CA', 'CB', 'N'))
     assert referencing.run_panav([])['status'].startswith('failed: ')
     assert referencing.shift_value(8.9) == '8.9' and referencing.shift_value(None) == '.'
 
@@ -62,14 +63,38 @@ def test_offsets_per_chain(tmp_path):
     assert not plain['flagged']
     assert moved['offset_c'] - plain['offset_c'] == pytest.approx(-3.0, abs=0.3) and moved['flagged']
     assert moved['offset_ca'] == pytest.approx(plain['offset_ca'], abs=0.3)
-    # One CA shift: no offsets for the atoms it lacks
-    assert single['n_ca'] == 1 and single['offset_c'] is None and single['offset_n'] is None
-    assert not single['flagged']
+    # One CA shift: too few for any offset
+    assert single['n_ca'] == 1 and single['no_reference'] and not single['flagged']
+    assert all(single['offset_%s' % a] is None for a in ('c', 'ca', 'cb', 'n'))
     assert context.info['referencing']['runs'] == 3 and context.info['referencing']['flagged'] == 1
-    # What the Java PANAV gave for these lists (its jar, run by this stage before panav_rs)
-    assert (plain['offset_c'], plain['offset_ca'], plain['offset_cb'], plain['offset_n']) == (-0.35, -0.21, 0.16, 1.09)
-    assert moved['offset_c'] == -3.35
-    assert plain['deviant'] == [] and plain['suspicious'] == ['20:SER:N:104.49', '64:GLU:CB:26.06']
+    assert (plain['offset_c'], plain['offset_ca'], plain['offset_cb'], plain['offset_n']) == (-0.34, -0.18, 0.13, 1.05)
+    assert moved['offset_c'] == -3.34
+    assert plain['deviant'] == [] and plain['suspicious'] == ['20:SER:N:104.45', '64:GLU:CB:26.03']
+
+
+def test_against_the_java():
+    """ What the Java PANAV gave for ubiquitin's list (its jar, run by this stage before panav_rs), bugs and all. """
+    with open(DATA / 'rci' / 'ubiquitin_6457.csv') as handle:
+        found = panav_rs.check_shifts([(i, comp, atom, float(value)) for i, comp, atom, value in csv.reader(handle)],
+                                      jar=True)
+    assert found.offsets == {'CO': -0.35, 'CA': -0.21, 'CB': 0.16, 'N': 1.09}
+
+
+def test_sequence(tmp_path):
+    """ The residue before comes from bmrb_sequences, for the entity of the shifts: with every other residue's shifts
+    gone, the 15N offset is the one PANAV finds given the sequence. """
+    con = _database()
+    con.execute('CREATE TABLE bmrb_sequences AS SELECT DISTINCT entry_id, entity_id, comp_index_id, comp_id '
+                "FROM bmrb_shifts WHERE entry_id = '6457'")
+    con.execute("DELETE FROM bmrb_shifts WHERE comp_index_id % 2 = 0 OR entry_id != '6457'")
+    sequence = referencing._sequences(con)[('6457', '1')]
+    assert sequence[:2] == [(1, 'MET'), (2, 'GLN')]
+    (_, rows), _ = referencing._jobs(con)
+    expected = referencing.run_panav(rows, sequence)['offsets']['N']
+    assert expected != referencing.run_panav(rows)['offsets']['N']
+    referencing.run(ReleaseContext(con=con, settings=Settings(data_dir=tmp_path, workers=1), results={}, bmrb=None,
+                                   building=tmp_path))
+    assert {n for n, in con.execute('SELECT offset_n FROM bmrb_shift_referencing').fetchall()} == {expected}
 
 
 def test_without_shifts(tmp_path):
