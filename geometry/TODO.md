@@ -972,7 +972,12 @@ The user's decisions on SCIENCE.md's improvements (2026-12-21), none started yet
       re-ingest: the PIPELINE_VERSION bump at merge).
 - [ ] (F) Random coil: Schwarzinger et al. 2001 as a second source (table and neighbour
       corrections, checked against the paper); POTENCI after a licence check and reproducing its
-      published examples.
+      published examples. Blocked (2026-12-21): the 2001 paper (ja003760i.pdf) has only the
+      neighbour corrections A-D for HA, CA, HN, N and C' (Tables 1-5, images: they need
+      transcribing and checking by eye) relative to Ac-GGGGG-NH2; the random-coil values they
+      correct are in Schwarzinger et al. 2000, J Biomol NMR 18:43-48 (8 M urea, pH 2.3, 20 °C),
+      which isn't in the repo. Eq. 5: delta = delta_rc(R) + A + B + C + D, where B comes from the
+      residue after R, C from the residue before, A and D from i+2 and i-2.
 - [x] (F) Referencing: PANAV's offsets per shift list and chain in a new release step,
       `bmrb_shift_referencing` (its own table rather than columns of `bmrb_shift_lists`, which
       another step owns). PANAV run by the geometry image itself (the jar copied into
