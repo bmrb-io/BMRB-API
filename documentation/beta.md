@@ -68,6 +68,9 @@ curl -X POST https://api.bmrb.io/v2/beta/aggregate_shifts \
           "group_by": ["residue_type"]}'
 ```
 
+(In pair mode `atom_name` can't be a group, as groups are split by pair already; the default
+grouping becomes `residue_type`.)
+
 or **GET** with the arguments as query parameters:
 
 ```bash
@@ -144,10 +147,23 @@ chains it holds.
 
 ## Structure geometry
 
-The structure geometry tools read geometry computed from PDB structures: secondary structure
-(DSSP), solvent accessibility, aromatic rings, N-H groups with built hydrogens, N-H...ring
-contacts, ring-current factors for aromatic protons, and maps from BMRB entities and residues to
-PDB chains and residues.
+The structure geometry tools read tables computed from PDB structures, with hydrogens added by
+Reduce: secondary structure (DSSP), solvent accessibility, aromatic rings, N-H groups and
+N-H...ring contacts; interactions (hydrogen bonds, salt bridges, metal sites, disulfides,
+X-H...π, cation-π); side-chain groups, rotamers and protonation states; for every proton,
+ring-current factors, the electric field along its bond and its hydrogen-bond geometry, with
+published calibrations that turn them into ppm; NMR ensembles (per-residue spread, order
+parameters of the deposited models, comparisons with crystal structures of the same protein);
+NMR restraints (distances, torsion angles, RDCs) measured in every model. The same database holds
+BMRB's protein chemical shifts with their conditions, random-coil and statistical reference
+shifts, the Random Coil Index, and maps from BMRB entities and residues to PDB chains and
+residues, so a shift can be joined to the geometry around its atom in one SQL query.
+
+These are building blocks, not predictions: the tables store geometry and generous candidate
+lists, and the criteria, calibrations and choice of structures are the caller's. Their
+limitations (what is and is not modelled, and how far the numbers can be trusted) are listed
+under "Scientific caveats and known problems" in the
+[geometry service's README](../geometry/README.md#scientific-caveats-and-known-problems).
 
 The statistics tools (`count_nh_pi_contacts`, `residue_exposure_stats`) count over one set of
 chains, chosen with `set_name`:
@@ -178,6 +194,45 @@ curl -G https://api.bmrb.io/v2/beta/residue_exposure_stats \
 one read-only SELECT (DuckDB dialect). The table `release_info` says how the current release was
 built: tool versions, parameters, sets and row counts.
 
+## Interpreting the numbers
+
+The tools count what was deposited, by rules that are parameters wherever possible. Things to
+know before reading a count as a finding:
+
+* **Slow ring flips** (`aromatic_ring_flip_stats`): "slow" means only that the deposited shifts of
+  the two sides of a Phe or Tyr ring differ by more than a threshold (by default 0.02 ppm for ¹H,
+  0.2 ppm for ¹³C, on any one of the δ or ε pairs). No exchange rate is measured. Identical values
+  on both sides usually mean one averaged signal entered twice, and a ring with a value for one
+  side only is left out of `fraction_slow` unless `single_value` is `fast`. Rings are counted once
+  per shift list and per copy of the entity, so entries with several conditions and homo-oligomers
+  count more than once (see `distinct_residues` and `entries`). Ambiguity codes are missing for
+  many shifts, and are not used unless `ambiguity_codes` is given.
+* **Pairs in `aggregate_shifts`** use `identical_tolerance_ppm`, 0 by default, which is stricter
+  than the ring tool's thresholds: the two tools can disagree on the same data until the
+  tolerances are set alike.
+* **No filtering by kind of sample.** Shift statistics include solid-state, denatured,
+  paramagnetic and mis-referenced lists unless the request filters them out; referencing is
+  neither checked nor corrected.
+* **Conditions** are normalised from free text. Temperatures are in K (°C converted; ranges and
+  unrecognised units are null; values under 150 K are flagged, not corrected). pH is the deposited
+  number, without a correction for D₂O: the structure geometry table `bmrb_shift_lists` gives an
+  H₂O-equivalent pH instead, so the two can differ by a few tenths for the same list. A sample
+  condition list with several pH or temperature values repeats its shifts in
+  `get_shift_records`. Field strengths are parsed to ¹H MHz; a shift list that links no
+  experiments is given every spectrometer of its entry (`field_strength_source` says so).
+* **Temperature bins** (`group_by: temperature` in `aggregate_shifts` and
+  `aromatic_ring_flip_stats`) are `temperature_bin_k` wide and start at `temperature_bin_origin_k`
+  (default 273.15 K, 0 °C), so 10 K bins are 0–10 °C, 10–20 °C and so on. A bin includes its lower
+  edge, not its upper. Temperatures are rounded to the nearest 0.5 K from the origin first, so one
+  recorded as 303 K and one recorded as 30 °C (303.15 K) fall in the same bin. Each group gives its
+  edges as `temperature_k_from`/`temperature_k_to` and `temperature_c_from`/`temperature_c_to`
+  (until 2026-12-21 a single `temperature_k`, the bin's centre).
+* **Sequence relations** (`find_related_entries`, the `blast` links of `get_pdb_links`) are by
+  sequence similarity: a related entry or structure can be a mutant, a fragment, a complex or
+  another state of the protein.
+* **Structure geometry**: see "Scientific caveats and known problems" in the
+  [geometry service's README](../geometry/README.md#scientific-caveats-and-known-problems).
+
 ## Errors
 
 An error is returned as `{"error": "<message>"}`, with the same message the MCP tool would give,
@@ -186,16 +241,18 @@ and an HTTP status:
 | Status | Meaning |
 |---|---|
 | 400 | Invalid arguments (the message names each problem), a malformed request, or a request the tool can't answer as asked (for example, a filter that is required is missing). Fix the request. |
-| 404 | No tool by that name (or, from the structure tools, something the geometry service doesn't have). |
+| 404 | No tool by that name. (A structure the geometry service doesn't have is not an error: `get_structure_geometry` lists it under `not_available`.) |
+| 422 | From the structure tools: the geometry service rejected the arguments. Fix the request. |
 | 503 | BMRB is answering many tool calls right now, or the structure geometry service is unavailable. Wait a few seconds (see `Retry-After`) and try again. |
-| 504 | The query took too long and was stopped. Retrying won't help: add filters, or ask for aggregated results instead of rows. |
+| 504 | The query took too long and was stopped. Retrying won't help: add filters, or ask for aggregated results instead of rows. (A structure geometry query that runs too long is reported as a 400 with the same advice.) |
 | 500 | An error on BMRB's side. It has been reported to us. |
 
 ## Limits
 
 The beta endpoints share the MCP tools' limits:
 
-* every query is read-only and stops after about 25 seconds;
+* every query is read-only and stops after about 25 seconds (each database statement of a tool;
+  structure geometry queries after 60 seconds);
 * only a few tool calls run at once across the server, shared between MCP and these endpoints
   (beyond that you get a 503);
 * each tool limits how many rows or groups it returns (see `limit`, `max_rows`, `max_groups` and

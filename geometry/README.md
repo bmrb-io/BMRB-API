@@ -24,7 +24,21 @@ queries over those tables:
 - **contacts**: every N–H/ring pair with H within 6 Å of the ring centroid in the biological
   assembly, with the distances and angles already measured. A hydrogen bond criterion is a
   `WHERE` clause.
-
+- **interactions**: hydrogen bonds, salt bridges, metal contacts, disulfides and other covalent
+  links, X–H···π and cation–π, between each protein atom and anything in its assembly (protein,
+  nucleic acid, ligand, ion, water), stored generously with the measured geometry;
+  **metal_coordination** (every atom near each metal atom) and **covalent_links** (the file's
+  `_struct_conn` records) go with it (see [Interactions](#interactions))
+- **groups**: each side-chain functional group (methyls, hydroxyls, thiol, amide NH₂, amine,
+  guanidinium, carboxylates, imidazole, indole N–H) with its own solvent accessibility and the
+  nearest hydrogens and heavy atoms of other residues; **sidechains**: χ1–χ5 and a p/t/m rotamer
+  label in every model; **protonation**: each titratable group in every model, as the depositors'
+  hydrogens and as Reduce's say (see [Side chains](#side-chains-groups-and-protonation))
+- **ensemble_residues**, **bond_order** and **backbone**: for multi-model entries, the spread of
+  each residue and of bond vectors (an ensemble S²) across the superposed models, and the N, CA, C
+  coordinates of every model; **structure_pairs**: each NMR chain superposed on the best crystal
+  or EM structure of its 95 % sequence cluster and on the other NMR structures in it (see
+  [Ensembles](#ensembles-and-pairs-of-structures))
 - **distance_restraints**: every atom pair of every distance restraint (NOEs, hydrogen bonds)
   deposited with an NMR entry, mapped to the structure's atoms, with the distance in every model;
   **torsion_restraints** (dihedral restraints, with the angle and its violation in every model) and
@@ -35,7 +49,16 @@ There are also **entries**, **entities** (full sequences), **chains** and **chai
 listing which chains belong to a set such as PISCES; **entity_clusters** puts each protein entity
 in the RCSB's sequence clusters (see [Sets](#sets)). With BMRB links, **bmrb_links**,
 **bmrb_entity_map** and **bmrb_residue_map** say which PDB residue each BMRB residue is (see
-[BMRB entries](#bmrb-entries)). `GET /v1/tables` describes every column.
+[BMRB entries](#bmrb-entries)), and BMRB's shifts themselves are copied in at each release with
+reference tables built from them (see [BMRB chemical shifts](#bmrb-chemical-shifts) and
+[Random Coil Index](#random-coil-index)). **release_info** (key/value) says how the release was
+built. `GET /v1/tables` describes every table and column, and is the authoritative list.
+
+[QUESTIONS.md](QUESTIONS.md) lists the questions all of this was built to answer, and
+[SCIENCE.md](SCIENCE.md) summarises the caveats with the changes we recommend.
+Read [Scientific caveats and known problems](#scientific-caveats-and-known-problems) before
+drawing conclusions from any of it. For how the pieces fit together (and why DuckDB), see
+[../HIGH_LEVEL.md](../HIGH_LEVEL.md).
 
 For example, "how many amide hydrogens are close enough to an aromatic ring to form a hydrogen
 bond" is `POST /v1/stats/nh-pi`, and "how many aromatic residues are on protein surfaces" is
@@ -73,10 +96,21 @@ about 0.5 GB (about 9,900 entries). Without them, the restraint tables are empty
 `REBOXITORY_NMR_DATA` and `REBOXITORY_NMR_RESTRAINTS_V2` point elsewhere if they are not beside
 `divided/mmCIF` (an absolute path, or one relative to `PDB_ARCHIVE`).
 
+Settings have two names. The package reads `REBOXITORY_*` environment variables (used in this
+README; `reboxitory/config.py` lists them all). Under compose, set the `GEOMETRY_*` variable of the
+same name in `server/.env` instead (`GEOMETRY_REDUCE_TIMEOUT`, `GEOMETRY_NMR_DATA`,
+`GEOMETRY_BMRB_LINKS`, `GEOMETRY_QUERY_TIMEOUT`, ...; `server/.env.example` lists them): the
+compose file passes it on as `REBOXITORY_*`, so a `REBOXITORY_*` line in `.env` has no effect.
+Directories are mounted rather than passed: `GEOMETRY_PISCES_DIR` is `/pisces` in the container
+(`PISCES_DIR` below) and `GEOMETRY_RCI_DIR` is `/rci`. Defaults differ too: the query timeout is
+30 s in the package and 60 s under compose.
+
 PISCES lists are downloaded into `PISCES_DIR`, the only place anything downloaded is written.
-`--pisces latest` (the default) looks up the newest list on the PISCES site. If that list is
-already in `PISCES_DIR` it is reused, otherwise it is downloaded there. If the site can't be
-reached, the newest list already in `PISCES_DIR` is used instead. To run with no network access,
+`--pisces latest` (the default, unless `--ids` or `--bmrb` is given on the command line without
+`--pisces`) looks up the newest list on the PISCES site. If that list is
+already in `PISCES_DIR` it is reused, otherwise it is downloaded there. If the site's index can't
+be reached, the newest list already in `PISCES_DIR` is used instead (if the index is read but the
+list itself can't be downloaded, the ingest stops). To run with no network access,
 put a list in `PISCES_DIR` yourself and pass it with `--pisces /pisces/<file>`.
 
 The RCSB's sequence clusters (seven files, about 6.6 MB each gzipped) go into
@@ -234,6 +268,48 @@ vector between the two atoms in that model's frame: fitting an alignment tensor 
 user. Entries deposited without hydrogens get Reduce's. A new or changed
 restraint file has its entry processed again.
 
+### Interactions
+
+`interactions` has one row per interaction found by geometry in model 1 between a protein atom in
+its chain's reference copy (side a) and any atom of the chain's assembly (side b). Kinds: `hbond`,
+`salt_bridge`, `metal`, `covalent`, `disulfide`, `xh_pi` (N–H, O–H, S–H and C–H to a protein
+aromatic ring) and `cation_pi` (Lys NZ or Arg CZ to a ring). Rows are stored on generous criteria
+(H-bond donor–acceptor ≤ 4.1 Å; salt bridge ≤ 6 Å; metal ≤ 3.5 Å; X···ring centroid ≤ 5 Å, C–H ≤
+4.5 Å and ≥ 120°; cation–π ≤ 7 Å) with the measured distances and angles, so a row is a
+candidate, and a definition (Baker & Hubbard, PLIP's, your own) is a `WHERE` clause; the table's
+description in `GET /v1/tables` gives the usual ones with their sources. Two protein atoms are
+listed from both sides (`WHERE NOT mirror` counts each once). Donors whose hydrogen is fixed by the
+heavy atoms are judged by the hydrogen; hydroxyls, thiols, NH₃⁺, waters, ligands and non-standard
+residues by the heavy atoms only (`ambiguity` = `rotor` where Reduce chose the hydrogen).
+`metal_coordination` lists every atom within 3.5 Å (carbon: 2.4 Å) of every metal atom, so a
+coordination number is a `GROUP BY` at your cutoff. `covalent_links` is the file's `_struct_conn`,
+and `recorded` says whether the file records a bond that geometry found.
+
+### Side chains, groups and protonation
+
+`groups` (model 1) gives each side-chain functional group its own solvent accessibility (heavy
+atoms; a methyl's is its carbon's) and its surroundings in the assembly: the nearest side-chain and
+backbone hydrogen of another residue, how many lie within 5 Å, and the nearest heavy atoms. The
+hydrogen columns need Reduce's hydrogens and are null without them. `sidechains` (every model) has
+χ1–χ5 from the deposited heavy atoms (IUPAC-IUB 1970 atoms; χ to two identical planar branches
+folded into (−90°, 90°]) and a rotamer label of one letter per χ between two sp³ atoms: p [0°,
+120°), t [120°, 180°] and [−180°, −120°), m [−120°, 0°), the letters of Lovell et al. (2000) with
+boundaries halfway between the peaks. `protonation` (every model) gives each titratable group (His
+ring, Asp/Glu carboxyl, Lys amine, Cys thiol, Tyr hydroxyl, Arg guanidinium, the termini) as the
+deposited hydrogens have it and as Reduce's do.
+
+### Ensembles and pairs of structures
+
+For entries with more than one model, `ensemble_residues` has each residue's dihedral angle order
+parameters S(φ), S(ψ) (Hyberts et al. 1992) and RMS fluctuations after superposing the models per
+chain on the CA of the "well-defined" residues, S(φ) + S(ψ) ≥ 1.8 (PDBStat's convention, Tejero et
+al. 2013); `bond_order` has S² of N–H, CA–HA, CA–CB, Trp NE1–HE1 and methyl-axis vectors across
+those superposed models (Lange et al. 2008's formula). `backbone` keeps N, CA and C of every model
+(model 1 of single-model entries). `structure_pairs` (built per release) pairs each NMR chain with
+the best-resolution structure of each other method in its 95 % RCSB sequence cluster, with every
+structure sharing a BMRB entry, and with every other NMR entry of the cluster, aligned by sequence,
+with CA and backbone RMSDs over all aligned residues and over the NMR core.
+
 ## The API
 
 Interactive documentation is at `/docs`. All responses identify the release they came from.
@@ -244,7 +320,7 @@ Interactive documentation is at `/docs`. All responses identify the release they
 | `GET /v1/tables` | Every table and column, explained, with row counts |
 | `POST /v1/stats/nh-pi` | N–H···π hydrogen bonds: counts and fractions, tunable criteria, grouping |
 | `POST /v1/stats/exposure` | Solvent exposure of residue types: fraction exposed, mean/median, histogram |
-| `GET /v1/entries/{pdb_id}` | Everything computed for one entry (`include=`, `chain=`, `max_h_centroid=`) |
+| `GET /v1/entries/{pdb_id}` | Everything computed for one entry (`include=`, `chain=`, `max_h_centroid=`); each table is cut at 100,000 rows and those cut are named in `truncated`, so use `/v1/sql` for the per-model tables of large ensembles |
 | `GET /v1/bmrb/{entry_id}` | The PDB entities a BMRB entry maps to (`match_types=`, `residues=`, `best_only=`) |
 | `POST /v1/sql` | Any single read-only `SELECT` (row cap and time limit apply) |
 
@@ -268,20 +344,30 @@ EOF
 
 The SQL endpoint opens the release database read-only, with file system access, extension
 loading and configuration changes disabled. It accepts exactly one `SELECT` and stops queries
-that run past `REBOXITORY_QUERY_TIMEOUT`.
+that run past `REBOXITORY_QUERY_TIMEOUT`. Values of single-precision columns (most coordinates,
+distances and angles) are returned to six significant digits; double-precision values (shifts,
+aggregates, the ppm of the views) are returned as they are.
 
 ## What the numbers mean
 
-- **Model 1, first alternate conformation, polymers only** (`ring_protons`, `proton_terms`: every model).
-  Ligands and water are left out of everything, including solvent accessibility and Reduce.
+- **Model 1, first alternate conformation, polymers only**, for the core tables (`residues`,
+  `rings`, `donors`, `contacts`) and for `interactions`, `metal_coordination`, `covalent_links`
+  and `groups`. Every model: `ring_protons`, `proton_terms`, `sidechains`, `protonation`,
+  `backbone`, the restraint tables, and the ensemble tables, which are statistics over the models.
+  Ligands, ions and water are left out of solvent accessibility, ring currents and the electric
+  field; they appear only as partners in `interactions`, `metal_coordination` and
+  `covalent_links`, and as context for Reduce.
 - **Hydrogens come from Reduce, never from the file**, so X-ray and NMR entries are treated
   alike. Reduce 4.17 (built in the image) runs on every model with `-NUClear -FLIP`: nuclear
   X–H positions, as NMR sees them, and Asn/Gln/His flipped where that makes better hydrogen bonds
   and fewer clashes. The flipped coordinates are used everywhere, and `residues.reduce_flipped`
   and `reduce_flip_category` (K keep, F flip, X uncertain, C both clash) record the decision.
-  Reduce reads PDB format, so chain names are shortened for it and mapped back; an entry it
-  fails on (or takes longer than `REBOXITORY_REDUCE_TIMEOUT`, 900 s) is an error. Names follow the
-  PDB/IUPAC convention used by BMRB.
+  Reduce reads PDB format, so chain names are shortened for it and mapped back. Reduce sees the
+  entry's ligands, metal ions and waters (so a metal-bound His N is not protonated), but only the
+  polymer's hydrogens are kept. An entry Reduce fails on is an error, except one that is too large
+  for it (more chains than PDB format can name, or longer than `REBOXITORY_REDUCE_TIMEOUT`, 900 s),
+  which gets built hydrogens instead (`entries.hydrogens` = `built`, the reason in
+  `entries.error`). Names follow the PDB/IUPAC convention used by BMRB.
   With `--no-reduce`, N–H (1.01 Å) and aromatic C–H (1.08 Å) hydrogens are placed on the heavy
   atoms instead, within 0.17 Å and 0.1 Å of the deposited hydrogens of NMR entry 1L2Y
   (`tests/test_geometry.py`, `tests/test_hydrogens.py`), and nothing is flipped.
@@ -290,7 +376,7 @@ that run past `REBOXITORY_QUERY_TIMEOUT`.
     clashing (C). Without Reduce: every Asn/Gln amide, and both His ring N–H.
   - `rotor`: Lys NH₃⁺, whose rotation the heavy atoms don't fix.
 
-  The statistics endpoints leave ambiguous donors out unless `exclude_ambiguous` is false.
+  `POST /v1/stats/nh-pi` leaves ambiguous donors out unless `exclude_ambiguous` is false.
 - **Ring currents** (`ring_protons`): for each aromatic C–H proton, G = Σ over ring bonds of
   S_ij (1/r_i³ + 1/r_j³) (Haigh–Mallion), S_ij the signed area of the triangle from the foot of the
   proton on the ring plane to atoms i and j, r the proton–atom distances. G (Å⁻¹) is positive over
@@ -326,6 +412,224 @@ that run past `REBOXITORY_QUERY_TIMEOUT`.
   `rsa_assembly` is the one to use for "on the surface"; `rsa_chain` ignores the other chains.
 - **Secondary structure:** mkdssp 4.4 (8 states plus P for polyproline II; `-` for none).
   `entries.dssp_ok` is false where it failed.
+
+## Scientific caveats and known problems
+
+What a user (or an agent writing SQL) should know before interpreting the numbers. Items marked
+*(planned)* have an entry in [TODO.md](TODO.md); the rest are properties of the method.
+
+**Status.** No release has yet been built from the whole PDB with the current pipeline, and the
+tests in this repository run without Reduce and DSSP: everything that depends on Reduce's
+hydrogens (all of `proton_terms` beyond N–H and aromatic C–H, the hydrogen columns of `groups`,
+`protonation.reduce_state`, the hydrogens of `interactions`) has been tested only with deposited
+hydrogens standing in for Reduce's.
+
+**Hydrogens and coordinates**
+
+- Reduce's hydrogens replace the deposited ones in NMR entries too, and Reduce may flip Asn, Gln
+  and His that the depositors placed from NOEs. Geometry that involves hydrogens (`contacts`,
+  `interactions`, `proton_terms`, `ring_protons`, `groups`) is therefore of Reduce's model of the
+  structure, not exactly of the deposited one. Only `sidechains`, the ensemble tables, `backbone`
+  and the restraint distances use the deposited coordinates.
+- Reduce optimises each model on its own, but its flip decisions are recorded for model 1 only
+  (`residues.reduce_flipped`, the `ambiguity` flags). In other models of an ensemble an Asn, Gln or
+  His may be oriented differently without any flag, which adds noise to per-model `proton_terms`
+  and `ring_protons` for those residues and their neighbours.
+- Rotatable hydrogens (hydroxyl, thiol, NH₃⁺, and methyl rotation) are where Reduce put them: one
+  choice out of a distribution. Distances to them (`groups.d_sc_h`, `interactions.h_distance` on
+  `rotor` rows) are indicative.
+- Entries too large for Reduce get built hydrogens, so one release mixes entries with every
+  hydrogen and entries with only N–H and aromatic C–H. Filter on `entries.hydrogens` before
+  counting aliphatic protons, C–H···π rows or `groups` hydrogen columns.
+- Only the first alternate conformation is used, and occupancy and B-factors are not considered
+  (`residues.mean_b` is there to filter on). Outside the PISCES set there is no resolution or
+  quality filter: join `entries` and choose one.
+- A chain's context is the *first* assembly in the file that lists it, which is not always the
+  biologically relevant one (4INS: the monomer, so each zinc sees one of its three His), and
+  assemblies over 2 million atoms fall back to the asymmetric unit, where neighbours made by
+  symmetry are missing. Crystal-lattice contacts are never included. *(planned: every assembly,
+  tagged)*
+- X-ray structures are crystals, mostly at cryogenic temperature; BMRB shifts are of solutions (or
+  solids) under the conditions in `bmrb_shift_lists`. A shift joined to a crystal structure
+  compares two different samples.
+
+**Solvent accessibility and secondary structure**
+
+- Ligands, cofactors, ions, glycans and water are left out, so a residue lying against a heme, a
+  nucleotide or a glycan counts as exposed. Nucleic-acid chains are included.
+- Relative accessibility divides FreeSASA areas (ProtOr radii, heavy atoms) by the Tien et al.
+  (2013) theoretical maxima. Whether those were derived with comparable radii has not been
+  checked against the paper: values above 1 occur, and thresholds from other programs (0.25 for
+  "exposed") carry over only roughly.
+  Non-standard residues (MSE, phosphorylated residues, ...) have no `rsa_*`.
+- Model 1 only, for both DSSP and accessibility: in an NMR ensemble a residue's exposure and
+  secondary structure can differ between models. *(planned for `groups`)*
+
+**Ring currents** (`ring_protons`, `proton_terms.g_*`, `proton_shift_terms.delta_rc_*`)
+
+- Only the rings of Phe, Tyr, Trp and His of protein chains count. Heme and other cofactor rings,
+  nucleic-acid bases and aromatic ligands are missing, and their ring currents can be several ppm:
+  for heme proteins, nucleic-acid complexes and ligand-binding sites the stored factors are
+  incomplete. *(planned)*
+- The proton's own residue's rings are left out (so the ring current an aromatic side chain puts
+  on its own HA, HB and amide proton, which changes with χ1 and χ2, is not there). That is right
+  when the reference being subtracted already contains the residue's average own-ring effect
+  (random-coil or per-residue statistics), and wrong for an absolute prediction. *(planned: stored
+  apart)*
+- The three calibrations disagree substantially (His intensity 0.43 in SHIFTX, 1.35 in Case 1995),
+  and none distinguishes neutral from protonated His in the stored rows. Case 1995, the default,
+  was fitted to DFT shieldings of a methane probe together with an electric-field term, and is
+  applied here to every kind of proton; on Trp-cage it overshoots the largest upfield shifts (E in
+  TODO.md). Report results under more than one calibration.
+- A measured shift is an average over the conformations in solution. Average G over the models of
+  an ensemble before comparing, and average the two sides of a Phe or Tyr ring (HD1/HD2, HE1/HE2)
+  unless the ring is known to flip slowly. A single crystal structure gives one conformer.
+- Rings beyond 15 Å (centroid) are ignored. G falls off as 1/r³, so each is under 1 % of a ring at
+  3 Å, but in a large aromatic-rich assembly there are many of them.
+
+**Electric field** (`proton_terms.e_*`, `delta_el`)
+
+- It is Coulomb's law in vacuum, with full formal charges on every Asp, Glu, Lys, Arg and chain
+  terminus within 15 Å and no solvent or counter-ion screening. An unscreened unit charge 5 Å away
+  already gives about 0.5 ppm with Case's coefficient, so `delta_el` is dominated by charged side
+  chains whose real effect in water is several times smaller. Case's coefficient was fitted for
+  the local field of nearby polar groups. Treat `delta_el` as qualitative, and prefer
+  `e_bond_neighbors` and close polar groups (the hydrogen-bond columns) for local effects.
+- The cutoff is applied atom by atom, not by residue or charge group, so a residue straddling 15 Å
+  contributes a partial, non-neutral set of charges.
+- Protonation is fixed, not pH-dependent: Asp, Glu, Lys and Arg always charged; His as Reduce
+  protonated it (HIE when hydrogens are built); Cys as CYX only when another SG of the asymmetric
+  unit is within 2.5 Å. The sample pH of the BMRB entry is not used.
+- Ligands, metal ions, water, nucleic acids and non-standard residues (MSE, phosphorylated
+  residues, ...) carry no charge at all: a Zn²⁺, a phosphate or a DNA backbone next to a proton is
+  invisible to `e_bond`. *(planned: formal charges from the CCD)* Atoms missing from the model
+  lose their charge, so truncated side chains and chain breaks leave non-integer residue charges.
+- For N–H, O–H and S–H the only coefficient is Buckingham's (1960) order-of-magnitude estimate for
+  a model hydrogen atom; nobody has fitted one for amide protons with these charges. The E² term
+  is computed from the field of everything but the proton's own residue, which is not the square
+  of the total field at the proton.
+- `proton_shift_terms` is not a shift predictor. It has no peptide-group (or side-chain carbonyl)
+  magnetic anisotropy, no explicit hydrogen-bond term and no solvent term, which for amide and
+  alpha protons are as large as the terms it does have. Use it to ask how much of a deviation ring
+  currents or fields *could* explain, not to predict shifts.
+
+**Interactions**
+
+- Rows are candidates, stored on loose criteria. Counting rows without a `WHERE` on distance and
+  angle counts things nobody would call a hydrogen bond or a salt bridge.
+- Waters and ligands have no hydrogens: every N and O of a ligand, glycan or nucleic acid is both
+  donor and acceptor (so a phosphate or carbonyl oxygen appears as a possible donor), judged by
+  distance alone. Asp and Glu are always acceptors only; a protonated carboxylic acid is not a
+  donor here.
+- Salt bridges are between protein groups only (no ligand phosphates or carboxylates, no nucleic
+  acids), and His is always listed as a possible cation: check `ambiguity` (`his_neutral`,
+  `his_tautomer`).
+- The C–H···π criteria are this project's own choice, not a published definition *(planned:
+  Brandl et al. 2001)*. There is no π–π stacking kind, and ligand rings are not ring partners.
+- `covalent` is distance within the covalent radii plus 0.4 Å: in poorly refined models it also
+  catches clashes. `recorded = false` rows need a look before being called crosslinks.
+
+**Side chains and protonation**
+
+- The rotamer letters are 120° bins, not a rotamer library: there are no outliers, no
+  probabilities and no names for the χ angles that end on planar groups.
+- `protonation.deposited_state` in NMR entries mostly reflects the residue templates of the
+  structure-calculation program (which His tautomer it builds by default), not a measurement, and
+  `reduce_state` is a geometric heuristic that knows nothing of pH. Neither is evidence of a pKa.
+  "unprotonated" Cys includes disulfide and metal-bound Cys.
+
+**Ensembles and structure pairs**
+
+- `bond_order.s2`, `s_phi`/`s_psi` and the RMSFs measure the spread of the deposited models, which
+  reflects restraint density and the refinement protocol at least as much as motion. They are not
+  relaxation order parameters, their floor is about 1/N for N models, and depositors choose which
+  and how many models to deposit. Compare like with like. *(planned: an S² without self-pairs;
+  BMRB's measured order parameters)*
+- Models are superposed chain by chain, so motion of one chain or domain against another is
+  removed between chains but not between domains of one chain: a two-domain protein with a
+  flexible linker has large RMSFs in whichever domain the core fit does not favour.
+- `structure_pairs` picks the non-NMR partner by resolution alone within a 95 % identity cluster:
+  it may be a mutant, a ligand-bound or apo form, a different oligomer, or one chain of a complex,
+  and only its first chain is compared (both of exactly two). An RMSD between an NMR structure and
+  "its crystal structure" therefore includes real differences between the samples. One global
+  superposition is used, so multi-domain proteins give large RMSDs from domain orientation alone.
+
+**NMR restraints**
+
+- Whether a restraint is violated depends on choices the files do not record: r⁻⁶ summation or
+  centre averaging for ambiguous and pseudo-atom restraints, and whether the depositor already
+  added pseudo-atom corrections to the upper bounds. With expanded pseudo-atoms and an r⁻⁶ sum,
+  bounds that include a centre-averaging correction look looser than they were.
+- Prochiral groups assigned by floating chirality can be labelled the other way round in the
+  restraints and in the coordinates; the tables take the names as given.
+- The deposited restraint list is not always the one behind the deposited models (lists from
+  earlier rounds, restraints given zero weight). The `nmr_restraints_v2` files were made against
+  the coordinates of 2008–2020, and rows whose atoms no longer match are left unmapped
+  (`restraint_lists.n_unmapped`).
+- About a quarter of NMR entries have no readable restraint file, and they are not a random
+  quarter (older entries, original-format files only), so archive-wide restraint statistics are
+  biased towards newer depositions.
+- For entries deposited without hydrogens, distances are to Reduce's hydrogens (`coordinates` =
+  `reduce`), whose rotatable positions are arbitrary.
+- No alignment tensor is fitted for RDCs, and dipolar couplings of different nuclei in one list are
+  on whatever scale the depositor used (`scale_factor`, `weight`, when given).
+
+**BMRB shifts and reference values**
+
+- `bmrb_shifts` holds every protein shift in BMRB: solution and solid-state, folded, denatured and
+  disordered, paramagnetic, in micelles, at any pressure. `shift_statistics` (subset `all`) is
+  computed over all of them without the filtering BMRB's own statistics apply, so its SDs are
+  inflated by outliers; use `median` and `mad`, or compute statistics over a filtered set.
+- Chemical shift referencing is neither checked nor corrected. Mis-referenced lists (¹³C and ¹⁵N
+  lists offset by a constant, from another reference compound or an indirect-referencing mistake)
+  are in every table, and in every `delta` of `shift_random_coil`. *(planned: flagged)*
+- Deuterium isotope effects are not corrected: in perdeuterated proteins the ¹³Cα and ¹³Cβ shifts
+  move upfield, which shows up as secondary shift. Neither the labelling of the sample nor a
+  correction is in the tables.
+- The random-coil values are Kjaergaard & Poulsen's, measured on disordered peptides at 5 °C and pH
+  6.5, with a linear temperature coefficient extrapolated to the list's temperature and a pH
+  correction for the Asp, Glu or His residue itself only (model-peptide pKa values, no effect on
+  its neighbours). Cys values are for reduced cysteine (the Cβ of a disulfide-bonded Cys is
+  roughly 10 ppm downfield of it, so every oxidised Cys has a large `delta`), Pro is trans, and non-standard neighbours contribute
+  nothing (`neighbors_standard`). The constants were copied from the authors' calculator, not
+  checked against the papers. *(planned: Schwarzinger 2001 and POTENCI as alternatives)*
+- `bmrb_shift_lists.ph` is an H₂O-equivalent estimate. The Krężel & Bal relation was derived for
+  pKa values, and is used here to convert a sample's pH* reading; a "pH" in a ≥ 90 % D₂O sample is
+  *assumed* to be an uncorrected reading (`ph_scale_assumed`), and a "pD" is assumed to be reading
+  + 0.40. Depositors' practice varies and is not recorded. The corrections are a few tenths of
+  a unit (up to about 0.7 for a pD near 10); `ph_deposited` keeps the original. The API's own MCP tools
+  (`get_experimental_conditions`, ...) still report pH as deposited, so the two can differ.
+- Temperatures recorded in K but below 150 K are flagged, not corrected, and field strengths are
+  parsed from free text (`field_strengths_raw` keeps it). Lists without linked experiments fall
+  back on every spectrometer or sample of the entry (`field_strength_source`, `solvent_source`).
+- Ambiguity codes are missing for about 15 % of shifts, and identical values on the two sides of a
+  ring or for two geminal protons usually mean one averaged or unresolved signal reported twice,
+  not two measurements that coincide.
+
+**Mapping BMRB to PDB**
+
+- An `exact` link means the structure was deposited with the BMRB entry; it does not mean the
+  shifts were measured under the conditions of the structure, or on the same construct. `author`
+  links are whatever the depositors named (homologues, complexes, other states).
+- Entities are paired by sequence alignment (at least 10 identical residues and 30 % identity), so
+  a BMRB entity can map to a mutant or a longer or shorter construct; filter on `identical`, and on
+  `bmrb_entity_map.identity` when it matters.
+- A BMRB entity maps to a PDB *entity*, hence to every chain of it. In a homo-oligomer each chain
+  has its own environment but BMRB usually has one set of shifts: a join gives one row per chain,
+  and the right treatment (average over chains, or pick one) is the query's. The same holds for
+  the models of an ensemble.
+- `shift_statistics` by DSSP class uses one chain (the first) of one PDB entity per BMRB entity,
+  and model 1.
+
+**Sets and counting**
+
+- `pisces` is X-ray only (≤ 2.0 Å, ≤ 25 % identity by default), so statistics over it say nothing
+  about NMR structures. `cluster30`/`cluster95` take one representative per cluster, X-ray first.
+  `bmrb` is redundant (many entries of one protein). The default set of the statistics endpoints
+  is `pisces`: state the set with every number.
+- `cluster_id` is a line number in that week's RCSB file and changes between releases.
+- The Random Coil Index comes from the Wishart lab's program with its own settings, covers only
+  the 20 standard residues, and its S² and RMSD columns are RCI's empirical predictions.
 
 ## Development
 

@@ -70,6 +70,9 @@ Principles:
 
 ### Resume here (2026-12-10)
 
+(2026-12-11: a review of docs, science caveats and bugs is recorded under "Review of
+2026-12-11", just before J, with its open items.)
+
 Work since the merge is on branch `geometry`, committed; tests: 155 passed, 6 skipped (Reduce,
 DSSP), run with `eval "$(pg-tmp)"` for the Postgres fixtures. Done after the user's answers to the
 open science questions (Decisions, 2026-12-10): structure_pairs partners and NMR-NMR pairs (G);
@@ -839,6 +842,113 @@ Question 18 is then: `SELECT pdb_id, label_asym_id, label_seq_id, list(DISTINCT 
 FROM protonation WHERE group_name = 'HIS_RING' GROUP BY ALL HAVING count(DISTINCT
 deposited_state) > 1` (and shifts with F).
 
+### Review of 2026-12-11 (docs, science caveats, bugs)
+
+A read-through of the branch. Uncommitted at the time of writing. Tests after it: geometry 150
+passed, 14 skipped without Postgres, Reduce and DSSP; MCP 110 run, 10 skipped, on a UTF-8 Postgres
+(on pg-tmp's default SQL_ASCII cluster two `TestReadOnlyCursor` tests fail on bytes vs. str:
+`createdb -E UTF8 -T template0` first).
+
+Documentation: README gained sections on interactions, side chains/groups/protonation, ensembles
+and structure pairs, the two names of each setting (`REBOXITORY_*` in the package, `GEOMETRY_*`
+in `server/.env`), and **"Scientific caveats and known problems"**; `documentation/beta.md` gained
+the full range of tables, "Interpreting the numbers", and corrected errors and limits;
+`../HIGH_LEVEL.md` is new (why DuckDB, what is joined, the tool layer).
+
+Bugs fixed (each with a test unless noted):
+
+- [x] (F) `shift_random_coil`: the neighbour corrections were grouped without `entity_id`, so two
+      entities with a null `entity_assembly_id` and the same residue number shared (summed) them.
+- [x] (A) `--ids NAME=URL` failed at the very end of the release build (the URL was used as a file
+      name under `sets/`): the name is now the URL's last part; set names with `/` are refused.
+- [x] (A) `chain_sets` could hold one chain twice in a set (an ID listed twice; two protein
+      label_asym_ids sharing an auth_asym_id), doubling the statistics: one row per chain and set.
+      (No test.)
+- [x] (K) `/v1/sql` rounded every float to six significant digits, doubles included (a sum of
+      1234567.89 came back as 1234570): only single-precision values are rounded now.
+- [x] (A) A worker dying between two waits made `pool.submit` raise and aborted the ingest, past
+      the one-at-a-time recovery. (No test; a race.)
+- [x] (K) dssp: a dangling dictionary symlink in the cache stopped every ingest. (No test.)
+- [x] (G) rci: a shift with a null `comp_id` could fail the release build; status "no standard
+      residues" documented. (No test.)
+- [x] (A) A failed PISCES download left its temporary file. (No test.)
+- [x] (J) `aggregate_shifts`: pair mode failed with the default `group_by`; `group_by:
+      ["ambiguity_code"]` returned no groups (distribution mode) or a 500 (pair mode, now a 400).
+- [x] (J) `get_entry`: saveframe categories with capitals (`NMR_spectrometer`) were never found;
+      `truncated` looked at loops that were not returned. (No test.)
+- [x] (J) `get_pdb_links.not_linked` was computed from the rows after `LIMIT`.
+- [x] (J) `get_experimental_conditions.entries_without_shift_lists` listed entries whose other
+      lists exist. (No test.) The server instructions now name Entity_assembly_ID in the residue key.
+
+Found then, fixed the same day on request (tests: geometry 151 passed, 14 skipped; MCP 112 run,
+10 skipped):
+
+- [x] (J) `query_nmrstar`: `distinct` with an `order_by` tag that is not returned is a 400;
+      numbers in `in`/`between` are sent as one type and text values as text; a non-number
+      compared with a numeric tag is a 400; null list values are refused; `entry_ids` accepts
+      metabolomics IDs (`bmse000001`). NaN and infinity fail validation for every tool.
+- [x] (J) `semantics.temperature_k`: a unit written in the value now wins over `Val_units`
+      ("298 K" with units "C" is 298 K), as its docstring said; the copy in
+      `mcp/tests/build_test_database.py` changed with it.
+- [ ] (J) **dbloader's `web.temperature_k` (webapi.sql) must be changed the same way** (dbloader
+      was not available in the sandbox): test the value's own unit first (C, then K), then the
+      units tag (C, then K). Until then `web.chem_shifts` (used by `aggregate_shifts` and
+      `get_shift_records`) and the conditions tools differ for the rare rows where the two units
+      disagree.
+- [x] (J) `field_strength_mhz`: a decimal comma before MHz ("600,13 MHz").
+- [x] (J) A Redis Sentinel outage (`ServerException` from `RedisConnection`) no longer fails the
+      call: the call limit and the snapshot time are skipped, as for any Redis error. (No test.)
+- [x] (J) Provenance `tables`: `web.uniprot_mappings`, `web.pdb_link`, `web.chem_shifts` named
+      where read; `/v1/sql` returns the tables and views the query names (`tables`), which
+      `query_structure_geometry` puts in its provenance.
+- [x] (J) `require_linked_experiments`: the description says lists whose experiments name no
+      readable field are left out too.
+- [x] (K) `docker-compose.yml`: the geometry volumes no longer use `${VAR:?}`; an unset
+      `GEOMETRY_DATA_DIR` or `PDB_ARCHIVE` stops only the geometry containers (bind mounts with
+      `create_host_path: false`).
+- [ ] (K) That compose change was **not tried with Docker** (none in the sandbox): run
+      `docker compose config` and `docker compose up webapi` on the server.
+- [x] (K) `GET /v1/entries/{pdb_id}` names the tables it cut in `truncated`.
+- [x] (K) The structure-tool tests no longer log a `KeyError` (the mock gives a new body per call).
+
+2026-12-21, on request, with a second review of the uncommitted work before committing it:
+
+- [x] (J) Temperature bins in `aggregate_shifts` and `aromatic_ring_flip_stats` (question 2): new
+      `temperature_bin_origin_k` (default 273.15 K), edges at origin + n·width, lower edge
+      included, temperatures snapped to 0.5 K from the origin first (so 303 K and 30 °C, recorded
+      either way, share a bin); groups give `temperature_k_from/to` and `temperature_c_from/to`
+      instead of the centre `temperature_k` (a change to the beta output). `temperature_bin_k`
+      minimum raised from 0.1 to 0.5 K, the snap. One helper in `mcp/tools/common.py`.
+- [x] (K) `/v1/sql` still rounded doubles that happen to be exact float32 values (1234567.0 gave
+      1234570): float32 values now get the shortest decimal with the same float32 value.
+- [x] (J) Corrections to the 2026-12-11 changes: the structure tools' notes said `groups` includes
+      ligands (it doesn't); `find_related_entries` named `web.chem_shifts` and
+      `web.uniprot_mappings` in its provenance when it hadn't read them.
+- Tests: geometry 159 passed, 6 skipped (Reduce, DSSP) with Postgres; MCP 113 run, 1 skipped, on
+  a UTF-8 cluster with fakeredis installed.
+
+[SCIENCE.md](SCIENCE.md) summarises the caveats and recommends changes, in priority order;
+[QUESTIONS.md](QUESTIONS.md) has the users' questions as asked, with what limits each.
+SCIENCE.md's recommendations are proposals, not yet agreed with the user.
+
+Science caveats written up in the README that are not yet items elsewhere in this file:
+
+- [ ] (E) Reduce's flips are recorded for model 1 only; other models of an ensemble can differ
+      without a flag. Record per model, or apply model 1's flips to all.
+- [ ] (E) The electric field is unscreened vacuum Coulomb with full charges on every Asp, Glu,
+      Lys, Arg and terminus, and an atom-based 15 Å cutoff: `delta_el` is dominated by distant
+      charges. Consider a distance-dependent dielectric or a short cutoff as a second column, and a
+      residue-based cutoff.
+- [ ] (E) No peptide-group magnetic anisotropy term, the largest missing term for HN and HA.
+- [ ] (E) Check whether the Tien et al. 2013 maxima are comparable with FreeSASA/ProtOr areas.
+- [ ] (F) `shift_statistics` over unfiltered shifts (solid-state, denatured, paramagnetic,
+      outliers); a filtered subset like BMRB's own statistics. Oxidised Cys and cis-Pro in the
+      random-coil values; deuterium isotope effects.
+- [ ] (G) `structure_pairs`: the partner is chosen by resolution only (mutants ≤ 5 %, ligand
+      state, oligomer); a per-domain fit for multi-domain proteins.
+- [ ] (H) Restraint violations depend on the averaging (r⁻⁶ sum against centre) and on pseudo-atom
+      corrections already in the depositor's bounds; a column for the centre-averaged distance.
+
 ## J. MCP and `/beta` REST endpoints, documentation
 
 **Status:** done on `geometry-j-beta-api` (2026-12-10): every MCP tool at `/beta/<name>` with a
@@ -984,7 +1094,7 @@ branch (none of it deployed yet, and nothing yet run with Reduce or at full scal
 | # | Question (short) | Needs | Merged? |
 |---|---|---|---|
 | 1 | Amide N-H positioned for N-H…π; how many with unusual HN shifts | `contacts` + F | yes |
-| 2 | Tyr/Phe in slow exchange; by 10 °C temperature bins | `aromatic_ring_flip_stats` | yes (check binning) |
+| 2 | Tyr/Phe in slow exchange; by 10 °C temperature bins | `aromatic_ring_flip_stats` | yes (bins from 0 °C since 2026-12-21) |
 | 3 | Surface-exposed aromatic rings | `residues.rsa_*` | yes |
 | 4 | NMR structures with X-ray counterparts; backbone RMSD | A (clusters) + G | yes (`structure_pairs`) |
 | 5 | BMRB entries with many residues near random coil (IDPs/IDRs) | F | yes |
