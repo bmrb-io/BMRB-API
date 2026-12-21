@@ -148,16 +148,34 @@ FILTER = {
 }
 
 
-def _resolve(name: str, available: list, what: str, where: str = '') -> str:
+def _suggestions(name: str, available: list) -> list:
+    """ The names most like one that doesn't exist: first those with every word of it (its first letters,
+    so that "Shifts" finds Atom_chem_shift), then those spelled like it. """
+
+    def likeness(candidate):
+        return difflib.SequenceMatcher(None, name.lower(), candidate.lower()).ratio()
+
+    stems = [word[:4].lower() for word in name.split('_') if len(word) > 2]
+    with_words = [a for a in available if stems and all(stem in a.lower() for stem in stems)]
+    by_lower = {a.lower(): a for a in available}
+    alike = [by_lower[a] for a in difflib.get_close_matches(name.lower(), list(by_lower), n=5, cutoff=0.6)]
+    return list(dict.fromkeys(sorted(with_words, key=likeness, reverse=True)[:8] + alike))[:10]
+
+
+def resolve_name(name: str, available: list, what: str, where: str = '') -> str:
     """ The catalog's spelling of a category or tag name given in any case, or a helpful error. """
 
     for candidate in available:
         if candidate.lower() == name.lower():
             return candidate
-    close = difflib.get_close_matches(name, available, n=5, cutoff=0.6) or \
-        difflib.get_close_matches(name.lower(), [a.lower() for a in available], n=5, cutoff=0.6)
+    close = _suggestions(name, available)
     hint = ' Did you mean: %s?' % ', '.join(close) if close else ''
-    listing = ' Its tags are: %s.' % ', '.join(available[:80]) if what == 'tag' else ''
+    if what == 'tag':
+        listing = ' Its tags are: %s.' % ', '.join(available[:80])
+    elif what == 'category':
+        listing = ' describe_nmrstar searches the categories and tags by what they hold.'
+    else:
+        listing = ''
     raise RequestException('Unknown %s "%s"%s.%s%s' % (what, name, where, hint, listing))
 
 
@@ -214,15 +232,17 @@ def _value_condition(column: sql.Composable, numeric: bool, op: str, value, para
         '"Sample_component", "Experiment", "NMR_spectrometer", "Entity_db_link" or "Citation". Choose the '
         'tags (columns) to return, filter rows (eq, ne, in, not_in, like with * wildcards, lt, le, gt, ge, '
         'between, is_null, not_null; numbers compare numerically), restrict to entries, and page through the '
-        'results; or set count_by to count rows per distinct combination of tags. An unknown category or tag '
-        'gives an error that suggests the right name. Values are returned as deposited, as text.'),
+        'results; or set count_by to count rows per distinct combination of tags. describe_nmrstar finds the '
+        'category and tags to use. Values are returned as deposited, as text, so the same thing can be spelled in '
+        'several ways: count_by shows which.'),
     input_schema={
         'type': 'object',
         'properties': {
             'category': {'type': 'string', 'pattern': CATEGORY_NAME,
                          'description': 'The NMR-STAR category (table), with or without the leading underscore.'},
             'tags': {'type': 'array', 'minItems': 1, 'maxItems': 40, 'items': {'type': 'string', 'pattern': TAG_NAME},
-                     'description': 'Tags (columns) to return. Default: all of them.'},
+                     'description': 'Tags (columns) to return. Default: all of them, which can be many: name the '
+                                    'ones you need.'},
             'filters': {'type': 'array', 'maxItems': 10, 'items': FILTER},
             'entry_ids': {'type': 'array', 'minItems': 1, 'maxItems': 1000,
                           'items': {'type': 'string', 'pattern': '^(bm[a-z]{2})?[0-9]{1,6}$'},
@@ -234,7 +254,7 @@ def _value_condition(column: sql.Composable, numeric: bool, op: str, value, para
             'distinct': {'type': 'boolean', 'default': False, 'description': 'Return each distinct row once.'},
             'order_by': {'type': 'array', 'minItems': 1, 'maxItems': 4, 'items': {'type': 'string', 'pattern': TAG_NAME},
                          'description': 'Tags to sort by. Default: entry ID, numerically.'},
-            'limit': {'type': 'integer', 'minimum': 1, 'maximum': 2000, 'default': 200},
+            'limit': {'type': 'integer', 'minimum': 1, 'maximum': 2000, 'default': 50},
             'offset': {'type': 'integer', 'minimum': 0, 'default': 0},
         },
         'required': ['category'],
@@ -246,7 +266,7 @@ def query_nmrstar(arguments: dict) -> dict:
         # Names are checked against the catalog before they go anywhere near the SQL, as identifiers
         cur.execute("SELECT table_name FROM information_schema.tables WHERE table_schema = %s "
                     "AND table_type = 'BASE TABLE' ORDER BY 1", [schema])
-        category = _resolve(arguments['category'].lstrip('_'), [row['table_name'] for row in cur.fetchall()],
+        category = resolve_name(arguments['category'].lstrip('_'), [row['table_name'] for row in cur.fetchall()],
                             'category')
         cur.execute("SELECT column_name, data_type FROM information_schema.columns WHERE table_schema = %s "
                     "AND table_name = %s ORDER BY ordinal_position", [schema, category])
@@ -254,7 +274,7 @@ def query_nmrstar(arguments: dict) -> dict:
         available = list(columns)
 
         def tag(name):
-            return _resolve(name, available, 'tag', ' in %s' % category)
+            return resolve_name(name, available, 'tag', ' in %s' % category)
 
         entry_tag = 'Entry_ID' if 'Entry_ID' in columns else ('ID' if category == 'Entry' else None)
         table = sql.Identifier(schema, category)

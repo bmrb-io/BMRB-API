@@ -130,7 +130,7 @@ class ShiftToolTests(FixtureTestCase):
         self.assertEqual(result['summary']['matched_atom_names'],
                          [{'comp_id': 'TYR', 'atom_id': 'HD1', 'records': 2},
                           {'comp_id': 'TYR', 'atom_id': 'HD2', 'records': 1}])
-        record = result['records'][0]
+        record = self.records(result)[0]
         self.assertEqual((record['comp_index_id'], record['atom_id'], record['value'], record['ambiguity_code']),
                          (20, 'HD1', 6.9, 1))
         # Entry 101's temperature was deposited in °C
@@ -138,13 +138,13 @@ class ShiftToolTests(FixtureTestCase):
 
     def test_records_condition_filters(self):
         result = self.call('get_shift_records', {'atom_names': ['CA'], 'ph_range': [4, 6.5]})
-        self.assertEqual([(r['entry_id'], r['comp_index_id']) for r in result['records']],
+        self.assertEqual([(r['entry_id'], r['comp_index_id']) for r in self.records(result)],
                          [('102', 5), ('102', 6), ('103', 7), ('103', 7)])
         result = self.call('get_shift_records', {'atom_names': ['CA'], 'field_strength_range_mhz': [790, 810]})
-        self.assertEqual({r['entry_id'] for r in result['records']}, {'101', '102'})
+        self.assertEqual({r['entry_id'] for r in self.records(result)}, {'101', '102'})
         result = self.call('get_shift_records', {'atom_names': ['CA'], 'field_strength_range_mhz': [790, 810],
                                                  'require_linked_experiments': True})
-        self.assertEqual({r['entry_id'] for r in result['records']}, {'101'})
+        self.assertEqual({r['entry_id'] for r in self.records(result)}, {'101'})
 
     def test_records_paging(self):
         first = self.call('get_shift_records', {'atom_names': ['CA'], 'limit': 3})
@@ -152,7 +152,7 @@ class ShiftToolTests(FixtureTestCase):
         rest = self.call('get_shift_records', {'atom_names': ['CA'], 'limit': 3, 'offset': 3})
         self.assertEqual((rest['returned'], rest['truncated'], rest['next_offset']), (2, False, None))
         self.assertEqual(len({(r['entry_id'], r['comp_index_id'], r['assigned_chem_shift_list_id'])
-                              for r in first['records'] + rest['records']}), 5)
+                              for r in self.records(first) + self.records(rest)}), 5)
 
     def test_records_need_a_filter(self):
         self.assertIn('at least one of', self.error('get_shift_records', {'atom_types': ['H']}))
@@ -199,6 +199,9 @@ class ShiftToolTests(FixtureTestCase):
         # Entry 103 has ALA 7 in two shift lists: two atoms
         self.assertEqual((groups['ALA']['atoms'], groups['ALA']['shift_lists'], groups['ALA']['entries']), (3, 3, 2))
         self.assertEqual((groups['ALA']['min'], groups['ALA']['max'], groups['ALA']['median']), (52.0, 53.2, 53.0))
+        # Of 52.0, 53.0 and 53.2, interpolated
+        self.assertEqual([groups['ALA'][name] for name in ('p05', 'p25', 'p75', 'p95')], [52.1, 52.5, 53.1, 53.18])
+        self.assertNotIn('percentiles', groups['ALA'])
         self.assertEqual(groups['ALA']['by_ambiguity_code'], {'1': 2, 'none': 1})
         self.assertEqual(result['groups'][0]['residue_type'], 'ALA')
 

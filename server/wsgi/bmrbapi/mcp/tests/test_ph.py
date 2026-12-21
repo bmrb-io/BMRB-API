@@ -132,8 +132,8 @@ class PhTests(FixtureTestCase):
     def test_records_filter_and_report_the_converted_ph(self):
         # 6.923: the pD of 303 and the D2O readings of 304 and 305; not the 7.0 of 301, 306 and 308
         result = self.call('get_shift_records', {'atom_names': ['CA'], 'ph_range': [6.9, 6.95]})
-        self.assertEqual([r['entry_id'] for r in result['records']], ['303', '304', '305'])
-        record = result['records'][0]
+        self.assertEqual([r['entry_id'] for r in self.records(result)], ['303', '304', '305'])
+        record = self.records(result)[0]
         self.assert_ph(record['ph'], PH_STAR(7.0), '303')
         self.assertEqual((record['ph_deposited'], record['ph_scale']), (7.4, 'pD'))
         self.assertTrue(any('H2O equivalent' in note for note in result['provenance']['notes']))

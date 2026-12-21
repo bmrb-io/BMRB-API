@@ -247,10 +247,16 @@ class MoleculeAndEntryToolTests(FixtureTestCase):
     def test_related_to_a_uniprot_accession(self):
         result = self.call('find_related_entries', {'uniprot_id': 'p0cg48', 'methods': ['same_uniprot', 'identical_sequence'],
                                                     'include_conditions': False})
-        # The mapped entities are the answer, and 202 has the same sequence as one of them
+        # The mapped entities are the answer (so their shift lists aren't given with the query too), and 202 has the same sequence as one of them
         self.assertEqual({r['entry_id']: r['matches'] for r in result['related']},
                          {'201': ['identical_sequence', 'same_uniprot'], '203': ['identical_sequence', 'same_uniprot'],
                           '202': ['identical_sequence']})
+
+    def test_shift_lists_are_given_once(self):
+        result = self.call('find_related_entries', {'uniprot_id': 'P0CG48', 'methods': ['same_uniprot']})
+        self.assertTrue(result['query'])
+        self.assertFalse(any('shift_lists' in query for query in result['query']))
+        self.assertTrue(all('shift_lists' in related for related in result['related']))
 
     def test_related_to_a_sequence(self):
         result = self.call('find_related_entries', {'sequence': UBIQUITIN.lower(), 'methods': ['identical_sequence'],
@@ -307,6 +313,11 @@ class MoleculeAndEntryToolTests(FixtureTestCase):
         self.assertIn('Did you mean: NMR_spectrometer', self.error('query_nmrstar', {'category': 'NMR_spectromter'}))
         message = self.error('query_nmrstar', {'category': 'Entity', 'tags': ['Polymer_typ']})
         self.assertIn('Unknown tag "Polymer_typ" in Entity. Did you mean: Polymer_type', message)
+        # Words of the name, whatever their order or ending
+        self.assertRegex(self.error('query_nmrstar', {'category': 'Assemblies'}), 'Did you mean: .*Entity_assembly')
+        message = self.error('query_nmrstar', {'category': 'Nonsense'})
+        self.assertIn('describe_nmrstar', message)
+        self.assertNotIn('Did you mean', message)
         self.assertIn('Unknown category "pg_authid"', self.error('query_nmrstar', {'category': 'pg_authid'}))
         self.assertIn('does not match the pattern', self.error('query_nmrstar', {'category': 'Entity"; --'}))
         self.assertIn('needs a list', self.error('query_nmrstar', {'category': 'Entity', 'filters': [

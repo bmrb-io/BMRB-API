@@ -20,6 +20,11 @@ which rules and data it used.
 : These use `identical_tolerance_ppm`, 0 by default, which is stricter than the ring tool's
   thresholds: the two tools can disagree on the same data until the tolerances are set alike.
 
+**Outliers in `aggregate_shifts`**
+: Values are used as deposited, and a few are far outside any real range (a backbone ¹H at 131 ppm).
+  They set `min` and `max` and can distort `mean` and `stddev`. The median and the percentiles (`p05`,
+  `p25`, `p75`, `p95`) barely feel them, and `shift_range_ppm` leaves them out.
+
 **No filtering by kind of sample**
 : Shift statistics include solid-state, denatured, paramagnetic and mis-referenced lists unless the
   request filters them out. Referencing is neither checked nor corrected.
@@ -110,6 +115,7 @@ curl -G https://api.bmrb.io/v2/tools/residue_exposure_stats \
 
 ### SQL
 
-`query_structure_geometry` without `sql` describes every table and column. With `sql`, it runs one
-read-only `SELECT` (in the [DuckDB](https://duckdb.org/docs/sql/introduction) dialect). The table
+`query_structure_geometry` without arguments lists every table with a one-line summary and its columns.
+With `tables`, it describes those tables in full: what a row is, what is left out, and the meaning and
+unit of each column. Read that before querying a table. With `sql`, it runs one read-only `SELECT` (in the [DuckDB](https://duckdb.org/docs/sql/introduction) dialect). The table
 `release_info` says how the current release was built: tool versions, parameters, sets and row counts.

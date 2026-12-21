@@ -156,7 +156,8 @@ ORDER BY cse."Entry_ID", cse."Assigned_chem_shift_list_ID", web.convert_to_numer
         '(wildcards allowed), element, entry, ambiguity code, shift value, and the pH, temperature or '
         'field strength of the shift list. Each record carries the residue key (entry_id, entity_id, '
         'entity_assembly_id, comp_index_id, assigned_chem_shift_list_id) and, by default, the pH, '
-        'temperature and field strengths of its shift list. Results are paged; the summary counts '
+        'temperature and field strengths of its shift list. Records come as columns and rows, and are paged; '
+        'the summary counts '
         'everything that matched, including which atom names matched. For statistics over many '
         'records, use aggregate_shifts instead of paging through them.'),
     input_schema={
@@ -233,6 +234,8 @@ LIMIT %(limit)s OFFSET %(offset)s""".format(
             ambiguity=column('Ambiguity_code'), shift_list=shift_list, columns=columns, filter_join=filter_join,
             output_join=output_join, where=' AND '.join(where)), params)
         records = cur.fetchall()
+        # As columns and rows, which takes a quarter of the space of an object per record
+        names = [described.name for described in cur.description]
 
         returned_through = arguments['offset'] + len(records)
         result = {
@@ -242,7 +245,8 @@ LIMIT %(limit)s OFFSET %(offset)s""".format(
                 'shift_lists': summary['shift_lists'],
                 'matched_atom_names': [dict(row) for row in matched],
             },
-            'records': records,
+            'columns': names,
+            'rows': [[record[name] for name in names] for record in records],
             'returned': len(records),
             'offset': arguments['offset'],
             'truncated': returned_through < summary['records'],
@@ -276,6 +280,10 @@ GROUPS = {
     'field_strength': [('(SELECT array_agg(DISTINCT round(field / 10) * 10 ORDER BY round(field / 10) * 10) '
                         'FROM unnest(fg.field_strengths_mhz) AS field)', 'field_strengths_mhz')],
 }
+
+
+# What distribution mode gives of the sorted values: the fraction, and its name in the result
+PERCENTILES = ((0.05, 'p05'), (0.25, 'p25'), (0.5, 'median'), (0.75, 'p75'), (0.95, 'p95'))
 
 
 def _atoms_cte(arguments: dict, params: dict, atom_names: list, with_ph: bool) -> str:
@@ -316,7 +324,8 @@ def _round(expression: str, digits: int = 4) -> str:
     description=(
         'Computes chemical shift statistics on BMRB\'s servers, so the archive does not have to be '
         'downloaded. Two modes:\n'
-        '1. Distribution (atom_names): count, mean, standard deviation, min, max and median of the shifts, '
+        '1. Distribution (atom_names): count, mean, standard deviation, min, max, median and percentiles (5, 25, '
+        '75, 95) of the shifts, '
         'grouped by any of residue_type, atom_name, entry, shift_list, ambiguity_code, temperature, ph and '
         'field_strength.\n'
         '2. Pair comparison (pairs): for each residue, compares the shifts of two atoms in the same shift '
@@ -449,7 +458,7 @@ SELECT {keys}, k.ambiguity_code AS ambiguity_codes, {is_total} AS is_total,
        count(DISTINCT k.entry_id) FILTER (WHERE k.distinct_values = 1) AS entries,
        count(DISTINCT (k.entry_id, k.list_id)) FILTER (WHERE k.distinct_values = 1) AS shift_lists,
        {mean} AS mean, {std} AS stddev, min(k.value) FILTER (WHERE k.distinct_values = 1) AS min,
-       max(k.value) FILTER (WHERE k.distinct_values = 1) AS max, {median} AS median
+       max(k.value) FILTER (WHERE k.distinct_values = 1) AS max, {percentiles} AS percentiles
 FROM atoms AS k {join}
 WHERE k.distinct_values > 0
 GROUP BY {grouping}""".format(
@@ -458,8 +467,9 @@ GROUP BY {grouping}""".format(
             grouping=group_list if by_code else grouping_sets('k.ambiguity_code'),
             mean=_round('avg(k.value) FILTER (WHERE k.distinct_values = 1)'),
             std=_round('stddev_samp(k.value) FILTER (WHERE k.distinct_values = 1)'),
-            median=_round('percentile_cont(0.5) WITHIN GROUP (ORDER BY k.value) '
-                          'FILTER (WHERE k.distinct_values = 1)'))
+            # All in one call, which sorts the values once
+            percentiles='percentile_cont(ARRAY[%s]) WITHIN GROUP (ORDER BY k.value) '
+                        'FILTER (WHERE k.distinct_values = 1)' % ', '.join(str(p) for p, _ in PERCENTILES))
         size_column = 'atoms'
 
     with read_only_cursor() as cur:
@@ -484,6 +494,10 @@ GROUP BY {grouping}""".format(
             group = {alias: row[alias] for alias in key_aliases}
             group.update((name, value) for name, value in row.items()
                          if name not in key_aliases and name not in ('ambiguity_codes', 'is_total', 'no_group'))
+            if not pair_mode:
+                values = group.pop('percentiles') or [None] * len(PERCENTILES)
+                group.update((name, None if value is None else round(value, 4))
+                             for (_, name), value in zip(PERCENTILES, values))
             group['by_ambiguity_code'] = dict(sorted(breakdowns.get(key, {}).items()))
             if group[size_column] or (pair_mode and (group['residues_with_only_first'] or
                                                      group['residues_with_only_second'])):
@@ -505,7 +519,10 @@ GROUP BY {grouping}""".format(
                       'not two signals that happen to coincide.']
         else:
             notes += [DUPLICATE_POLICY % 'excluded_conflicting_atoms',
-                      'by_ambiguity_code counts atoms by their ambiguity code; "none" means no code was given.']
+                      'by_ambiguity_code counts atoms by their ambiguity code; "none" means no code was given.',
+                      'Values are as deposited, and a few are far outside any real range (typing errors, folded or '
+                      'mis-referenced peaks). They set min and max and can distort mean and stddev; the median and '
+                      'percentiles barely feel them. shift_range_ppm leaves them out.']
         if 'temperature' in group_by or 'temperature_range_k' in arguments:
             notes.append(TEMPERATURE_NOTE)
         if 'ph' in group_by or 'ph_range' in arguments:

@@ -66,6 +66,9 @@ import requests
 result = requests.post('https://api.bmrb.io/v2/tools/get_shift_records',
                        json={'entry_ids': ['15000'], 'atom_names': ['CA'], 'limit': 5},
                        headers={'Application': 'My Application 1.0'}).json()
+
+# Tools that return many rows give them as columns and rows
+records = [dict(zip(result['columns'], row)) for row in result['rows']]
 ```
 
 ### Query parameters
@@ -140,7 +143,7 @@ HTTP status:
 | 404 | No tool by that name. (A structure the geometry service doesn't have is not an error: `get_structure_geometry` lists it under `not_available`.) |
 | 422 | From the structure tools: the geometry service rejected the arguments. Fix the request. |
 | 503 | BMRB is answering many tool calls right now, or the structure geometry service is unavailable. Wait a few seconds (see the `Retry-After` header) and try again. |
-| 504 | The query took too long and was stopped. Retrying won't help: add filters, or ask for aggregated results instead of rows. (A structure geometry query that runs too long is reported as a 400 with the same advice.) |
+| 504 | The query took too long and was stopped. Retrying won't help: add filters, or, where rows were asked for, a count or statistics instead. (A structure geometry query that runs too long is reported as a 400 with the same advice.) |
 | 500 | An error on BMRB's side. It has been reported to us. |
 
 (mcp-limits)=

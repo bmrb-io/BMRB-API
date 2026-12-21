@@ -25,6 +25,14 @@ from bmrbapi.utils.configuration import configuration
 RELEASE = {'release_id': '20261207T000000Z', 'built_at': '2026-12-07T00:00:00+00:00', 'pipeline_version': 1,
            'sets': {'pisces': 'cullpdb_pc25.0_res0.0-2.0_len40-10000_R0.25_Xray_d2026_11_11_chains9228'}}
 
+TABLES = {
+    'tables': {
+        'contacts': {'description': 'One row per pair (Brandl et al. 2001), e.g. N-H and ring. Loose cutoffs.',
+                     'rows': 12, 'columns': [{'name': 'pdb_id', 'type': 'string', 'description': 'PDB ID.'},
+                                             {'name': 'd_hm', 'type': 'float', 'description': 'H to centroid, Å.'}]},
+        'rings': {'description': 'ring ' * 100, 'rows': 3, 'columns': []}},
+    'notes': ['a note'], 'release': RELEASE}
+
 
 def response(status: int, body) -> mock.Mock:
     fake = mock.Mock(status_code=status, text=json.dumps(body))
@@ -71,6 +79,10 @@ class TestRegistration(StructureToolsTestCase):
         for name in structures.TOOL_NAMES:
             self.assertIn(name, TOOLS)
         self.assertIn('count_nh_pi_contacts', instructions())
+        # Claude Code cuts the instructions, and the description of a tool it loads at the start, here
+        self.assertLessEqual(len(instructions()), 4096)
+        for name, registered in TOOLS.items():
+            self.assertLessEqual(len(registered.description), 4096, name)
         listed = self.client.post('/mcp', json={'jsonrpc': '2.0', 'id': 1, 'method': 'tools/list'}).json
         self.assertTrue(set(structures.TOOL_NAMES) <= {t['name'] for t in listed['result']['tools']})
 
@@ -177,11 +189,28 @@ class TestErrors(StructureToolsTestCase):
 class TestSqlAndEntries(StructureToolsTestCase):
 
     def test_without_sql_describes_the_tables(self):
-        self.requests.return_value = response(200, {'tables': {'contacts': {'description': 'pairs', 'columns': []}},
-                                                    'notes': [], 'release': RELEASE})
-        result = self.mcp('query_structure_geometry', {})
+        self.requests.return_value = response(200, TABLES)
+        result = self.mcp('query_structure_geometry', {})['structuredContent']
         self.assertEqual(self.sent()[:2], ('GET', 'http://geometry:8100/v1/tables'))
-        self.assertIn('contacts', result['structuredContent']['tables'])
+        self.assertEqual(result['tables']['contacts'], {
+            'summary': 'One row per pair (Brandl et al. 2001), e.g. N-H and ring', 'rows': 12,
+            'columns': 'pdb_id, d_hm'})
+        self.assertTrue(result['tables']['rings']['summary'].endswith(' ...'))
+        self.assertLess(len(result['tables']['rings']['summary']), 250)
+        self.assertIn('tables', result['next'])
+        self.assertEqual(result['notes'], ['a note'])
+
+    def test_tables_asked_for_are_described_in_full(self):
+        self.requests.return_value = response(200, TABLES)
+        result = self.mcp('query_structure_geometry', {'tables': ['Contacts', 'contacts']})['structuredContent']
+        self.assertEqual(result['tables'], {'contacts': TABLES['tables']['contacts']})
+        self.assertEqual(result['provenance']['tables'], ['contacts'])
+
+        unknown = self.mcp('query_structure_geometry', {'tables': ['contact']})
+        self.assertTrue(unknown['isError'])
+        self.assertIn('Unknown table "contact". Did you mean: contacts?', unknown['content'][0]['text'])
+        both = self.mcp('query_structure_geometry', {'tables': ['contacts'], 'sql': 'SELECT 1'})
+        self.assertIn('either sql', both['content'][0]['text'])
 
     def test_sql(self):
         self.requests.return_value = response(200, {'columns': ['n'], 'rows': [[7]], 'row_count': 1,

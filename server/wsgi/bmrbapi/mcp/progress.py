@@ -21,6 +21,8 @@ SUMMARY = ('The BMRB MCP server lets AI assistants such as ChatGPT and Claude lo
 # Statuses: 'next' (being built now) or 'later' (planned after that). A tool registered in
 # bmrbapi.mcp.TOOLS is shown as available whatever its status here.
 TOOLS = [
+    {'name': 'search_entries', 'status': 'next',
+     'summary': 'Search for entries by protein or compound name, author, title, citation, PubMed ID or DOI.'},
     {'name': 'get_shift_records', 'status': 'next',
      'summary': 'Find assigned chemical shifts by residue type, atom, entry, pH, temperature or value.'},
     {'name': 'get_experimental_conditions', 'status': 'next',
@@ -31,6 +33,8 @@ TOOLS = [
                 'temperature, for example how often PHE and TYR ring atoms have distinct shifts.'},
     {'name': 'query_nmrstar', 'status': 'next',
      'summary': 'Fetch selected values from any NMR-STAR category across the archive.'},
+    {'name': 'describe_nmrstar', 'status': 'next',
+     'summary': 'Find which NMR-STAR category and tags hold a kind of information, with their definitions.'},
     {'name': 'get_entry', 'status': 'next',
      'summary': 'Get selected sections of a single BMRB entry.'},
     {'name': 'get_entity_sequences', 'status': 'next',
@@ -62,6 +66,14 @@ TOOLS = [
 ]
 
 CHANGES = [
+    ('2026-12-21', 'Two new tools: search_entries, a text search for entries, and describe_nmrstar, which finds '
+                   'the NMR-STAR category and tags to ask query_nmrstar for.'),
+    ('2026-12-21', 'Smaller results, so that assistants can read them whole. get_shift_records gives columns and '
+                   'rows instead of an object per record; query_structure_geometry lists its tables in brief, and '
+                   'describes those named in the new tables argument in full; query_nmrstar and '
+                   'find_related_entries return 50 rows and entries unless asked for more.'),
+    ('2026-12-21', 'aggregate_shifts also gives percentiles, and the server speaks the current version of MCP, '
+                   '2026-07-28, as well as the older ones.'),
     ('2026-12-21', 'pH is the H2O equivalent in every tool, as it already was in query_structure_geometry: '
                    'readings in D2O (pH*) and pD values are converted, and the value as deposited is given beside '
                    'it. pH* and pD values were left out before.'),

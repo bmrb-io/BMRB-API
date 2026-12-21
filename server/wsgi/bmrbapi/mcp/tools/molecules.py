@@ -293,8 +293,8 @@ def _query_entities(cur, arguments: dict) -> list:
             'min_query_coverage': {'type': 'number', 'minimum': 0.1, 'maximum': 1, 'default': 0.8,
                                    'description': 'Fraction of the query sequence the alignment must cover.'},
             'include_conditions': {'type': 'boolean', 'default': True},
-            'limit': {'type': 'integer', 'minimum': 1, 'maximum': 500, 'default': 100,
-                      'description': 'Maximum related entries to return.'},
+            'limit': {'type': 'integer', 'minimum': 1, 'maximum': 500, 'default': 50,
+                      'description': 'Maximum related entries to return, best matches first.'},
         },
         'additionalProperties': False,
     })
@@ -434,7 +434,8 @@ ORDER BY l.entry_id, web.convert_to_numeric(l.list_id)""".format(
             described = {'entry_id': query['entry_id'], 'entity_id': _as_int(query['entity_id']),
                          'name': query['name'], 'polymer_type': query['polymer_type'],
                          'length': len(query['sequence'] or '')}
-            if query['entry_id'] and arguments['include_conditions']:
+            # Starting from a UniProt accession, the query's entities are among the related ones, lists and all
+            if query['entry_id'] in query_entries and arguments['include_conditions']:
                 described['shift_lists'] = conditions.get(query['entry_id'], [])
             result['query'].append(described)
         for record in records:

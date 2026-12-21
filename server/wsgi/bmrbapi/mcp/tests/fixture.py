@@ -88,6 +88,12 @@ class FixtureTestCase(unittest.TestCase):
         self.assertFalse(result['isError'], result['content'][0]['text'])
         return result['structuredContent']
 
+    @staticmethod
+    def records(result):
+        """ The columns and rows of a result, as a dict per row. """
+
+        return [dict(zip(result['columns'], row)) for row in result['rows']]
+
     def error(self, name, arguments):
         result = self._call(name, arguments)
         self.assertTrue(result['isError'])

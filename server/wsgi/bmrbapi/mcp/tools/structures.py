@@ -6,11 +6,13 @@ They are registered (by bmrbapi.mcp.tools) only when Reboxitory is configured.
 """
 
 import datetime
+import re
 
 from bmrbapi.exceptions import RequestException
 from bmrbapi.mcp import TOOLS, tool
 from bmrbapi.mcp.database import read_only_cursor
 from bmrbapi.mcp.server import server_version
+from bmrbapi.mcp.tools.entries import resolve_name
 from bmrbapi.views.sql.db_links import PDB_LINKS
 from bmrbapi.utils import reboxitory
 
@@ -229,13 +231,47 @@ def residue_exposure_stats(arguments: dict) -> dict:
 # query_structure_geometry
 # --------------------------------------------------------------------------------------------------------------
 
+# The end of a sentence in a table's description: not the full stops of "e.g." or "et al. (2005)"
+SENTENCE_END = re.compile(r'(?<=[a-z0-9)\]"%])(?<!e\.g)(?<!i\.e)(?<!et al)[.:;]\s+(?=[A-Z])|\n')
+SUMMARY_LENGTH = 240
+
+
+def _summary(description: str) -> str:
+    """ The first sentence of a table's description, cut if it is a long one. """
+
+    sentence = SENTENCE_END.split(description.strip(), maxsplit=1)[0]
+    return sentence if len(sentence) <= SUMMARY_LENGTH else sentence[:SUMMARY_LENGTH].rsplit(' ', 1)[0] + ' ...'
+
+
+def _describe_tables(arguments: dict) -> dict:
+    """ Every table in brief, or the tables asked for in full. (In full, all of them are some 170,000
+    characters, more than many clients pass on to the model.) """
+
+    response = _call('GET', '/v1/tables')
+    release = response.pop('release', {})
+    described = response['tables']
+    if 'tables' in arguments:
+        names = list(dict.fromkeys(resolve_name(name, list(described), 'table') for name in arguments['tables']))
+        response['tables'] = {name: described[name] for name in names}
+        unit = 'one entry per table asked for'
+    else:
+        response['tables'] = {name: {'summary': _summary(table['description']), 'rows': table.get('rows'),
+                                     'columns': ', '.join(column['name'] for column in table['columns'])}
+                              for name, table in described.items()}
+        response['next'] = ('These are summaries. Before writing SQL, call again with tables set to the names of '
+                            'those you will use, for their full descriptions (what a row is, what is left out, which '
+                            'rows to combine or filter) and the meaning and unit of every column.')
+        unit = 'one entry per table'
+    response['provenance'] = _provenance('query_structure_geometry', arguments, release, list(response['tables']),
+                                         counting_unit=unit)
+    return response
+
+
 def query_structure_geometry(arguments: dict) -> dict:
+    if 'sql' in arguments and 'tables' in arguments:
+        raise RequestException('Give either sql, to run a query, or tables, to have them described.')
     if 'sql' not in arguments:
-        response = _call('GET', '/v1/tables')
-        release = response.pop('release', {})
-        response['provenance'] = _provenance('query_structure_geometry', arguments, release, list(response['tables']),
-                                             counting_unit='one entry per table')
-        return response
+        return _describe_tables(arguments)
     response = _call('POST', '/v1/sql', json={'sql': arguments['sql'], 'max_rows': arguments['max_rows']})
     release = response.pop('release', {})
     response['provenance'] = _provenance('query_structure_geometry', arguments, release,
@@ -355,111 +391,38 @@ def register() -> None:
         name='query_structure_geometry',
         title='SQL over PDB structure geometry',
         description=(
-            'Runs one read-only SQL SELECT (DuckDB dialect) over the tables the other structure geometry tools '
-            'use, for questions they don\'t cover. Call it without sql first to get every table and column '
-            'explained. Aggregate in SQL rather than fetching rows. `release_info` (key, value; values other than '
-            'text are JSON) says how the release was built: tool versions, parameters, sets and row counts.\n\n'
-            'Structures, and their links to BMRB:\n'
-            '- `entries`, `chains`, `residues` (dssp, phi, psi, sasa/rsa in chain and assembly), `rings` '
-            '(centroid, normal), `donors` (N and H coordinates).\n'
-            '- `chain_sets`: which chains are in the non-redundant sets "pisces", "cluster95" and "cluster30", and '
-            'in "bmrb", the redundant set of chains linked to BMRB entries; join on pdb_id and auth_asym_id.\n'
-            '- `entity_clusters`: the RCSB sequence cluster of each protein entity at each identity level, for '
-            'counting proteins rather than PDB entries.\n'
-            '- `contacts`: N-H/ring pairs with H within 6 Å of the ring centroid (d_hm, d_nm, height, offset, '
-            'theta, angle_nhm, angle_nh_normal, interchain, seq_sep).\n'
-            '- `ring_protons`: every aromatic C-H proton of every model, with Haigh-Mallion ring-current factors '
-            'g_<ring>_<chain|assembly> summed by ring type, for computing ring-current shifts.\n'
-            '- `bmrb_links` (BMRB entry to PDB entry, match_type exact or author), `bmrb_entity_map` (BMRB entity '
-            'to PDB entity by sequence alignment: identity, bmrb_coverage, pdb_coverage, best) and '
-            '`bmrb_residue_map` (BMRB comp_index_id to PDB label_seq_id, joined to the other tables through '
-            'chains.entity_id).\n\n'
-            'Interactions (model 1, in the chain\'s assembly):\n'
-            '- `interactions`: one row per H-bond, salt bridge, metal coordination, covalent bond, X-H...pi, '
-            'C-H...pi to amide/carboxylate/guanidinium planes (ch_pi; Brandl et al. 2001 criteria in the table '
-            'description) and cation-pi, with its geometry and ambiguity flags. Protein-protein rows are listed '
-            'from both sides, so filter on side a, or WHERE NOT mirror to count each once; stored cutoffs are '
-            'loose, so apply your own.\n'
-            '- `covalent_links`: the links the file records (disulfides, metal sites, glycosylation).\n'
-            '- `metal_coordination`: each metal and every atom near it, so a coordination number is a GROUP BY at '
-            'your cutoff.\n\n'
-            'Side chains:\n'
-            '- `groups` (model 1): each side-chain functional group (methyls, hydroxyls, thiols, amides, amines, '
-            'guanidinium, carboxylates, imidazole, indole N-H) with its solvent accessibility and nearest '
-            'hydrogens and heavy atoms of other residues.\n'
-            '- `sidechains`: chi1-chi5 per residue and model, p/t/m rotamer bins.\n'
-            '- `protonation`: each titratable group\'s deposited and Reduce hydrogens and state, His HID/HIE/HIP, '
-            'per model.\n\n'
-            'BMRB shifts (every assigned shift of every BMRB protein entry, linked to a PDB entry or not):\n'
-            '- `bmrb_shifts`, `bmrb_sequences`, and the view `bmrb_shifts_mapped` (each shift with its PDB '
-            'residue key, ready to join to the geometry tables).\n'
-            '- `bmrb_shift_lists`: pH as the H2O equivalent (pH* readings in D2O, labelled so or in a D2O-only '
-            'sample, converted by Krężel & Bal 2004, 0.929 pH* + 0.42; pD first taken to pH* by Glasoe & Long '
-            '1960, pD - 0.40), with the deposited value, its label, ph_scale and the samples\' solvents; '
-            'temperature in K, pressure, ionic strength, field strengths. `ph_conversions` has the constants and '
-            'citations.\n'
-            '- `bmrb_shift_referencing`: PANAV\'s reference offsets for C, CA, CB and N per list and copy, deviant '
-            'and suspicious assignments, and a flag; the shifts themselves are as deposited.\n'
-            '- `bmrb_order_parameters`: measured order parameters, model-free S², tau and Rex as deposited, with '
-            'the bond_order vector each stands for; the view `bmrb_order_parameters_mapped` adds the PDB residue '
-            'key.\n'
-            '- `rci_residues`: the Random Coil Index of every BMRB protein shift list, per residue and copy (rci, '
-            'and the S², NMR RMSD and MD RMSD it predicts; Berjanskii & Wishart 2005, their program; non-standard '
-            'residues left out); `rci_lists` says whether RCI ran on each list.\n'
-            '- `shift_random_coil`: each backbone shift minus its corrected random-coil value, one row per source '
-            '(filter on is_default or source). The sources: `random_coil_shifts` and `random_coil_corrections` '
-            '(Kjaergaard & Poulsen 2011, the default; Schwarzinger et al. 2000/2001 in 8 M urea; POTENCI\'s own '
-            'tables, for reference), and `potenci_lists` and `potenci_random_coil` (POTENCI, Nielsen & Mulder '
-            '2018, run on each shift list\'s sequence at its temperature, pH and ionic strength).\n'
-            '- `shift_statistics`: by residue, atom and DSSP class.\n'
-            '- `shift_pairs`, with the atom pairs it compares in `shift_pair_atoms`: geminal protons, Val/Leu '
-            'methyls, the two sides of Phe/Tyr rings, with their difference.\n\n'
-            'Ensembles (entries with several models):\n'
-            '- `ensemble_residues`: per residue, dihedral order parameters s_phi/s_psi, in_core, RMSF of CA, '
-            'backbone and side chain after superposition.\n'
-            '- `bond_order`: S² of N-H, CA-HA, CA-CB and methyl axes across the models (the spread of the '
-            'deposited models, not a measured order parameter); s2 over every pair of models, s2_distinct without '
-            'each model paired with itself.\n'
-            '- `backbone`: N, CA, C coordinates per residue and model.\n'
-            '- `structure_pairs`: each NMR chain against the best-resolution X-ray/EM entry of its 95 % sequence '
-            'cluster, any entry sharing a BMRB entry, and every other NMR entry (nmr_b, each pair once): aligned '
-            'residues, CA and backbone RMSD, full and core, model 1 on model 1 and mean/min/max over every pair of '
-            'models; n_partners_method counts all partners.\n\n'
-            'Shift terms:\n'
-            '- `proton_terms`: every hydrogen of every model, with ring-current factors g_<ring>_<chain|assembly>, '
-            'the electric field along the X-H bond from ff14SB charges, and the nearest oxygen acceptor. The '
-            'proton\'s own residue is left out of these and stored apart (g_<ring>_own, e_bond_own). DNA/RNA '
-            'bases are in g_<base ring>_assembly; flat conjugated ligand rings perceived from coordinates in '
-            'g_ligand5/6_assembly, flagged by n_ligand_rings and d_nearest_ligand_ring; porphyrins (hemes) in '
-            'g_porphyrin_assembly (macrocycle) and g_pyrrole_assembly.\n'
-            '- `ring_current_calibrations`: case1995 (the default), shiftx2003, christensen2010: intensity per '
-            'ring type and B, each with its citation and how it was checked.\n'
-            '- `electric_field_calibrations`: A for E and b_sq for E^2 per bond: case1995 C-H, the default for '
-            'C-H; buckingham1960, an estimate for any X-H bond, the default for N-H, O-H, S-H; musher1962 C-H.\n'
-            '- The view `proton_shift_terms`: ring-current shifts in ppm under every ring-current calibration, '
-            'and the field shift under the default set for the bond; positive downfield; filter on calibration or '
-            'is_default. delta_rc_own and delta_el_own (the own residue), delta_rc_nucleic (Case 1995 base '
-            'intensities), delta_rc_ligand ("ring_size": ring size relative to benzene, an approximation) and '
-            'delta_rc_porphyrin (hemes: Cross & Wright 1985, macrocycle and pyrroles) are outside the totals '
-            '(delta_rc_chain, delta_rc_assembly): add them knowingly.\n'
-            '- The view `proton_field_shifts`: the field shift under every set, linear and E^2 parts apart.\n\n'
-            'NMR restraints:\n'
-            '- `distance_restraints`: one row per atom pair of every deposited distance restraint, NOEs and '
-            'H-bonds, mapped to label_asym_id/label_seq_id and atom names, with bounds and the distance in every '
-            'model as a list, distances[n] for model n. An ambiguous restraint has several rows, which you '
-            'combine (e.g. r^-6 sum).\n'
-            '- `torsion_restraints`: one row per dihedral restraint or alternative range, four atoms, bounds in '
-            'degrees as deposited, which may run past +-180; angles[n] and violations[n], degrees outside the '
-            'range, for model n. A restraint with several rows allows any of them: take the minimum violation.\n'
-            '- `rdc_restraints`: one row per atom pair of every residual dipolar coupling, value in Hz as '
-            'deposited, and per model distances[n] and the unit vector ux[n], uy[n], uz[n] from atom 1 to atom 2 '
-            'in that model\'s frame, for fitting an alignment tensor.\n'
-            '- `restraint_lists`: each list\'s kind (distance, torsion or rdc), type, details and file; join the '
-            'restraint tables on pdb_id and list_id with that kind.'),
+            'Runs one read-only SQL SELECT (DuckDB dialect) over structure geometry computed from the PDB, joined to '
+            'BMRB\'s chemical shifts, for questions the other structure tools don\'t cover. Three steps: call it '
+            'without arguments for the list of tables, with their columns; with tables for the full description of '
+            'the ones you need; then with sql. Aggregate in SQL rather than fetching rows.\n\n'
+            'What there is (main tables):\n'
+            '- Structures: `entries`, `chains`, `residues` (DSSP, phi/psi, solvent accessibility), `rings`.\n'
+            '- Which chains to count: `chain_sets` ("pisces", "cluster95", "cluster30", "bmrb"; join on pdb_id and '
+            'auth_asym_id) and `entity_clusters`, for counting proteins rather than PDB entries.\n'
+            '- Interactions: `interactions` (H-bonds, salt bridges, metals, disulfides, X-H...pi, C-H...pi, '
+            'cation-pi; protein-protein rows are listed from both sides, so use WHERE NOT mirror to count each '
+            'once), `contacts` (N-H to ring), `metal_coordination`, `covalent_links`.\n'
+            '- Side chains: `groups` (exposure and nearest neighbours of each functional group), `sidechains` (chi '
+            'angles, rotamers), `protonation`.\n'
+            '- BMRB shifts: `bmrb_shifts`, `bmrb_shifts_mapped` (with PDB residue keys, ready to join), '
+            '`bmrb_shift_lists` (conditions), `bmrb_shift_referencing` (PANAV offsets), `shift_random_coil` '
+            '(secondary shifts; filter on is_default or source), `shift_statistics`, `shift_pairs` (geminal protons, '
+            'Val/Leu methyls, ring sides), `rci_residues`, `bmrb_order_parameters` (measured S²).\n'
+            '- Shift terms per proton: `proton_shift_terms` (ring-current and electric-field shifts in ppm; filter on '
+            'calibration or is_default), `proton_terms` (the factors behind them).\n'
+            '- NMR ensembles: `ensemble_residues`, `bond_order` (S² across the models, not measured), '
+            '`structure_pairs` (RMSD of NMR against X-ray, EM and other NMR structures).\n'
+            '- NMR restraints, measured in every model: `distance_restraints`, `torsion_restraints`, '
+            '`rdc_restraints`, `restraint_lists`. One restraint can have several rows, to be combined.\n\n'
+            'Stored cutoffs are loose: apply your own criteria in WHERE, and state them. `release_info` (key, value) '
+            'says how the release was built.'),
         input_schema={
             'type': 'object',
             'properties': {
-                'sql': {'type': 'string', 'minLength': 1, 'maxLength': 20000},
+                'sql': {'type': 'string', 'minLength': 1, 'maxLength': 20000, 'description': 'One SELECT statement.'},
+                'tables': {'type': 'array', 'minItems': 1, 'maxItems': 10,
+                           'items': {'type': 'string', 'pattern': '^[A-Za-z][A-Za-z0-9_]{0,79}$'},
+                           'description': 'Instead of sql: tables to describe in full.'},
                 'max_rows': {'type': 'integer', 'minimum': 1, 'maximum': 2000, 'default': 200},
             },
             'additionalProperties': False,
