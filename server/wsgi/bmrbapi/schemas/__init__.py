@@ -2,7 +2,7 @@ from flask import request
 from marshmallow import Schema
 
 from bmrbapi.exceptions import ServerException, RequestException
-from bmrbapi.schemas.beta import *
+from bmrbapi.schemas.tools import *
 from bmrbapi.schemas.db_links import *
 from bmrbapi.schemas.default import *
 from bmrbapi.schemas.dictionary import *

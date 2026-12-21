@@ -53,4 +53,4 @@ for versions, databases, errors and rate limits.
 |---|---|
 | `POST /mcp` | {ref}`The MCP server <mcp-protocol>` |
 | `GET /mcp/status` | {ref}`What the MCP server offers <mcp-status-page>` |
-| `GET /beta/`, `GET`/`POST /beta/{tool}` | {doc}`The MCP tools over HTTP <../mcp/http>` |
+| `GET /tools/`, `GET`/`POST /tools/{tool}` | {doc}`The MCP tools over HTTP <../mcp/http>` |

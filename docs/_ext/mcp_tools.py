@@ -1,4 +1,4 @@
-""" Renders the MCP tool reference from mcp/tools.json, a snapshot of the API's GET /beta/ listing
+""" Renders the MCP tool reference from mcp/tools.json, a snapshot of the API's GET /tools/ listing
 (refresh it with update_mcp_tools.py). Nothing about a tool's arguments is written by hand, so the
 reference says exactly what the server's JSON schemas say.
 
@@ -216,7 +216,7 @@ class McpToolsDirective(Directive):
         for chunk in tool.get('description', '').split('\n\n'):
             section += paragraph(chunk)
 
-        url = BASE_URL + tool.get('path', 'beta/' + name)
+        url = BASE_URL + tool.get('path', 'tools/' + name)
         calls = nodes.bullet_list()
         item = nodes.list_item()
         item += paragraph('MCP: call the tool ', nodes.literal(text=name), ' (', nodes.literal(text='tools/call'), ').')
@@ -295,7 +295,7 @@ class McpSnapshotDirective(Directive):
 
     def run(self):
         snapshot = load_snapshot(self.state.document.settings.env)
-        source = snapshot.get('source', BASE_URL + 'beta/')
+        source = snapshot.get('source', BASE_URL + 'tools/')
         return [paragraph('Generated from ', nodes.reference(source, source, refuri=source),
                           ' as it was on ' + snapshot.get('retrieved', 'an unknown date') + '.')]
 

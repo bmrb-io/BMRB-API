@@ -8,8 +8,8 @@ records which data it was based on, so that it can be reproduced. It is read-onl
 no account needed.
 
 :::{note}
-The MCP server is a **preview**: its tools work, but they may change, or be renamed, without a new API
-version. The [status page](https://api.bmrb.io/v2/mcp/status) says what it offers now and what is
+The MCP server, and the same tools over HTTP, are in **beta**: they work, but they may change, or be
+renamed, without a new API version. The [status page](https://api.bmrb.io/v2/mcp/status) says what it offers now and what is
 planned.
 :::
 
@@ -19,7 +19,7 @@ planned.
 : Add this URL to an assistant that supports MCP connectors, and it can call the tools itself. See
   {doc}`connecting`, which also describes the protocol for those writing their own client.
 
-**Over plain HTTP**, at `https://api.bmrb.io/v2/beta/<tool>`
+**Over plain HTTP**, at `https://api.bmrb.io/v2/tools/<tool>`
 : Every tool is also an ordinary HTTP endpoint, for scripts, notebooks and agents without an MCP client.
   Each endpoint *is* the MCP tool: the same arguments, validation, errors and results. See {doc}`http`.
 

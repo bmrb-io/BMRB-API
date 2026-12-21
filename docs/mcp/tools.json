@@ -1,5 +1,5 @@
 {
- "source": "https://api.bmrb.io/v2/beta/",
+ "source": "https://api.bmrb.io/v2/tools/",
  "retrieved": "2026-12-21",
  "instructions": "These tools read the BMRB (Biological Magnetic Resonance Data Bank) archive of biomolecular NMR data. They are read-only, and they filter, join and aggregate on BMRB's servers, so prefer asking the server to aggregate over fetching large numbers of rows.\n\nConventions to follow when analyzing the results:\n- Every chemical shift belongs to an assigned chemical shift list, measured under one set of sample conditions. Identify a residue's shifts by Entry_ID, Entity_ID, Entity_assembly_ID (which copy of the entity, in a homo-oligomer), Comp_index_ID and Assigned_chem_shift_list_ID. Don't combine shifts from different shift lists unless asked to.\n- Report ambiguity codes rather than dropping them. 1: unique; 2: geminal atoms or geminal methyl groups; 3: aromatic atoms on opposite sides of a symmetric ring (such as TYR HD1/HD2); 4: within a residue; 5: between residues; 6: between molecules; 9: ambiguous, kind not specified.\n- Temperatures are in kelvin. Spectrometer field strength is given as the 1H frequency in MHz. A shift list can come from several experiments, recorded at different field strengths.\n- Every result includes provenance (data snapshot, tables, filters, counting unit). Keep it with any numbers you report, so the analysis can be reproduced.\n\nWhere to start:\n- What is in an entry: get_entry with only entry_id lists its saveframes and loops; get_entity_sequences gives its molecules.\n- The same protein under different conditions: find_related_entries, which also lists each entry's shift lists with their conditions.\n- Statistics over the archive: aggregate_shifts. Individual shifts: get_shift_records.\n- Phe/Tyr ring flips (slow exchange: the two sides of a ring with different shifts), with the criteria as parameters: aromatic_ring_flip_stats.\n- Anything else in NMR-STAR, across all entries: query_nmrstar.\n- Structures: get_pdb_links.\n- Residues arranged like a given site (structure motif search, such as \"residues clustered like the active site of DHFR\"): not offered here. Use the RCSB PDB's 3D Motif Search (https://www.rcsb.org/docs/search-and-browse/advanced-search/3d-motif-search; in its Search API, the \"strucmotif\" service).\n- PDB structures, and BMRB shifts joined to them: get_structure_geometry for one structure or the structures of a BMRB entry; count_nh_pi_contacts and residue_exposure_stats for statistics over a set of PDB chains; query_structure_geometry for anything else, as one SQL query over a database that holds, for each structure: secondary structure and solvent exposure per residue; aromatic rings; interactions (hydrogen bonds, salt bridges, metal sites, disulfides, X-H...pi, cation-pi); side-chain groups with their exposure and nearest neighbours, chi angles and rotamers, protonation states; for every proton, ring-current factors, the electric field along its bond and calibrations that turn them into ppm; NMR ensembles (per-residue spread, order parameters of the models, NMR vs. X-ray RMSDs); deposited NMR restraints measured in every model. The same database holds BMRB's protein shifts with their conditions (pH converted to its H2O equivalent, unlike the other tools, which give it as deposited), random-coil values, the Random Coil Index, and a residue-level map from BMRB entities to PDB chains (bmrb_shifts_mapped), so a question joining shifts to structure is one query. Call query_structure_geometry without sql for every table and column.\n- The structure tables store measurements on loose cutoffs, not verdicts: what counts as a hydrogen bond, \"exposed\" or \"unusual\" is a WHERE clause, so state the criteria used. Hydrogens are Reduce's, not the deposited ones, and a set (set_name, chain_sets) or a sequence cluster (entity_clusters) is needed to count proteins rather than redundant PDB chains.\n",
  "tools": [
@@ -63,7 +63,7 @@
     "idempotentHint": true,
     "openWorldHint": false
    },
-   "path": "beta/get_experimental_conditions"
+   "path": "tools/get_experimental_conditions"
   },
   {
    "name": "get_shift_records",
@@ -206,7 +206,7 @@
     "idempotentHint": true,
     "openWorldHint": false
    },
-   "path": "beta/get_shift_records"
+   "path": "tools/get_shift_records"
   },
   {
    "name": "aggregate_shifts",
@@ -402,7 +402,7 @@
     "idempotentHint": true,
     "openWorldHint": false
    },
-   "path": "beta/aggregate_shifts"
+   "path": "tools/aggregate_shifts"
   },
   {
    "name": "get_entity_sequences",
@@ -439,7 +439,7 @@
     "idempotentHint": true,
     "openWorldHint": false
    },
-   "path": "beta/get_entity_sequences"
+   "path": "tools/get_entity_sequences"
   },
   {
    "name": "get_pdb_links",
@@ -508,7 +508,7 @@
     "idempotentHint": true,
     "openWorldHint": false
    },
-   "path": "beta/get_pdb_links"
+   "path": "tools/get_pdb_links"
   },
   {
    "name": "find_related_entries",
@@ -600,7 +600,7 @@
     "idempotentHint": true,
     "openWorldHint": false
    },
-   "path": "beta/find_related_entries"
+   "path": "tools/find_related_entries"
   },
   {
    "name": "get_entry",
@@ -660,7 +660,7 @@
     "idempotentHint": true,
     "openWorldHint": false
    },
-   "path": "beta/get_entry"
+   "path": "tools/get_entry"
   },
   {
    "name": "query_nmrstar",
@@ -795,7 +795,7 @@
     "idempotentHint": true,
     "openWorldHint": false
    },
-   "path": "beta/query_nmrstar"
+   "path": "tools/query_nmrstar"
   },
   {
    "name": "aromatic_ring_flip_stats",
@@ -1030,7 +1030,7 @@
     "idempotentHint": true,
     "openWorldHint": false
    },
-   "path": "beta/aromatic_ring_flip_stats"
+   "path": "tools/aromatic_ring_flip_stats"
   },
   {
    "name": "get_structure_geometry",
@@ -1112,7 +1112,7 @@
     "idempotentHint": true,
     "openWorldHint": false
    },
-   "path": "beta/get_structure_geometry"
+   "path": "tools/get_structure_geometry"
   },
   {
    "name": "count_nh_pi_contacts",
@@ -1329,7 +1329,7 @@
     "idempotentHint": true,
     "openWorldHint": false
    },
-   "path": "beta/count_nh_pi_contacts"
+   "path": "tools/count_nh_pi_contacts"
   },
   {
    "name": "residue_exposure_stats",
@@ -1471,7 +1471,7 @@
     "idempotentHint": true,
     "openWorldHint": false
    },
-   "path": "beta/residue_exposure_stats"
+   "path": "tools/residue_exposure_stats"
   },
   {
    "name": "query_structure_geometry",
@@ -1501,7 +1501,7 @@
     "idempotentHint": true,
     "openWorldHint": false
    },
-   "path": "beta/query_structure_geometry"
+   "path": "tools/query_structure_geometry"
   }
  ]
 }

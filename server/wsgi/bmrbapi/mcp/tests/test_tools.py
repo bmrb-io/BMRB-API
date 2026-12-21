@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-""" Tests for the /beta REST endpoints (bmrbapi.views.beta): the MCP tools as plain HTTP.
+""" Tests for the /tools REST endpoints (bmrbapi.views.tools): the MCP tools as plain HTTP.
 
 Run from server/wsgi:  python -m unittest discover -s bmrbapi/mcp/tests -t .
 
@@ -22,7 +22,7 @@ from bmrbapi.mcp.tests import test_molecule_entry_tools, test_shift_tools
 from bmrbapi.mcp.tests.fixture import FixtureTestCase
 from bmrbapi.mcp.tests.test_server import ECHO_SCHEMA, _register_test_tools
 from bmrbapi.utils import connections
-from bmrbapi.views.beta import query_arguments
+from bmrbapi.views.tools import query_arguments
 from werkzeug.datastructures import MultiDict
 
 try:
@@ -48,7 +48,7 @@ def without_times(result: dict) -> dict:
     return result
 
 
-class BetaTestCase(unittest.TestCase):
+class ToolEndpointTestCase(unittest.TestCase):
 
     def setUp(self):
         self.tools_before = dict(TOOLS)
@@ -63,16 +63,16 @@ class BetaTestCase(unittest.TestCase):
         self.slot_patch.stop()
 
 
-class TestRegistry(BetaTestCase):
+class TestRegistry(ToolEndpointTestCase):
     """ The endpoints follow the MCP registry, whatever tools it holds. """
 
     def test_listing_matches_the_registry(self):
-        listing = self.client.get('/beta/').json
-        self.assertEqual(self.client.get('/beta').json, listing)
+        listing = self.client.get('/tools/').json
+        self.assertEqual(self.client.get('/tools').json, listing)
         self.assertEqual([t['name'] for t in listing['tools']], list(TOOLS))
         mcp_tools = self.client.post('/mcp', json={'jsonrpc': '2.0', 'id': 1, 'method': 'tools/list'}).json
         for listed, described in zip(listing['tools'], mcp_tools['result']['tools']):
-            self.assertEqual(listed.pop('path'), 'beta/' + described['name'])
+            self.assertEqual(listed.pop('path'), 'tools/' + described['name'])
             self.assertEqual(listed, described)
         self.assertEqual(listing['instructions'], instructions())
 
@@ -80,76 +80,76 @@ class TestRegistry(BetaTestCase):
         self.assertTrue(TOOLS)
         for name in TOOLS:
             arguments = {'not_an_argument': 1}
-            reply = self.client.post('/beta/%s' % name, json=arguments)
+            reply = self.client.post('/tools/%s' % name, json=arguments)
             self.assertEqual(reply.status_code, 400, name)
             mcp = mcp_call(self.client, name, arguments)
             self.assertTrue(mcp['isError'])
             self.assertEqual(reply.json, {'error': mcp['content'][0]['text']})
             self.assertIn('arguments.not_an_argument is not a recognized argument', reply.json['error'])
             # The same by GET
-            self.assertEqual(self.client.get('/beta/%s?not_an_argument=1' % name).json, reply.json)
+            self.assertEqual(self.client.get('/tools/%s?not_an_argument=1' % name).json, reply.json)
 
     def test_tools_registered_later_are_served(self):
         _register_test_tools()
-        self.assertIn('test_echo', [t['name'] for t in self.client.get('/beta/').json['tools']])
-        self.assertEqual(self.client.post('/beta/test_echo', json={'word': 'hi'}).json, {'echo': ['hi']})
+        self.assertIn('test_echo', [t['name'] for t in self.client.get('/tools/').json['tools']])
+        self.assertEqual(self.client.post('/tools/test_echo', json={'word': 'hi'}).json, {'echo': ['hi']})
 
     def test_unknown_tool(self):
-        reply = self.client.post('/beta/no_such_tool', json={})
+        reply = self.client.post('/tools/no_such_tool', json={})
         self.assertEqual(reply.status_code, 404)
         self.assertIn('Unknown tool: no_such_tool', reply.json['error'])
 
 
-class TestCalls(BetaTestCase):
+class TestCalls(ToolEndpointTestCase):
 
     def setUp(self):
         super().setUp()
         _register_test_tools()
 
     def test_post_and_get(self):
-        for reply in (self.client.post('/beta/test_echo', json={'word': 'hi', 'times': 2}),
-                      self.client.get('/beta/test_echo?word=hi&times=2'),
+        for reply in (self.client.post('/tools/test_echo', json={'word': 'hi', 'times': 2}),
+                      self.client.get('/tools/test_echo?word=hi&times=2'),
                       # Without a Content-Type, as curl -d sends it
-                      self.client.post('/beta/test_echo', data='{"word": "hi", "times": 2}')):
+                      self.client.post('/tools/test_echo', data='{"word": "hi", "times": 2}')):
             self.assertEqual(reply.status_code, 200)
             self.assertEqual(reply.mimetype, 'application/json')
             self.assertEqual(reply.json, {'echo': ['hi', 'hi']})
 
     def test_result_equals_mcp(self):
         mcp = mcp_call(self.client, 'test_echo', {'word': 'hi'})
-        self.assertEqual(self.client.post('/beta/test_echo', json={'word': 'hi'}).json, mcp['structuredContent'])
+        self.assertEqual(self.client.post('/tools/test_echo', json={'word': 'hi'}).json, mcp['structuredContent'])
 
     def test_invalid_arguments(self):
-        reply = self.client.post('/beta/test_echo', json={'word': 'hi', 'times': 9, 'colour': 'red'})
+        reply = self.client.post('/tools/test_echo', json={'word': 'hi', 'times': 9, 'colour': 'red'})
         self.assertEqual(reply.status_code, 400)
         self.assertEqual(reply.json['error'], mcp_call(self.client, 'test_echo', {'word': 'hi', 'times': 9,
                                                                                    'colour': 'red'})['content'][0]['text'])
         # A query value that isn't a number stays text, and the schema says what is wrong
-        reply = self.client.get('/beta/test_echo?word=hi&times=many')
+        reply = self.client.get('/tools/test_echo?word=hi&times=many')
         self.assertEqual((reply.status_code, reply.json['error']),
                          (400, 'Invalid arguments: arguments.times must be of type integer'))
-        reply = self.client.get('/beta/test_echo?word=hi&word=ho')
+        reply = self.client.get('/tools/test_echo?word=hi&word=ho')
         self.assertEqual(reply.status_code, 400)
         self.assertIn('word is given more than once', reply.json['error'])
 
     def test_malformed_bodies(self):
-        reply = self.client.post('/beta/test_echo', data='{"word": ', content_type='application/json')
+        reply = self.client.post('/tools/test_echo', data='{"word": ', content_type='application/json')
         self.assertEqual((reply.status_code, reply.json['error']), (400, 'The request body is not valid JSON.'))
-        reply = self.client.post('/beta/test_echo', json=['hi'])
+        reply = self.client.post('/tools/test_echo', json=['hi'])
         self.assertEqual((reply.status_code, reply.json['error']), (400, 'arguments must be an object.'))
-        reply = self.client.post('/beta/test_echo?word=hi', json={'word': 'hi'})
+        reply = self.client.post('/tools/test_echo?word=hi', json={'word': 'hi'})
         self.assertEqual(reply.status_code, 400)
         self.assertIn('not both', reply.json['error'])
         # An empty body is no arguments
-        reply = self.client.post('/beta/test_echo')
+        reply = self.client.post('/tools/test_echo')
         self.assertEqual(reply.json['error'], 'Invalid arguments: arguments.word is required')
 
     def test_tool_errors(self):
-        reply = self.client.post('/beta/test_user_error', json={})
+        reply = self.client.post('/tools/test_user_error', json={})
         self.assertEqual((reply.status_code, reply.json), (400, {'error': 'No entries match those filters.'}))
 
         with mock.patch('logging.Logger.critical') as critical:
-            reply = self.client.post('/beta/test_crash', json={})
+            reply = self.client.post('/tools/test_crash', json={})
         self.assertEqual(reply.status_code, 500)
         self.assertNotIn('boom', reply.json['error'])
         self.assertIn('test_crash', critical.call_args[0])
@@ -161,7 +161,7 @@ class TestCalls(BetaTestCase):
         def slow(arguments):
             raise psycopg.errors.QueryCanceled('canceling statement due to statement timeout')
 
-        reply = self.client.get('/beta/test_slow')
+        reply = self.client.get('/tools/test_slow')
         self.assertEqual(reply.status_code, 504)
         self.assertIn('was stopped', reply.json['error'])
 
@@ -184,14 +184,14 @@ class TestLimits(unittest.TestCase):
     def test_busy_is_503(self):
         with mock.patch.object(database, 'DEFAULT_MAX_CONCURRENT_CALLS', 1):
             with database.call_slot():
-                reply = application.test_client().post('/beta/test_echo', json={'word': 'hi'})
+                reply = application.test_client().post('/tools/test_echo', json={'word': 'hi'})
         self.assertEqual(reply.status_code, 503)
         self.assertEqual(reply.headers['Retry-After'], '5')
         self.assertIn('try again', reply.json['error'])
 
 
 class TestQueryArguments(unittest.TestCase):
-    """ How GET query parameters become arguments (views.beta.QUERY_RULES). """
+    """ How GET query parameters become arguments (views.tools.QUERY_RULES). """
 
     SCHEMA = {'type': 'object', 'properties': {
         'text': {'type': 'string'},
@@ -245,11 +245,11 @@ class RestMatchesMcp:
     def assert_same(self, name, arguments, query=None):
         mcp = mcp_call(self.client, name, arguments)
         self.assertFalse(mcp['isError'], mcp['content'][0]['text'])
-        post = self.client.post('/beta/%s' % name, json=arguments)
+        post = self.client.post('/tools/%s' % name, json=arguments)
         self.assertEqual(post.status_code, 200, post.json)
         self.assertEqual(without_times(post.get_json()), without_times(mcp['structuredContent']))
         if query is not None:
-            got = self.client.get('/beta/%s?%s' % (name, urlencode(query)))
+            got = self.client.get('/tools/%s?%s' % (name, urlencode(query)))
             self.assertEqual(got.status_code, 200, got.json)
             self.assertEqual(without_times(got.get_json()), without_times(post.get_json()))
         return post.get_json()
@@ -257,14 +257,14 @@ class RestMatchesMcp:
     def assert_same_error(self, name, arguments, status=400):
         mcp = mcp_call(self.client, name, arguments)
         self.assertTrue(mcp['isError'])
-        reply = self.client.post('/beta/%s' % name, json=arguments)
+        reply = self.client.post('/tools/%s' % name, json=arguments)
         self.assertEqual((reply.status_code, reply.json), (status, {'error': mcp['content'][0]['text']}))
         return reply.json['error']
 
 
 class TestShiftToolsOverRest(RestMatchesMcp, FixtureTestCase):
 
-    DATABASE = 'bmrbapi_beta_shift_tests'
+    DATABASE = 'bmrbapi_tools_shift_tests'
     TABLES = test_shift_tools.TABLES
     ROWS = test_shift_tools.ROWS
 
@@ -296,7 +296,7 @@ class TestShiftToolsOverRest(RestMatchesMcp, FixtureTestCase):
 
 class TestMoleculeToolsOverRest(RestMatchesMcp, FixtureTestCase):
 
-    DATABASE = 'bmrbapi_beta_molecule_tests'
+    DATABASE = 'bmrbapi_tools_molecule_tests'
     TABLES = test_molecule_entry_tools.TABLES
     ROWS = test_molecule_entry_tools.ROWS
     WEB_ROWS = test_molecule_entry_tools.WEB_ROWS

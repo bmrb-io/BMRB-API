@@ -32,7 +32,7 @@ services:
       net.core.somaxconn: 1024
     environment:
       # The structure geometry service below, on this compose network (the MCP structure tools and
-      #  the /beta structure endpoints call it)
+      #  the /tools structure endpoints call it)
       GEOMETRY_URL: "http://geometry:8100"
     volumes:
       - /projects/BMRB/public/api/configuration.json:/opt/wsgi/bmrbapi/configuration.json

@@ -1,7 +1,7 @@
 # Structure geometry (geometry/)
 
 Read [TODO.md](TODO.md) first: it is the working plan for this directory and for the BMRB API's
-MCP and `/beta` structure endpoints. Keep it current as you work: tick what you finish, update
+MCP and `/tools` structure endpoints. Keep it current as you work: tick what you finish, update
 your workstream's Status line, record decisions and surprises there.
 
 - Python package `reboxitory` (Python 3.12+); tests: `python -m pytest` from this directory.

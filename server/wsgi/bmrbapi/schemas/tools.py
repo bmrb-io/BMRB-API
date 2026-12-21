@@ -1,15 +1,15 @@
 from marshmallow import INCLUDE, Schema
 
-__all__ = ['BetaTools', 'BetaCall']
+__all__ = ['ListTools', 'CallTool']
 
 
-class BetaTools(Schema):
+class ListTools(Schema):
     pass
 
 
-class BetaCall(Schema):
+class CallTool(Schema):
     """ The query parameters are a tool's arguments, checked against its own input schema
-    (bmrbapi.views.beta), not here. """
+    (bmrbapi.views.tools), not here. """
 
     class Meta:
         unknown = INCLUDE

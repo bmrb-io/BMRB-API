@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-""" Tests for the structure geometry tools, through MCP and /beta, with Reboxitory's HTTP responses
+""" Tests for the structure geometry tools, through MCP and /tools, with Reboxitory's HTTP responses
 mocked: what is sent to it, what comes back, and how its errors and outages surface.
 
 Run from server/wsgi:  python -m unittest discover -s bmrbapi/mcp/tests -t .
@@ -238,8 +238,8 @@ class TestSqlAndEntries(StructureToolsTestCase):
         self.assertTrue(self.mcp('get_structure_geometry', {'pdb_id': '1UBQ', 'entry_id': '15000'})['isError'])
 
 
-class TestBetaEndpoints(StructureToolsTestCase):
-    """ The structure tools at /beta/<name> (bmrbapi.views.beta): only when configured, with the geometry
+class TestToolEndpoints(StructureToolsTestCase):
+    """ The structure tools at /tools/<name> (bmrbapi.views.tools): only when configured, with the geometry
     service's errors and outages mapped to HTTP statuses. """
 
     def answer(self, body: dict):
@@ -247,27 +247,27 @@ class TestBetaEndpoints(StructureToolsTestCase):
         self.requests.side_effect = lambda *args, **kwargs: response(200, copy.deepcopy(body))
 
     def test_listed_only_when_registered(self):
-        listed = {t['name'] for t in self.client.get('/beta/').json['tools']}
+        listed = {t['name'] for t in self.client.get('/tools/').json['tools']}
         self.assertTrue(set(structures.TOOL_NAMES) <= listed)
         for name in structures.TOOL_NAMES:
             TOOLS.pop(name)
-        listed = {t['name'] for t in self.client.get('/beta/').json['tools']}
+        listed = {t['name'] for t in self.client.get('/tools/').json['tools']}
         self.assertFalse(set(structures.TOOL_NAMES) & listed)
-        self.assertEqual(self.client.get('/beta/query_structure_geometry').status_code, 404)
+        self.assertEqual(self.client.get('/tools/query_structure_geometry').status_code, 404)
         self.requests.assert_not_called()
 
     def test_result_matches_mcp(self):
         self.answer({'columns': ['n'], 'rows': [[7]], 'row_count': 1, 'truncated': False, 'elapsed_ms': 3,
                      'release': RELEASE})
         arguments = {'sql': 'SELECT count(*) AS n FROM rings', 'max_rows': 5}
-        rest = self.client.post('/beta/query_structure_geometry', json=arguments)
+        rest = self.client.post('/tools/query_structure_geometry', json=arguments)
         self.assertEqual(rest.status_code, 200)
         rest, mcp = rest.get_json(), self.mcp('query_structure_geometry', arguments)['structuredContent']
         for result in (rest, mcp):
             result['provenance']['snapshot'].pop('queried_at')
         self.assertEqual(rest, mcp)
         # And by GET, with the same arguments as query parameters
-        got = self.client.get('/beta/query_structure_geometry?sql=SELECT%20count(*)%20AS%20n%20FROM%20rings'
+        got = self.client.get('/tools/query_structure_geometry?sql=SELECT%20count(*)%20AS%20n%20FROM%20rings'
                               '&max_rows=5')
         self.assertEqual(got.status_code, 200)
         self.assertEqual(self.sent()[2], {'sql': 'SELECT count(*) AS n FROM rings', 'max_rows': 5})
@@ -275,26 +275,26 @@ class TestBetaEndpoints(StructureToolsTestCase):
     def test_get_with_arrays_and_null(self):
         self.answer({'counting_unit': 'one residue', 'histogram_bins': None, 'groups': [], 'request': {},
                      'release': RELEASE})
-        reply = self.client.get('/beta/residue_exposure_stats?residues=PHE&residues=TYR&set_name=null'
+        reply = self.client.get('/tools/residue_exposure_stats?residues=PHE&residues=TYR&set_name=null'
                                 '&histogram=true&exposed_threshold=0.3')
         self.assertEqual(reply.status_code, 200, reply.json)
         body = self.sent()[2]
         self.assertEqual((body['residues'], body['scope'], body['histogram'], body['exposed_threshold']),
                          (['PHE', 'TYR'], {'set_name': None}, True, 0.3))
-        self.assertEqual(self.client.get('/beta/residue_exposure_stats?residues=["TRP"]&group_by=["comp_id","dssp"]')
+        self.assertEqual(self.client.get('/tools/residue_exposure_stats?residues=["TRP"]&group_by=["comp_id","dssp"]')
                          .status_code, 200)
         self.assertEqual((self.sent()[2]['residues'], self.sent()[2]['group_by']), (['TRP'], ['comp_id', 'dssp']))
 
     def test_service_errors_keep_their_status_and_message(self):
         self.requests.return_value = response(400, {'error': 'Catalog Error: Table with name nope does not exist!'})
-        reply = self.client.post('/beta/query_structure_geometry', json={'sql': 'SELECT * FROM nope'})
+        reply = self.client.post('/tools/query_structure_geometry', json={'sql': 'SELECT * FROM nope'})
         self.assertEqual(reply.status_code, 400)
         self.assertEqual(reply.json['error'], self.mcp('query_structure_geometry',
                                                        {'sql': 'SELECT * FROM nope'})['content'][0]['text'])
 
     def test_an_outage_is_503(self):
         self.requests.side_effect = requests.ConnectionError('refused')
-        reply = self.client.post('/beta/query_structure_geometry', json={'sql': 'SELECT 1'})
+        reply = self.client.post('/tools/query_structure_geometry', json={'sql': 'SELECT 1'})
         self.assertEqual(reply.status_code, 503)
         self.assertIn('not reachable', reply.json['error'])
         self.assertEqual(reply.headers.get('Retry-After'), '5')

@@ -1,6 +1,6 @@
 # How the MCP server is powered
 
-A short map of the approach. Details: [documentation/beta.md](documentation/beta.md) (the tools),
+A short map of the approach. Details: [docs/mcp/](docs/mcp/) (the tools),
 [geometry/README.md](geometry/README.md) (the structure database and its scientific caveats),
 [geometry/TODO.md](geometry/TODO.md) (plan and decisions),
 [geometry/QUESTIONS.md](geometry/QUESTIONS.md) (the questions it was built for),
@@ -17,7 +17,7 @@ hydrogen bond", "what is a slow ring flip") stay with the caller and are echoed 
 ```
 MCP client ──POST /v2/mcp──┐                      ┌─ PostgreSQL (NMR-STAR archive, web.chem_shifts)
                            ├─ mcp.server.run_tool ┼─ Redis (whole entries; call slots)
-REST ──────/v2/beta/<tool>─┘   (one code path)    └─ HTTP → geometry service → DuckDB release file
+REST ─────/v2/tools/<tool>─┘   (one code path)    └─ HTTP → geometry service → DuckDB release file
 ```
 
 ## Two data stores
@@ -75,7 +75,7 @@ as the release (weekly), while the PostgreSQL tools are current.
 ## The tool layer
 
 - One function, `mcp.server.run_tool`, validates arguments against the tool's JSON schema and
-  runs it; MCP (`POST /v2/mcp`, stateless) and REST (`/v2/beta/<tool>`) are thin wrappers, so they
+  runs it; MCP (`POST /v2/mcp`, stateless) and REST (`/v2/tools/<tool>`) are thin wrappers, so they
   cannot drift apart.
 - Everything is read-only: a read-only PostgreSQL role in a `REPEATABLE READ, READ ONLY`
   transaction with a statement timeout; a read-only DuckDB file behind an HTTP service that the
@@ -90,4 +90,4 @@ as the release (weekly), while the PostgreSQL tools are current.
 The database stores building blocks, and several of them are rough (vacuum electrostatics, ring
 currents from protein rings only, Reduce's hydrogens, deposited shifts with no referencing
 check). The list is in [geometry/README.md](geometry/README.md#scientific-caveats-and-known-problems)
-and [documentation/beta.md](documentation/beta.md#interpreting-the-numbers).
+and [docs/mcp/interpreting.md](docs/mcp/interpreting.md).

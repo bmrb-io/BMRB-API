@@ -29,8 +29,8 @@ Versions are numbered `major.minor`, optionally with a revision (`v2.0`, `v2.1.3
 - A new **minor** version adds features but stays backwards compatible.
 - A new **revision** fixes bugs only.
 
-The {doc}`MCP tools over HTTP <mcp/http>` (`/beta/...`) are the exception: they are in beta and may
-change within a major version.
+The {doc}`MCP server <mcp/index>` and the {doc}`MCP tools over HTTP <mcp/http>` (`/tools/...`) are the
+exception: they are in beta, and may change within a major version.
 
 ## A first request
 

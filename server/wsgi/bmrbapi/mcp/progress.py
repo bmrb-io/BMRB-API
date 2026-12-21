@@ -6,11 +6,11 @@ as available automatically once it is registered in bmrbapi.mcp.TOOLS; when one 
 line to CHANGES and bump LAST_UPDATED.
 """
 
-LAST_UPDATED = '2026-12-08'
+LAST_UPDATED = '2026-12-21'
 
-# 'development': nothing to connect to yet. 'preview': tools work, but may change without notice.
+# 'development': nothing to connect to yet. 'beta': tools work, but may change without notice.
 # 'live': announced, and changes are made with care. Moving to 'live' is a decision, not automatic.
-STAGE = 'preview'
+STAGE = 'beta'
 
 SUMMARY = ('The BMRB MCP server lets AI assistants such as ChatGPT and Claude look up and analyze BMRB '
            'data directly. You ask a scientific question in plain language, the assistant calls the '
@@ -63,6 +63,8 @@ TOOLS = [
 ]
 
 CHANGES = [
+    ('2026-12-21', 'The tools as plain HTTP endpoints, for scripts and notebooks, move from /v2/beta/<tool> to '
+                   '/v2/tools/<tool>. Like the MCP server, they are still in beta.'),
     ('2026-12-08', 'aromatic_ring_flip_stats: how many Phe and Tyr rings flip slowly, under criteria you choose.'),
     ('2026-12-07', 'Four structure geometry tools: get_structure_geometry, count_nh_pi_contacts, '
                    'residue_exposure_stats and query_structure_geometry.'),

@@ -1,9 +1,9 @@
 #!/usr/bin/env python3
 """ Refreshes mcp/tools.json, the snapshot of the MCP tools that the documentation's tool reference
-is rendered from, from an API server's GET /beta/ listing.
+is rendered from, from an API server's GET /tools/ listing.
 
     python3 update_mcp_tools.py                                  # the public server
-    python3 update_mcp_tools.py http://localhost:9000/beta/      # a development server
+    python3 update_mcp_tools.py http://localhost:9000/tools/      # a development server
 
 Run it after a release that adds or changes tools, and commit the result. A tool that is new in the
 snapshot must then be placed on a page (an mcp-tools directive in mcp/tools.md), or the build warns.
@@ -15,7 +15,7 @@ import os
 import sys
 import urllib.request
 
-DEFAULT_SOURCE = 'https://api.bmrb.io/v2/beta/'
+DEFAULT_SOURCE = 'https://api.bmrb.io/v2/tools/'
 OUTPUT = os.path.join(os.path.dirname(os.path.abspath(__file__)), 'mcp', 'tools.json')
 
 

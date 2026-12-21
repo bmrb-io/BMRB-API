@@ -31,7 +31,7 @@ AI assistants that support MCP connectors (such as Claude and ChatGPT) can use B
 https://api.bmrb.io/v2/mcp
 ```
 
-The same tools are available as plain HTTP endpoints at `https://api.bmrb.io/v2/beta/<tool>`. See
+The same tools are available as plain HTTP endpoints at `https://api.bmrb.io/v2/tools/<tool>`. See
 [the MCP documentation](https://bmrb-api.readthedocs.io/en/latest/mcp/index.html) and the
 [tool reference](https://bmrb-api.readthedocs.io/en/latest/mcp/tools.html).
 

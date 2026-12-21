@@ -175,7 +175,7 @@ class UnknownTool(Exception):
 
 class ToolError(Exception):
     """ A tool call that failed in a way the caller is told about. MCP gives `message` to the model as an
-    isError result; the /beta REST endpoints answer with `status` and {"error": message}. """
+    isError result; the /tools REST endpoints answer with `status` and {"error": message}. """
 
     def __init__(self, message: str, status: int):
         super().__init__(message)
@@ -184,7 +184,7 @@ class ToolError(Exception):
 
 
 def run_tool(name, arguments) -> dict:
-    """ Validates the arguments and runs a tool, as both MCP (call_tool) and the /beta REST endpoints
+    """ Validates the arguments and runs a tool, as both MCP (call_tool) and the /tools REST endpoints
     do, with the same limits: the shared cap on concurrent calls, and the read-only, time-limited
     database access of bmrbapi.mcp.database. Returns the tool's result; raises UnknownTool or
     ToolError. """

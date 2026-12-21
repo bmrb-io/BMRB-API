@@ -1,7 +1,7 @@
 # Tool reference
 
 Every tool of the MCP server, with all of its arguments. Each can be called over
-{doc}`MCP <connecting>` by its name, or over {doc}`HTTP <http>` at `https://api.bmrb.io/v2/beta/<name>`.
+{doc}`MCP <connecting>` by its name, or over {doc}`HTTP <http>` at `https://api.bmrb.io/v2/tools/<name>`.
 
 This reference is generated from the server's own list of tools, so the descriptions are the ones
 assistants see. Every result carries a {ref}`provenance <provenance>` block; before reading a count as

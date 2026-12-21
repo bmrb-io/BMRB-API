@@ -1,6 +1,6 @@
 # Structure geometry (Reboxitory)
 
-Part of the BMRB API: the structure tools of its MCP server and the `/beta` structure endpoints
+Part of the BMRB API: the structure tools of its MCP server and the `/tools` structure endpoints
 are answered from here. It runs as its own containers (`geometry`, `geometry-ingest`) in the BMRB
 API's compose file, `../server/docker-compose.yml`, and is kept apart from the API's code: the
 Python package is still `reboxitory`. Work in progress and planned work: [TODO.md](TODO.md).

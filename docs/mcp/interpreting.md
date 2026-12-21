@@ -95,11 +95,11 @@ chosen with `set_name`:
 The choice changes the answer, so it is reported in the result's provenance. For example:
 
 ```bash
-curl -X POST https://api.bmrb.io/v2/beta/count_nh_pi_contacts \
+curl -X POST https://api.bmrb.io/v2/tools/count_nh_pi_contacts \
      -H 'Content-Type: application/json' \
      -d '{"set_name": "cluster30", "group_by": ["ring_name"]}'
 
-curl -G https://api.bmrb.io/v2/beta/residue_exposure_stats \
+curl -G https://api.bmrb.io/v2/tools/residue_exposure_stats \
      --data-urlencode set_name=pisces --data-urlencode residues=TRP --data-urlencode histogram=true
 ```
 
