@@ -16,6 +16,14 @@ memory. The sets:
                    model). Fitted to DFT shieldings of methane near aromatic rings, so C-H protons;
                    Case quotes Buckingham 1960 (-2e-12) and Augspurger & Dykstra 1991 (-2.6e-12).
                    Checked against the paper by the user, 2026-12-09 (TODO.md, Open questions).
+                   Nucleic-acid bases, same table and column (checked against the page image,
+                   2026-12-21): Gua-5 1.00 ± 0.13, Gua-6 0.51 ± 0.07, Ade-5 1.14 ± 0.05, Ade-6 0.90 ±
+                   0.04, Cyt 0.37 ± 0.07, Thy 0.35 ± 0.09, Ura 0.30 ± 0.07 (their field A, -3.11e-12,
+                   is for C-H bonds near bases, and is not used: proton_terms gives bases no charges).
+  ring_size        No publication: ligand rings perceived from coordinates (proton_terms.ligand_rings)
+                   get their size relative to benzene, 5/6 and 1, with Case's B (the user's choice,
+                   2026-12-10, TODO.md Decisions). An approximation, for flagging and for order of
+                   magnitude; a heme's macrocycle current is not in it.
   shiftx2003       SHIFTX: Neal S, Nip AM, Zhang H, Wishart DS (2003) Rapid and accurate calculation of
                    protein 1H, 13C and 15N chemical shifts. J Biomol NMR 26:215-240 (citation from the
                    program's README). Read in its source as shipped in SHIFTX2 v1.13
@@ -123,7 +131,9 @@ RING_SETS = [
      'Fitted to DFT (density functional) shieldings of methane placed near aromatic rings, together with an '
      'electric-field term (electric_field_calibrations, case1995): C-H protons. The same B for every proton kind.',
      {kind: 5.455 for kind in KINDS},
-     {'PHE': (1.46, 0.04), 'TYR': (1.24, 0.02), 'HIS': (1.35, 0.08), 'TRP5': (1.32, 0.08), 'TRP6': (1.24, 0.06)}),
+     {'PHE': (1.46, 0.04), 'TYR': (1.24, 0.02), 'HIS': (1.35, 0.08), 'TRP5': (1.32, 0.08), 'TRP6': (1.24, 0.06),
+      'GUA5': (1.00, 0.13), 'GUA6': (0.51, 0.07), 'ADE5': (1.14, 0.05), 'ADE6': (0.90, 0.04), 'CYT': (0.37, 0.07),
+      'THY': (0.35, 0.09), 'URA': (0.30, 0.07)}),
     ('shiftx2003', SHIFTX,
      'SHIFTX source in SHIFTX2 v1.13 (shiftx2-v113-linux-20180808.tgz), modules/shiftx/Rings.c lines 89, 91, 120, '
      '145, 172 (intensities) and rings.h lines 27-29 (HNRC, HARC, HSRC)',
@@ -141,6 +151,13 @@ RING_SETS = [
      'Jensen 2011, J Chem Theory Comput 7:2078) was not checked.',
      {kind: 5.455 for kind in KINDS},
      {'PHE': (1.18, None), 'TYR': (0.93, None), 'HIS': (1.22, None), 'TRP5': (0.97, None), 'TRP6': (1.18, None)}),
+    ('ring_size', 'None: an approximation (the user\'s choice, 2026-12-10)',
+     'Intensity = ring size / 6 (benzene = 1); B from Case 1995 (p. 343)', 'approximation',
+     'For ligand rings perceived from coordinates (proton_terms.ligand_rings), which have no published intensity: '
+     'aromatic and other flat conjugated rings alike. Order of magnitude only; a heme\'s macrocycle ring current '
+     '(its largest) is not modelled, only its four pyrroles.',
+     {kind: 5.455 for kind in KINDS},
+     {'LIGAND5': (5 / 6, None), 'LIGAND6': (1.0, None)}),
 ]
 
 # (calibration, bond, a (esu), a_sd, b_sq (esu), citation, source, verification, notes)
@@ -173,15 +190,18 @@ TABLES = {
                        'proton_kind, ring_protons on proton_kind = \'other\'). With this database\'s g (positive over '
                        'a ring face) sign is -1 for every set: shielded, upfield. Calibrations: "case1995" (Case 1995, '
                        'DFT on methane; the default), "shiftx2003" (SHIFTX\'s constants, from its source code), '
-                       '"christensen2010" (DFT on amide protons; a thesis, secondary). "verification" says how each '
-                       'value was checked. The view proton_shift_terms applies them.',
+                       '"christensen2010" (DFT on amide protons; a thesis, secondary); nucleic-acid bases from '
+                       'case1995 only; ligand rings perceived from coordinates from "ring_size" only (an '
+                       'approximation: size relative to benzene). "verification" says how each value was checked. '
+                       'The view proton_shift_terms applies them.',
         'order': 'calibration, proton_kind, ring_name',
         'columns': [
-            ('calibration', S, 'Short name: "case1995", "shiftx2003", "christensen2010".'),
+            ('calibration', S, 'Short name: "case1995", "shiftx2003", "christensen2010", "ring_size".'),
             ('is_default', B, 'The calibration used when the user names none (%s).' % DEFAULT_RING_CURRENT),
             ('model', S, 'The geometric model the constants are for: "haigh_mallion" (this database\'s g).'),
             ('proton_kind', S, 'proton_terms.proton_kind: "amide", "alpha" or "other".'),
-            ('ring_name', S, 'PHE, TYR, TRP5, TRP6 or HIS.'),
+            ('ring_name', S, 'PHE, TYR, TRP5, TRP6, HIS (protein); GUA5, GUA6, ADE5, ADE6, CYT, THY, URA (bases); '
+                             'LIGAND5, LIGAND6 (ligand rings by size).'),
             ('intensity', D, 'Ring-current intensity relative to benzene (dimensionless).'),
             ('intensity_sd', D, 'Its uncertainty as published (jackknife SD for case1995), or null.'),
             ('b', D, 'Scale factor B in ppm Å (g is in Å^-1).'),
@@ -189,7 +209,8 @@ TABLES = {
             ('citation', S, 'The publication.'),
             ('source', S, 'Where exactly the values were read.'),
             ('verification', S, '"publication" (checked against the paper), "source code" (read in the program\'s '
-                                'source) or "secondary" (from another publication\'s table).'),
+                                'source), "secondary" (from another publication\'s table) or "approximation" (no '
+                                'source).'),
             ('notes', S, 'What the constants were fitted to, and differences from how this database computes g.'),
         ],
     },
@@ -234,11 +255,15 @@ VIEWS = {
                        'calibration (proton_field_shifts has the other sets). Positive is downfield. delta_rc_own '
                        'and delta_el_own: the same for the proton\'s own residue (g_<ring>_own, linear term of '
                        'e_bond_own), outside the other columns and outside what the calibrations were fitted on; '
-                       'add them only knowingly.',
+                       'add them only knowingly. delta_rc_nucleic: DNA and RNA bases (case1995\'s intensities, '
+                       'whatever the calibration); delta_rc_ligand: ligand rings perceived from coordinates '
+                       '("ring_size", an approximation; flagged by n_ligand_rings, d_nearest_ligand_ring). Neither '
+                       'is in delta_rc_assembly: add them for complexes.',
         'columns': [c for c in proton_terms.TABLES['proton_terms']['columns']
                     if c[0] in ('pdb_id', 'model', 'label_asym_id', 'label_seq_id', 'auth_asym_id', 'auth_seq_id',
                                 'ins_code', 'comp_id', 'atom', 'heavy_atom', 'bond', 'proton_kind', 'group_averaged',
-                                'assembly_id', 'n_rings', 'd_nearest_ring', 'd_hb')] + [
+                                'assembly_id', 'n_rings', 'd_nearest_ring', 'n_ligand_rings',
+                                'd_nearest_ligand_ring', 'd_hb')] + [
             ('calibration', S, 'ring_current_calibrations.calibration.'),
             ('is_default', B, 'The default ring-current calibration.'),
             ('delta_rc_chain', D, 'Ring-current shift from the rings of the proton\'s own chain copy, ppm.'),
@@ -250,6 +275,10 @@ VIEWS = {
                                 'already in random-coil values).'),
             ('delta_el_own', D, 'Linear electric-field shift from the own residue\'s charges beyond two bonds '
                                 '(e_bond_own), default set for the bond, ppm.'),
+            ('delta_rc_nucleic', D, 'Ring-current shift from the DNA and RNA bases of the assembly, ppm (Case 1995 '
+                                    'intensities and B).'),
+            ('delta_rc_ligand', D, 'Ring-current shift from the ligand rings of the assembly, ppm ("ring_size": an '
+                                   'approximation).'),
         ],
         'sql': """
 WITH c AS (
@@ -257,11 +286,28 @@ WITH c AS (
          max(intensity) FILTER (WHERE ring_name = 'PHE') AS i_phe, max(intensity) FILTER (WHERE ring_name = 'TYR') AS i_tyr,
          max(intensity) FILTER (WHERE ring_name = 'TRP5') AS i_trp5, max(intensity) FILTER (WHERE ring_name = 'TRP6') AS i_trp6,
          max(intensity) FILTER (WHERE ring_name = 'HIS') AS i_his
-  FROM ring_current_calibrations GROUP BY calibration, proton_kind
+  FROM ring_current_calibrations
+  WHERE calibration IN (SELECT calibration FROM ring_current_calibrations WHERE ring_name = 'PHE')
+  GROUP BY calibration, proton_kind
+),
+n AS (
+  SELECT proton_kind, any_value(b) AS b, any_value(sign) AS sign,
+         max(intensity) FILTER (WHERE ring_name = 'GUA5') AS i_gua5, max(intensity) FILTER (WHERE ring_name = 'GUA6') AS i_gua6,
+         max(intensity) FILTER (WHERE ring_name = 'ADE5') AS i_ade5, max(intensity) FILTER (WHERE ring_name = 'ADE6') AS i_ade6,
+         max(intensity) FILTER (WHERE ring_name = 'CYT') AS i_cyt, max(intensity) FILTER (WHERE ring_name = 'THY') AS i_thy,
+         max(intensity) FILTER (WHERE ring_name = 'URA') AS i_ura
+  FROM ring_current_calibrations WHERE calibration = 'case1995' AND ring_name IN ('GUA5', 'GUA6', 'ADE5', 'ADE6', 'CYT', 'THY', 'URA')
+  GROUP BY proton_kind
+),
+l AS (
+  SELECT proton_kind, any_value(b) AS b, any_value(sign) AS sign,
+         max(intensity) FILTER (WHERE ring_name = 'LIGAND5') AS i_ligand5,
+         max(intensity) FILTER (WHERE ring_name = 'LIGAND6') AS i_ligand6
+  FROM ring_current_calibrations WHERE calibration = 'ring_size' GROUP BY proton_kind
 )
 SELECT p.pdb_id, p.model, p.label_asym_id, p.label_seq_id, p.auth_asym_id, p.auth_seq_id, p.ins_code, p.comp_id,
-       p.atom, p.heavy_atom, p.bond, p.proton_kind, p.group_averaged, p.assembly_id, p.n_rings, p.d_nearest_ring, p.d_hb,
-       c.calibration, c.is_default,
+       p.atom, p.heavy_atom, p.bond, p.proton_kind, p.group_averaged, p.assembly_id, p.n_rings, p.d_nearest_ring,
+       p.n_ligand_rings, p.d_nearest_ligand_ring, p.d_hb, c.calibration, c.is_default,
        c.sign * c.b * (c.i_phe * p.g_phe_chain + c.i_tyr * p.g_tyr_chain + c.i_trp5 * p.g_trp5_chain
                        + c.i_trp6 * p.g_trp6_chain + c.i_his * p.g_his_chain) AS delta_rc_chain,
        c.sign * c.b * (c.i_phe * p.g_phe_assembly + c.i_tyr * p.g_tyr_assembly + c.i_trp5 * p.g_trp5_assembly
@@ -270,9 +316,15 @@ SELECT p.pdb_id, p.model, p.label_asym_id, p.label_seq_id, p.auth_asym_id, p.aut
        e.calibration AS field_calibration,
        c.sign * c.b * (c.i_phe * p.g_phe_own + c.i_tyr * p.g_tyr_own + c.i_trp5 * p.g_trp5_own
                        + c.i_trp6 * p.g_trp6_own + c.i_his * p.g_his_own) AS delta_rc_own,
-       -1e6 * e.a * p.e_bond_own AS delta_el_own
+       -1e6 * e.a * p.e_bond_own AS delta_el_own,
+       n.sign * n.b * (n.i_gua5 * p.g_gua5_assembly + n.i_gua6 * p.g_gua6_assembly + n.i_ade5 * p.g_ade5_assembly
+                       + n.i_ade6 * p.g_ade6_assembly + n.i_cyt * p.g_cyt_assembly + n.i_thy * p.g_thy_assembly
+                       + n.i_ura * p.g_ura_assembly) AS delta_rc_nucleic,
+       l.sign * l.b * (l.i_ligand5 * p.g_ligand5_assembly + l.i_ligand6 * p.g_ligand6_assembly) AS delta_rc_ligand
 FROM proton_terms AS p
 JOIN c ON c.proton_kind = p.proton_kind
+LEFT JOIN n ON n.proton_kind = p.proton_kind
+LEFT JOIN l ON l.proton_kind = p.proton_kind
 LEFT JOIN electric_field_calibrations AS e ON e.is_default AND e.bond = p.bond""",
     },
     'proton_field_shifts': {
@@ -311,8 +363,7 @@ def ring_rows() -> list[dict]:
     rows = []
     for calibration, citation, source, verification, notes, scales, intensities in RING_SETS:
         for kind in KINDS:
-            for ring in RINGS:
-                intensity, sd = intensities[ring]
+            for ring, (intensity, sd) in intensities.items():
                 rows.append(dict(calibration=calibration, is_default=calibration == DEFAULT_RING_CURRENT,
                                  model='haigh_mallion', proton_kind=kind, ring_name=ring, intensity=intensity,
                                  intensity_sd=sd, b=scales[kind], sign=-1, citation=citation, source=source,

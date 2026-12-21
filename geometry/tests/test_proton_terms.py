@@ -221,16 +221,24 @@ def test_calibration_sign():
     g = haigh_mallion_g(np.array([[0.0, 0.0, 3.0], [0.0, 0.0, -3.0], [4.0, 0.0, 0.0]]), ring)
     assert g[0] > 0 and g[1] == pytest.approx(g[0]) and g[2] < 0
     rows = calibrations.ring_rows()
-    assert {r['calibration'] for r in rows} == {'case1995', 'shiftx2003', 'christensen2010'}
+    assert {r['calibration'] for r in rows} == {'case1995', 'shiftx2003', 'christensen2010', 'ring_size'}
     for r in rows:
         delta = r['sign'] * r['b'] * r['intensity'] * g[0]
         assert -3.0 < delta < -0.1, r
-    # Each calibration has every proton kind and ring once; one default
-    assert len({(r['calibration'], r['proton_kind'], r['ring_name']) for r in rows}) == len(rows) == 45
+    # Each calibration has every proton kind and ring once (protein rings in three sets, the bases in case1995,
+    #  ligand rings in ring_size); one default
+    assert len({(r['calibration'], r['proton_kind'], r['ring_name']) for r in rows}) == len(rows) == 45 + 21 + 6
     assert {r['calibration'] for r in rows if r['is_default']} == {calibrations.DEFAULT_RING_CURRENT}
     case = {r['ring_name']: r for r in rows if r['calibration'] == 'case1995' and r['proton_kind'] == 'alpha'}
     assert case['PHE']['intensity'] == 1.46 and case['PHE']['b'] == 5.455
-    assert all(r['verification'] in ('publication', 'source code', 'secondary') for r in rows)
+    # Case 1995 Table 3, Haigh-Mallion column, checked against the page
+    assert {ring: (case[ring]['intensity'], case[ring]['intensity_sd'])
+            for ring in ('GUA5', 'GUA6', 'ADE5', 'ADE6', 'CYT', 'THY', 'URA')} == {
+        'GUA5': (1.00, 0.13), 'GUA6': (0.51, 0.07), 'ADE5': (1.14, 0.05), 'ADE6': (0.90, 0.04),
+        'CYT': (0.37, 0.07), 'THY': (0.35, 0.09), 'URA': (0.30, 0.07)}
+    assert all(r['verification'] in ('publication', 'source code', 'secondary') for r in rows
+               if r['calibration'] != 'ring_size')
+    assert {r['verification'] for r in rows if r['calibration'] == 'ring_size'} == {'approximation'}
     fields = calibrations.field_rows()
     assert {(f['calibration'], f['bond']): (f['a'], f['b_sq']) for f in fields} == {
         ('case1995', 'C-H'): (-2.69e-12, None),
@@ -248,14 +256,14 @@ def test_calibration_sign():
 def release(tmp_path_factory):
     root = tmp_path_factory.mktemp('proton_terms')
     archive = root / 'archive' / 'pub' / 'pdb' / 'data' / 'structures' / 'divided' / 'mmCIF'
-    for pdb_id in ('1L2Y', '1UBQ'):
+    for pdb_id in ('1L2Y', '1UBQ', '1AAY', '4HHB'):
         target = archive / pdb_id[1:3].lower() / ('%s.cif.gz' % pdb_id.lower())
         target.parent.mkdir(parents=True, exist_ok=True)
         shutil.copy(DATA / ('%s.cif.gz' % pdb_id), target)
     settings = Settings(data_dir=root / 'data', archive=root / 'archive')
     use_reduce = reduce_version(settings.reduce) is not None
     chains = parse_id_list('1L2Y\n1UBQ\n', 'ids.txt', 'test')
-    results = process_entries(settings, ['1L2Y', '1UBQ'], use_dssp=False, use_reduce=use_reduce)
+    results = process_entries(settings, ['1L2Y', '1UBQ', '1AAY', '4HHB'], use_dssp=False, use_reduce=use_reduce)
     path = build_release(settings, results, chains, {}, use_dssp=False, use_reduce=use_reduce)
     con = duckdb.connect(str(path / 'reboxitory.duckdb'), read_only=True)
     yield con, use_reduce, path
@@ -265,7 +273,7 @@ def release(tmp_path_factory):
 def test_release(release):
     con, use_reduce, path = release
     assert con.execute("SELECT count(*) FROM proton_terms WHERE pdb_id = '1L2Y'").fetchone()[0] > 0
-    assert con.execute('SELECT count(*) FROM ring_current_calibrations').fetchone()[0] == 45
+    assert con.execute('SELECT count(*) FROM ring_current_calibrations').fetchone()[0] == 72
     assert con.execute('SELECT count(*) FROM electric_field_calibrations').fetchone()[0] == 6
     # The view: one row per proton and ring-current calibration, its columns as documented
     n = con.execute('SELECT count(*) FROM proton_terms').fetchone()[0]
@@ -326,6 +334,34 @@ def test_release(release):
     assert info['calibrations']['default_ring_current'] == calibrations.DEFAULT_RING_CURRENT
 
 
+def test_release_other_rings(release):
+    """ The DNA bases of Zif268's complex (1AAY) and the hemes of haemoglobin (4HHB), in their own view
+    columns, by the same recipe as the protein rings. """
+
+    con, _, _ = release
+    rows = con.execute("""
+        SELECT s.pdb_id, s.delta_rc_nucleic, s.delta_rc_ligand, s.n_ligand_rings,
+               -5.455 * (1.00 * p.g_gua5_assembly + 0.51 * p.g_gua6_assembly + 1.14 * p.g_ade5_assembly
+                         + 0.90 * p.g_ade6_assembly + 0.37 * p.g_cyt_assembly + 0.35 * p.g_thy_assembly
+                         + 0.30 * p.g_ura_assembly),
+               -5.455 * (5 / 6 * p.g_ligand5_assembly + p.g_ligand6_assembly)
+        FROM proton_shift_terms AS s JOIN proton_terms AS p USING (pdb_id, model, label_asym_id, label_seq_id, atom,
+                                                                  assembly_id)
+        WHERE s.is_default AND s.pdb_id IN ('1AAY', '4HHB', '1UBQ')""").fetchall()
+    # (g is FLOAT: the decimal literals here multiply in single precision)
+    assert all(r[1] == pytest.approx(r[4], abs=1e-6) and r[2] == pytest.approx(r[5], abs=1e-6) for r in rows)
+    by_entry = defaultdict(list)
+    for r in rows:
+        by_entry[r[0]].append(r)
+    # Protein protons against the DNA: some shifted by more than 0.3 ppm; no ligand rings there
+    assert max(abs(r[1]) for r in by_entry['1AAY']) > 0.3
+    assert all(r[2] == 0 and r[3] == 0 for r in by_entry['1AAY'])
+    # Haemoglobin: protons near the heme pyrroles are flagged and shifted; no bases
+    assert sum(r[3] > 0 for r in by_entry['4HHB']) > 20 and max(abs(r[2]) for r in by_entry['4HHB']) > 0.3
+    assert all(r[1] == 0 for r in by_entry['4HHB'])
+    assert all(r[1] == 0 and r[2] == 0 and r[3] == 0 for r in by_entry['1UBQ'])
+
+
 def test_reduce_hydrogens(release):
     con, use_reduce, _ = release
     if not use_reduce:
@@ -361,6 +397,63 @@ def test_trp_cage_against_bmrb(deposited):
     assert delta(11, 'HA2') < -1.5 and delta(18, 'HB3') < -1.5
     shielded = sorted(rows, key=lambda r: delta(r['label_seq_id'], r['atom']))[:6]
     assert {(11, 'HA2'), (18, 'HB3')} <= {(r['label_seq_id'], r['atom']) for r in shielded}
+
+
+def _hexagon(radius: float, z: tuple) -> np.ndarray:
+    angles = np.radians(np.arange(6) * 60.0)
+    return np.stack([radius * np.cos(angles), radius * np.sin(angles), np.array(z, dtype=float)], axis=1)
+
+
+def test_ligand_rings():
+    """ Flat conjugated rings are perceived; puckered and saturated ones aren't; fused rings come as
+    their rings, not the path around both. """
+
+    benzene = _hexagon(1.39, (0,) * 6)
+    assert [(name, len(c)) for name, c in proton_terms.ligand_rings(['C'] * 6, benzene)] == [('LIGAND6', 6)]
+    # Cyclohexane, chair: C-C 1.53 Å, atoms 0.25 Å above and below the mean plane
+    chair = _hexagon(1.44, (0.25, -0.25) * 3)
+    assert proton_terms.ligand_rings(['C'] * 6, chair) == []
+    # Flat but saturated (long bonds): not conjugated
+    assert proton_terms.ligand_rings(['C'] * 6, _hexagon(1.53, (0,) * 6)) == []
+    # Flat, but a substituent 1.2 Å out of the plane (an sp3 ring atom); in the plane it counts
+    sp3 = np.vstack([benzene, [[1.39 + 0.9, 0, 1.2]]])
+    assert proton_terms.ligand_rings(['C'] * 7, sp3) == []
+    sp2 = np.vstack([benzene, [[1.39 + 1.5, 0, 0.1]]])
+    assert len(proton_terms.ligand_rings(['C'] * 7, sp2)) == 1
+    # Naphthalene: two six-membered rings sharing the bond between the atoms at 60 and 120 degrees
+    atoms = np.unique(np.round(np.concatenate([benzene, benzene + [0, np.sqrt(3) * 1.39, 0]]), 3), axis=0)
+    assert len(atoms) == 10
+    found = proton_terms.ligand_rings(['C'] * 10, atoms)
+    assert sorted(len(c) for _, c in found) == [6, 6]
+    # A metal is not a ring atom; a five-membered flat ring is LIGAND5
+    angles = np.radians(np.arange(5) * 72.0)
+    pyrrole = np.stack([1.18 * np.cos(angles), 1.18 * np.sin(angles), np.zeros(5)], axis=1)
+    found = proton_terms.ligand_rings(['N', 'C', 'C', 'C', 'C', 'Fe'], np.vstack([pyrrole, [[3.2, 0, 0]]]))
+    assert [(name, len(c)) for name, c in found] == [('LIGAND5', 5)]
+
+
+def _ring_sources(pdb_id: str) -> tuple[dict, list]:
+    entry_file = structure.read_entry_file(DATA / ('%s.cif.gz' % pdb_id))
+    chains = structure.collect_chains(entry_file.structure, 0)
+    return proton_terms.other_ring_sources(entry_file.structure, chains, entry_file.hetero), chains
+
+
+def test_heme_and_base_rings():
+    """ Haemoglobin's four hemes are four pyrroles each; Zif268's DNA gives its base rings. """
+
+    others, _ = _ring_sources('4HHB')
+    hemes = others['ligand']
+    assert sorted(len(rings) for rings in hemes.values()) == [4, 4, 4, 4]
+    assert {name for rings in hemes.values() for name, _ in rings} == {'LIGAND5'}
+    assert others['nucleic'] == {}
+    others, chains = _ring_sources('1AAY')
+    names = [name for rings in others['nucleic'].values() for _, name, _ in rings]
+    # 11 base pairs: purines give two rings each
+    assert set(names) == {'GUA5', 'GUA6', 'ADE5', 'ADE6', 'CYT', 'THY'}
+    assert names.count('GUA5') == names.count('GUA6') and names.count('ADE5') == names.count('ADE6')
+    purines, pyrimidines = names.count('GUA5') + names.count('ADE5'), names.count('CYT') + names.count('THY')
+    assert purines + pyrimidines == sum(1 for c in chains if not c.is_protein for r in c.residues)
+    assert others['ligand'] == {}  # the zinc ions have no rings
 
 
 def test_charge_on_top_of_a_proton(deposited):

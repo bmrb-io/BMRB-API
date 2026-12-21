@@ -32,6 +32,19 @@ RING_CYCLES = {
     'HIS': ('CG', 'ND1', 'CE1', 'NE2', 'CD2'),
 }
 
+# Nucleic-acid base rings in cyclic order (PDB/IUPAC atom names), for the ring currents they put on
+#  protein protons (proton_terms; intensities: Case 1995, Table 3). Purines are two rings, as Trp.
+_PURINE = (('N1', 'C2', 'N3', 'C4', 'C5', 'C6'), ('C4', 'C5', 'N7', 'C8', 'N9'))
+_PYRIMIDINE = ('N1', 'C2', 'N3', 'C4', 'C5', 'C6')
+NUCLEIC_RING_CYCLES = {
+    'A': {'ADE6': _PURINE[0], 'ADE5': _PURINE[1]}, 'DA': {'ADE6': _PURINE[0], 'ADE5': _PURINE[1]},
+    'G': {'GUA6': _PURINE[0], 'GUA5': _PURINE[1]}, 'DG': {'GUA6': _PURINE[0], 'GUA5': _PURINE[1]},
+    'C': {'CYT': _PYRIMIDINE}, 'DC': {'CYT': _PYRIMIDINE},
+    'U': {'URA': _PYRIMIDINE}, 'DU': {'URA': _PYRIMIDINE},
+    'DT': {'THY': _PYRIMIDINE},
+}
+NUCLEIC_RING_NAMES = ('GUA5', 'GUA6', 'ADE5', 'ADE6', 'CYT', 'THY', 'URA')
+
 # The C-H hydrogens of the aromatic rings: (C, H name, (the C's two ring neighbors), the ring the C is in).
 #  Without Reduce, each H is placed on the bisector, pointing away from the two neighbors.
 AROMATIC_CH = {

@@ -490,10 +490,15 @@ hydrogens standing in for Reduce's.
 
 **Ring currents** (`ring_protons`, `proton_terms.g_*`, `proton_shift_terms.delta_rc_*`)
 
-- Only the rings of Phe, Tyr, Trp and His of protein chains count. Heme and other cofactor rings,
-  nucleic-acid bases and aromatic ligands are missing, and their ring currents can be several ppm:
-  for heme proteins, nucleic-acid complexes and ligand-binding sites the stored factors are
-  incomplete. *(planned)*
+- `delta_rc_*` (and `ring_protons`) count the rings of Phe, Tyr, Trp and His only. DNA and RNA
+  bases are in `g_<base ring>_assembly` and `delta_rc_nucleic` (Case 1995's intensities). Ligand
+  rings are perceived from the coordinates (flat, conjugated 5- and 6-membered rings: aromatic
+  ones, heme pyrroles, flavins, ...), stored in `g_ligand5/6_assembly` and given an intensity by
+  size alone (`delta_rc_ligand`, calibration `ring_size`, an approximation with no source).
+  Protons near them are flagged (`n_ligand_rings`, `d_nearest_ligand_ring`): treat those shifts as
+  incompletely explained. A heme's macrocycle ring current, its largest, is not modelled (only
+  its pyrroles), so in heme pockets `delta_rc_ligand` underestimates. Non-standard residues of
+  protein chains (phosphotyrosine, ...) carry no rings.
 - The proton's own residue's rings and charges are left out of the totals and the calibrations
   (so the ring current an aromatic side chain puts on its own HA, HB and amide proton, which
   changes with χ1 and χ2, is not in `delta_rc_*`). That is right when the reference being

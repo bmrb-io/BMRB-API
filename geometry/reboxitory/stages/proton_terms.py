@@ -31,6 +31,24 @@ RING_CURRENT_CUTOFF of the proton, in two scopes (the proton's own chain copy; e
 its assembly), leaving out the proton's own residue's rings, exactly as structure._ring_protons does
 for ring_protons (a test checks the aromatic protons match).
 
+Rings that aren't protein side chains (user, 2026-12-21), in the assembly scope only (they are never
+in the proton's own chain), as separate columns so that the protein-ring columns and calibrations
+keep their meaning:
+  - Nucleic-acid bases of DNA and RNA chains (chemistry.NUCLEIC_RING_CYCLES; purines as two rings),
+    g_<base ring>_assembly, with Case 1995's intensities (calibrations.py).
+  - Ligand rings, perceived from the coordinates (ligand_rings): 5- and 6-membered rings of C, N, O
+    and S atoms bonded by distance, planar (RMSD <= LIGAND_RING_MAX_RMSD), every substituent in
+    the ring plane (within LIGAND_SUBSTITUENT_MAX_OFFSET: sp2 ring atoms), no ring atom with more
+    than three heavy neighbours, and bonds no longer than conjugated ones on average
+    (LIGAND_RING_MAX_MEAN_BOND, bonds to S left out): aromatic rings and other flat conjugated
+    ones (heme pyrroles, flavins, nucleotide bases, ...), not sugars or saturated rings. In ligands, and in
+    non-standard residues of nucleic-acid chains. g_ligand5_assembly and g_ligand6_assembly; there
+    is no published intensity for them, so the calibration gives them their size relative to
+    benzene (the user's choice, 2026-12-10), an approximation. A heme's macrocycle current (its
+    largest ring current) is not modelled: only its four pyrroles count. n_ligand_rings and
+    d_nearest_ligand_ring flag protons near them. Ligand coordinates are the file's (before Reduce),
+    of the same model where the file has one per model.
+
 Electric field: Coulomb's law in vacuum (no dielectric, no cutoff function) from point charges on
 every protein atom of every chain copy of the assembly within FIELD_CUTOFF of the proton, except
 the atoms of the proton's own residue.
@@ -66,7 +84,7 @@ from pathlib import Path
 import numpy as np
 from scipy.spatial import cKDTree
 
-from reboxitory.chemistry import RING_NAMES
+from reboxitory.chemistry import NUCLEIC_RING_CYCLES, NUCLEIC_RING_NAMES, RING_NAMES
 from reboxitory.columns import B, F, I, RESIDUE_KEY, S
 from reboxitory.config import RING_CURRENT_CUTOFF
 from reboxitory.hydrogens import haigh_mallion_g
@@ -103,6 +121,18 @@ ALPHA = ('HA', 'HA2', 'HA3')
 _SCOPES = ('chain', 'assembly')
 G_COLUMNS = ['g_%s_%s' % (kind.lower(), scope) for kind in RING_NAMES for scope in _SCOPES]
 OWN_G_COLUMNS = ['g_%s_own' % kind.lower() for kind in RING_NAMES]
+# Ligand rings perceived from coordinates (ligand_rings), named by size
+LIGAND_RING_NAMES = ('LIGAND5', 'LIGAND6')
+LIGAND_RING_ELEMENTS = ('C', 'N', 'O', 'S')
+LIGAND_BOND_TOLERANCE = 0.4  # bonded: distance <= the sum of covalent radii + this, Å
+LIGAND_RING_MAX_RMSD = 0.1  # Å from the best plane
+# sp2 ring atoms keep their substituents in the ring plane (heme: 0.07-0.41 Å in 4HHB), sp3 about 1.2 Å out
+LIGAND_SUBSTITUENT_MAX_OFFSET = 0.6  # Å
+# A guard for unsubstituted flat rings: aromatic C-C 1.39, C-N 1.34; saturated C-C 1.53 (4HHB's hemes, an old
+#  structure, have pyrrole means up to 1.45)
+LIGAND_RING_MAX_MEAN_BOND = 1.50  # Å
+OTHER_RING_NAMES = NUCLEIC_RING_NAMES + LIGAND_RING_NAMES
+OTHER_G_COLUMNS = ['g_%s_assembly' % kind.lower() for kind in OTHER_RING_NAMES]
 
 TABLES = {
     'proton_terms': {
@@ -118,7 +148,9 @@ TABLES = {
                        'charges (Maier et al. 2015 J Chem Theory Comput 11:3696, via OpenMM), protein atoms of the '
                        'assembly within %g Å, the proton\'s own residue left out; missing hydrogens\' charges sit on '
                        'their heavy atoms; ligands, ions, water, nucleic acids and non-standard residues carry no '
-                       'charge. Rings within %g Å (centroid) count, except the proton\'s own residue\'s. '
+                       'charge. Rings within %g Å (centroid) count, except the proton\'s own residue\'s: protein '
+                       'side chains by chain and assembly, nucleic-acid bases and flat conjugated ligand rings '
+                       '(heme pyrroles, ...; perceived from the coordinates) in their own columns. '
                        'Join BMRB shifts through bmrb_shifts_mapped and chains (pdb_id, entity_id) on '
                        '(pdb_id, label_asym_id, label_seq_id) and atom = atom_id.'
                        % (FIELD_CUTOFF, RING_CURRENT_CUTOFF),
@@ -135,6 +167,10 @@ TABLES = {
             ('assembly_id', S, 'The biological assembly of the chain (chains.assembly_id).'),
             ('n_rings', I, 'Aromatic rings within the cutoff, in the assembly (own residue\'s left out).'),
             ('d_nearest_ring', F, 'Proton to the nearest of them (centroid), Å; null if none.'),
+            ('n_ligand_rings', I, 'Ligand rings (flat conjugated 5- and 6-membered rings perceived in ligands and '
+                                  'non-standard nucleotides, heme pyrroles included) within the cutoff, in the '
+                                  'assembly. Not in n_rings. Their ring currents are approximate (g_ligand*).'),
+            ('d_nearest_ligand_ring', F, 'Proton to the nearest of them (centroid), Å; null if none.'),
         ] + [('g_%s_%s' % (kind.lower(), scope), F,
               'Haigh-Mallion G (Å^-1, positive over a ring face: shielded) summed over the %s rings %s.'
               % (kind, 'of the proton\'s own chain copy' if scope == 'chain' else 'of every chain copy in the assembly'))
@@ -144,6 +180,12 @@ TABLES = {
                                            'the in-plane part of its aromatic shift, already in random-coil and '
                                            'reference values). 0 for other residues.' % kind)
             for kind in RING_NAMES] + [
+            ('g_%s_assembly' % kind.lower(), F, 'Haigh-Mallion G summed over the %s rings of the DNA and RNA chains '
+                                                'of the assembly (Case 1995 gives their intensity).' % kind)
+            for kind in NUCLEIC_RING_NAMES] + [
+            ('g_ligand5_assembly', F, 'Haigh-Mallion G summed over the five-membered ligand rings of the assembly '
+                                      '(see n_ligand_rings).'),
+            ('g_ligand6_assembly', F, 'The same for the six-membered ligand rings.'),
             ('e_bond', F, 'Electric field at the proton along its bond (component on the X->H unit vector), from '
                           'every charge except those of its own residue and of the residues covalently before and '
                           'after it in the chain, charges closer than 0.5 Å (overlapping atoms) left out, in '
@@ -183,6 +225,10 @@ PARAMETERS = {'ring_current_cutoff': RING_CURRENT_CUTOFF, 'field_cutoff': FIELD_
               'charges': 'ff14SB via OpenMM protein.ff14SB.xml',
               'field_columns': 'e_bond, e_bond_neighbors, e_bond_own, e_sq, e_sq_with_neighbors',
               'own_residue': 'g_<ring>_own; e_bond_own beyond 2 bonds (heavy bonds < %g Å)' % OWN_BOND_HEAVY,
+              'other_rings': 'nucleic-acid bases; ligand rings of %s, bonds +%g Å, RMSD <= %g Å, substituents <= %g '
+                             'Å, mean bond <= %g Å' % (''.join(LIGAND_RING_ELEMENTS), LIGAND_BOND_TOLERANCE,
+                                                       LIGAND_RING_MAX_RMSD, LIGAND_SUBSTITUENT_MAX_OFFSET,
+                                                       LIGAND_RING_MAX_MEAN_BOND),
               'charges_sha256': hashlib.sha256(CHARGES_FILE.read_bytes()).hexdigest()}
 
 _TEMPLATES = None
@@ -385,12 +431,23 @@ def context_terms(context, data: dict, rings: list) -> dict:
 
     # Ring currents, as structure._ring_protons
     sums = {(kind, scope): np.zeros(n) for kind in RING_NAMES for scope in _SCOPES + ('own',)}
+    sums.update({(kind, 'assembly'): np.zeros(n) for kind in OTHER_RING_NAMES})
     count = np.zeros(n, dtype=int)
     nearest = np.full(n, np.inf)
+    ligand_count = np.zeros(n, dtype=int)
+    ligand_nearest = np.full(n, np.inf)
     for ring_copy, ring_res, ring_name, cycle in rings:
         centroid = cycle.mean(axis=0)
         indices = np.array(tree.query_ball_point(centroid, RING_CURRENT_CUTOFF), dtype=int)
         if not len(indices):
+            continue
+        if ring_name not in RING_NAMES:
+            # A base or a ligand ring: never in a protein chain, so never the proton's own
+            sums[(ring_name, 'assembly')][indices] += haigh_mallion_g(points[indices], cycle)
+            if ring_name in LIGAND_RING_NAMES:
+                ligand_count[indices] += 1
+                ligand_nearest[indices] = np.minimum(ligand_nearest[indices],
+                                                     np.linalg.norm(points[indices] - centroid, axis=1))
             continue
         same_copy = p_copy[indices] == copy_index[(ring_copy.subchain, ring_copy.operator)]
         own = same_copy & (p_res[indices] == ring_res)
@@ -408,6 +465,8 @@ def context_terms(context, data: dict, rings: list) -> dict:
         result['g_%s_%s' % (kind.lower(), scope)] = values
     result['n_rings'] = count
     result['d_nearest_ring'] = np.where(np.isfinite(nearest), nearest, np.nan)
+    result['n_ligand_rings'] = ligand_count
+    result['d_nearest_ligand_ring'] = np.where(np.isfinite(ligand_nearest), ligand_nearest, np.nan)
 
     # Charges and acceptors of every copy near the home protons
     q_xyz, q, q_copy, q_res = [], [], [], []
@@ -485,17 +544,122 @@ def context_terms(context, data: dict, rings: list) -> dict:
     return result
 
 
-def _ring_list(context, polymer: dict) -> list:
+def ligand_rings(elements: list, coords: np.ndarray) -> list[tuple[str, np.ndarray]]:
+    """ The flat, conjugated 5- and 6-membered rings of one residue's heavy atoms, perceived from the
+    coordinates: [(LIGAND5 or LIGAND6, ring atom coordinates in cyclic order)]. See the module
+    docstring for the criteria. """
+
+    import gemmi
+
+    keep = [i for i, element in enumerate(elements) if element.upper() in LIGAND_RING_ELEMENTS]
+    if len(keep) < 5:
+        return []
+    points = np.asarray(coords, dtype=float)[keep]
+    names = [elements[i].upper() for i in keep]
+    radii = np.array([gemmi.Element(name).covalent_r for name in names])
+    distance = np.linalg.norm(points[:, None, :] - points[None, :, :], axis=-1)
+    bonded = (distance <= radii[:, None] + radii[None, :] + LIGAND_BOND_TOLERANCE) & (distance > 0.5)
+    neighbours = [set(np.flatnonzero(row).tolist()) for row in bonded]
+
+    cycles = {}
+
+    def extend(path: list) -> None:
+        for k in neighbours[path[-1]]:
+            if k == path[0] and len(path) >= 5:
+                cycles.setdefault(frozenset(path), list(path))
+            elif k > path[0] and k not in path and len(path) < 6:
+                extend(path + [k])
+
+    for start in range(len(points)):
+        extend([start])
+
+    rings = []
+    for members, cycle in cycles.items():
+        # Chordless (a ring, not a path around two fused rings), every atom at most three heavy neighbours
+        if any(len(neighbours[a] & members) != 2 or len(neighbours[a]) > 3 for a in cycle):
+            continue
+        ring = points[cycle]
+        centred = ring - ring.mean(axis=0)
+        rmsd = float(np.linalg.svd(centred, compute_uv=False)[2] / np.sqrt(len(ring)))
+        if rmsd > LIGAND_RING_MAX_RMSD:
+            continue
+        centroid, normal = ring.mean(axis=0), np.linalg.svd(centred)[2][2]
+        substituents = [k for a in cycle for k in neighbours[a] - members]
+        if substituents and np.abs((points[substituents] - centroid) @ normal).max() > LIGAND_SUBSTITUENT_MAX_OFFSET:
+            continue
+        bonds = [distance[a, b] for a, b in zip(cycle, cycle[1:] + cycle[:1]) if 'S' not in (names[a], names[b])]
+        if not bonds or np.mean(bonds) > LIGAND_RING_MAX_MEAN_BOND:
+            continue
+        rings.append(('LIGAND%d' % len(cycle), ring))
+    return rings
+
+
+def other_ring_sources(structure, chains: list, hetero=None, model: int = 1) -> dict:
+    """ The rings that aren't protein side chains, in the asymmetric unit frame: {'nucleic':
+    {subchain: [(residue index, ring name, cycle)]}, 'ligand': {subchain: [cycle-bearing tuples]}}.
+    Bases and non-standard nucleotides from the polymer chains; ligand rings from `hetero`
+    (EntryFile.hetero: every model, no hydrogens), its model `model` where it has one. """
+
+    from reboxitory.stages._hetero import LIGAND_KIND, residue_kind
+
+    nucleic, ligand = {}, {}
+    for chain in chains:
+        if chain.is_protein:
+            continue
+        for index, residue in enumerate(chain.residues):
+            cycles = NUCLEIC_RING_CYCLES.get(residue.name)
+            if cycles is not None:
+                for ring_name, atom_names in cycles.items():
+                    if residue.has(*atom_names):
+                        nucleic.setdefault(chain.subchain, []).append(
+                            (index, ring_name, np.array([residue.atoms[a] for a in atom_names])))
+                continue
+            heavy = [(name, xyz) for name, xyz in residue.atoms.items() if not name.startswith('H')]
+            elements = [_element_of(name) for name, _ in heavy]
+            for ring_name, cycle in ligand_rings(elements, np.array([xyz for _, xyz in heavy]).reshape(-1, 3)):
+                nucleic.setdefault(chain.subchain, []).append((index, ring_name, cycle))
+    if hetero is not None and len(hetero):
+        for gemmi_chain in hetero[min(model, len(hetero)) - 1]:
+            for residue in gemmi_chain:
+                if residue_kind(residue) != LIGAND_KIND:
+                    continue
+                atoms = [atom for atom in residue if not atom.is_hydrogen()]
+                found = ligand_rings([atom.element.name for atom in atoms],
+                                     np.array([atom.pos.tolist() for atom in atoms]).reshape(-1, 3))
+                for ring_name, cycle in found:
+                    ligand.setdefault(residue.subchain, []).append((ring_name, cycle))
+    return {'nucleic': nucleic, 'ligand': ligand}
+
+
+def _element_of(atom_name: str) -> str:
+    """ The element of a polymer atom from its name (the core keeps names, not elements): the first
+    letter, which is right for C, N, O, S, P in nucleotides; anything else isn't a ring atom here. """
+
+    return atom_name.lstrip('0123456789')[:1]
+
+
+def _ring_list(context, polymer: dict, others: dict = None, structure=None) -> list:
     from reboxitory.structure import residue_rings
 
     rings = []
     for copy in context.copies:
         chain = polymer.get(copy.subchain)
-        if chain is None or not chain.is_protein:
+        if chain is None:
+            continue
+        if not chain.is_protein:
+            for index, ring_name, cycle in (others or {}).get('nucleic', {}).get(copy.subchain, []):
+                rings.append((copy, index, ring_name, copy.apply(cycle)))
             continue
         for index, residue in enumerate(chain.residues):
             for ring in residue_rings(residue):
                 rings.append((copy, index, ring['ring_name'], copy.apply(ring['cycle'])))
+    ligand = (others or {}).get('ligand', {})
+    if ligand and structure is not None:
+        from reboxitory.stages._hetero import hetero_copies
+
+        for copy in hetero_copies(structure, context.assembly_id, ligand):
+            for ring_name, cycle in ligand[copy.subchain]:
+                rings.append((copy, -1, ring_name, copy.apply(cycle)))
     return rings
 
 
@@ -507,7 +671,9 @@ def _proton_kind(name: str, heavy: str) -> str:
     return 'other'
 
 
-def model_rows(pdb_id: str, model: int, structure, chains: list, built: bool) -> list[dict]:
+def model_rows(pdb_id: str, model: int, structure, chains: list, built: bool, hetero=None) -> list[dict]:
+    """ hetero: EntryFile.hetero (ligands, every model), for the ligand rings; None for none. """
+
     from reboxitory.structure import build_contexts
 
     polymer = {chain.subchain: chain for chain in chains}
@@ -515,9 +681,10 @@ def model_rows(pdb_id: str, model: int, structure, chains: list, built: bool) ->
     sg = np.array([r.atoms['SG'] for c in chains if c.is_protein for r in c.residues if r.name == 'CYS' and r.has('SG')],
                   dtype=float).reshape(-1, 3)
     data = {c.subchain: ChainData(c, built, lengths.get(c.entity_id, -1), sg) for c in chains}
+    others = other_ring_sources(structure, chains, hetero, model)
     rows = []
     for context in build_contexts(structure, chains):
-        terms = context_terms(context, data, _ring_list(context, polymer))
+        terms = context_terms(context, data, _ring_list(context, polymer, others, structure))
         owners = terms['owners']
         if not owners:
             continue
@@ -526,7 +693,7 @@ def model_rows(pdb_id: str, model: int, structure, chains: list, built: bool) ->
         for row, (subchain, i) in enumerate(owners):
             groups.setdefault((subchain, data[subchain].p_res[i], data[subchain].p_heavy[i]), []).append(row)
         averaged = np.zeros(len(owners), dtype=bool)
-        numeric = G_COLUMNS + OWN_G_COLUMNS + ['e_bond', 'e_bond_neighbors', 'e_bond_own', 'e_sq', 'e_sq_with_neighbors']
+        numeric = G_COLUMNS + OWN_G_COLUMNS + OTHER_G_COLUMNS + ['e_bond', 'e_bond_neighbors', 'e_bond_own', 'e_sq', 'e_sq_with_neighbors']
         for members in groups.values():
             if len(members) != 3:
                 continue
@@ -535,8 +702,10 @@ def model_rows(pdb_id: str, model: int, structure, chains: list, built: bool) ->
             for column in numeric:
                 terms[column][members] = terms[column][members].mean()
             terms['n_rings'][members] = terms['n_rings'][members].max()
-            terms['d_nearest_ring'][members] = np.nanmin(terms['d_nearest_ring'][members]) \
-                if np.isfinite(terms['d_nearest_ring'][members]).any() else np.nan
+            terms['n_ligand_rings'][members] = terms['n_ligand_rings'][members].max()
+            for column in ('d_nearest_ring', 'd_nearest_ligand_ring'):
+                terms[column][members] = np.nanmin(terms[column][members]) \
+                    if np.isfinite(terms[column][members]).any() else np.nan
             d = terms['d_hb'][members]
             if np.isfinite(d).any():
                 best = members[int(np.nanargmin(d))]
@@ -554,8 +723,10 @@ def model_rows(pdb_id: str, model: int, structure, chains: list, built: bool) ->
                           heavy_atom=chain.p_heavy[i], bond='%s-H' % chain.p_heavy[i][0], proton_kind=_proton_kind(chain.p_name[i], chain.p_heavy[i]),
                           group_averaged=bool(averaged[row]), assembly_id=context.assembly_id,
                           n_rings=int(terms['n_rings'][row]),
-                          d_nearest_ring=_float(terms['d_nearest_ring'][row]))
-            record.update({column: float(terms[column][row]) for column in G_COLUMNS + OWN_G_COLUMNS})
+                          d_nearest_ring=_float(terms['d_nearest_ring'][row]),
+                          n_ligand_rings=int(terms['n_ligand_rings'][row]),
+                          d_nearest_ligand_ring=_float(terms['d_nearest_ligand_ring'][row]))
+            record.update({column: float(terms[column][row]) for column in G_COLUMNS + OWN_G_COLUMNS + OTHER_G_COLUMNS})
             record.update(e_bond=float(terms['e_bond'][row]), e_bond_neighbors=float(terms['e_bond_neighbors'][row]),
                           e_bond_own=float(terms['e_bond_own'][row]),
                           e_sq=float(terms['e_sq'][row]), e_sq_with_neighbors=float(terms['e_sq_with_neighbors'][row]),
@@ -577,7 +748,8 @@ def run(data) -> dict:
 
     rows = []
     for model in range(1, data.n_models + 1):
-        rows.extend(model_rows(data.pdb_id, model, data.structure, data.model_chains(model), data.built))
+        rows.extend(model_rows(data.pdb_id, model, data.structure, data.model_chains(model), data.built,
+                               data.file.hetero))
     return {'proton_terms': rows}
 
 

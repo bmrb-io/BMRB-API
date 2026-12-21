@@ -95,9 +95,10 @@ with E^2 terms (E); Markley 1998 pseudo-atoms (H). Every paper asked for is in h
 - [ ] (B+C) Every assembly that lists the chain, tagged with assembly_id (now: the first assembly).
 - [ ] (E) Formal charges for metals, ligands and modified residues from the CCD; water only with
       its hydrogens.
-- [ ] (E) Ligand and nucleic-acid rings (MOLMOL's model = Case 1995; nucleic-acid intensities
+- [x] (E) Ligand and nucleic-acid rings (MOLMOL's model = Case 1995; nucleic-acid intensities
       checked, Open questions), size-based intensities for rings with none, and the own residue's
-      ring and field contributions stored apart (MOLMOL's total = default + own).
+      ring and field contributions stored apart (MOLMOL's total = default + own). Not the heme
+      macrocycle (below).
 
 ---
 
@@ -948,8 +949,16 @@ Found by running the questions against the live release (20261211T131128Z), 2026
 The user's decisions on SCIENCE.md's improvements (2026-12-21), none started yet:
 
 - [ ] (E) Assemblies: keep the first assembly; document it (no code change).
-- [ ] (E) Ring currents from heme (Case 1995 intensity, already checked) and DNA/RNA bases; flag
-      protons near aromatic ligands that aren't perceived.
+- [x] (E) Ring currents from DNA/RNA bases (Case 1995 Table 3, Haigh-Mallion column, checked
+      against the page 2026-12-21) and from ligand rings perceived from coordinates (flat, every
+      substituent in plane, conjugated bond lengths; heme pyrroles included), intensity by size
+      (`ring_size`, the 2026-12-10 decision); flag `n_ligand_rings`, `d_nearest_ligand_ring`; view
+      columns `delta_rc_nucleic`, `delta_rc_ligand`. Needs a re-ingest (PIPELINE_VERSION at merge).
+      Correction: Case 1995 has no heme intensity (this item said it had). The heme macrocycle
+      current still needs a published model (Cross & Wright 1985 J Magn Reson 64:220, or the
+      point-dipole heme model of Shulman et al.; neither is here to check).
+- [ ] (E) Heme macrocycle ring current from a published model (the paper needed).
+- [ ] (E) Rings of non-standard protein residues (PTR, ...) through ligand_rings.
 - [ ] (C) C-H...pi contacts, Brandl et al. 2001 criteria (check against the paper), as a new
       `interactions` kind at loose cutoffs.
 - [x] (G) `bond_order.s2_distinct`: S² over pairs of different models, next to `s2` (needs a
