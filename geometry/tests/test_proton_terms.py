@@ -155,6 +155,48 @@ def test_field_by_brute_force(deposited):
         assert row['e_sq_with_neighbors'] == pytest.approx((far + near) @ (far + near) * scale ** 2, rel=1e-6)
 
 
+# Atoms within two bonds of a proton (itself, its heavy atom, that atom's other neighbours), by hand
+_WITHIN_TWO_BONDS = {
+    (6, 'HB2'): {'HB2', 'CB', 'CA', 'CG', 'HB3'},
+    (6, 'HE1'): {'HE1', 'NE1', 'CD1', 'CE2'},
+    (6, 'HA'): {'HA', 'CA', 'N', 'C', 'CB'},
+    (6, 'H'): {'H', 'N', 'CA'},
+    (3, 'HH'): {'HH', 'OH', 'CZ'},
+}
+
+
+def test_own_residue_terms(deposited):
+    """ Trp6 and Tyr3 of the Trp-cage: the own residue's field from its charges beyond two bonds, in
+    plain Python with the excluded atoms written out by hand, and the own rings' Haigh-Mallion
+    factors; neither is in the other columns. """
+
+    from reboxitory.structure import residue_rings
+
+    st, chains, rows = deposited
+    by_atom = {(r['label_seq_id'], r['atom']): r for r in rows}
+    residues = {r.label_seq: r for r in chains[0].residues}
+    for (seq, atom), excluded in _WITHIN_TWO_BONDS.items():
+        residue, row = residues[seq], by_atom[(seq, atom)]
+        charges = proton_terms.residue_charge_map(residue, proton_terms.residue_template(residue, False, False, False))
+        h = np.array(residue.atoms[atom], dtype=float)
+        heavy = row['heavy_atom']
+        u = (h - residue.atoms[heavy]) / np.linalg.norm(h - residue.atoms[heavy])
+        field = np.zeros(3)
+        for name, q in charges.items():
+            if name not in excluded:
+                r = h - residue.atoms[name]
+                field += q * r / np.linalg.norm(r) ** 3
+        assert row['e_bond_own'] == pytest.approx(field @ u * proton_terms.ESU_PER_E_A2, rel=1e-6, abs=1e-3), atom
+        own = {ring['ring_name']: haigh_mallion_g(h[None], ring['cycle'])[0] for ring in residue_rings(residue)}
+        for kind in ('PHE', 'TYR', 'TRP5', 'TRP6', 'HIS'):
+            assert row['g_%s_own' % kind.lower()] == pytest.approx(own.get(kind, 0.0), abs=1e-9)
+    # A ring's own protons sit in its plane, outside it: deshielded (G < 0); Trp's HB2 sees its rings too
+    assert by_atom[(6, 'HZ2')]['g_trp6_own'] < 0 and by_atom[(3, 'HD1')]['g_tyr_own'] < 0
+    assert by_atom[(6, 'HB2')]['g_trp5_own'] != 0
+    # Other residues have none
+    assert all(by_atom[(2, a)]['g_trp6_own'] == 0 for a in ('H', 'HA'))
+
+
 def test_hydrogen_bonds_and_field_sign(entries):
     """ 4HHB is mostly helix: many amide H bond to O(i-4) (and the field along a hydrogen-bonded
     N-H points from N to H, towards the acceptor's negative charge: e_bond > 0, deshielding). """
@@ -242,6 +284,21 @@ def test_release(release):
         WHERE pdb_id = '1L2Y' AND is_default ORDER BY ALL""").fetchall()
     assert [r[:3] for r in recipe] == [r[:3] for r in view]
     assert all(a[3] == pytest.approx(b[3], abs=1e-4) for a, b in zip(recipe, view))
+    # The own residue's terms, by the same recipe on the _own factors and e_bond_own
+    own = con.execute("""
+        SELECT s.delta_rc_own, s.delta_el_own, c.sign * c.b * (c.i_trp5 * p.g_trp5_own + c.i_trp6 * p.g_trp6_own
+               + c.i_phe * p.g_phe_own + c.i_tyr * p.g_tyr_own + c.i_his * p.g_his_own), -1e6 * e.a * p.e_bond_own
+        FROM proton_shift_terms AS s JOIN proton_terms AS p USING (pdb_id, model, label_asym_id, label_seq_id, atom,
+                                                                  assembly_id)
+        JOIN (SELECT calibration, proton_kind, any_value(sign) AS sign, any_value(b) AS b,
+                     max(intensity) FILTER (WHERE ring_name = 'PHE') AS i_phe, max(intensity) FILTER (WHERE ring_name = 'TYR') AS i_tyr,
+                     max(intensity) FILTER (WHERE ring_name = 'TRP5') AS i_trp5, max(intensity) FILTER (WHERE ring_name = 'TRP6') AS i_trp6,
+                     max(intensity) FILTER (WHERE ring_name = 'HIS') AS i_his
+              FROM ring_current_calibrations GROUP BY ALL) AS c ON c.calibration = s.calibration AND c.proton_kind = p.proton_kind
+        JOIN electric_field_calibrations AS e ON e.is_default AND e.bond = p.bond
+        WHERE p.pdb_id = '1L2Y'""").fetchall()
+    assert own and all(a == pytest.approx(c, abs=1e-9) and b == pytest.approx(d, abs=1e-9) for a, b, c, d in own)
+    assert any(abs(a) > 0.1 for a, *_ in own)
     # Electric field: every proton, under the default set for its bond (Case's C-H, no E^2; Buckingham's N-H,
     #  with E^2), the field of everything but the own residue
     assert con.execute('SELECT count(*) FROM proton_shift_terms WHERE delta_el IS NULL').fetchone()[0] == 0

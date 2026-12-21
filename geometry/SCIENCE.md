@@ -113,8 +113,8 @@ to be explained by what is there, and `delta_el` is dominated by distant unscree
 - **Hydrogen-bond term**: the geometry is already stored for HN and Hα; add a calibration view
   with a published distance dependence (the empirical 1/r³ forms used by Wagner, Pardi & Wüthrich
   1983 for HN and by SHIFTX) so the term has a ppm value under a named model.
-- **Rings and charges of ligands, hemes and nucleic acids, and the own residue's ring stored
-  apart**: already decided (TODO, Decisions E, B+C). Until then, add a per-proton flag
+- **Rings and charges of ligands, hemes and nucleic acids**: already decided (TODO, Decisions E,
+  B+C). The own residue's ring and field are stored apart since 2026-12-21. Until then, add a per-proton flag
   `hetero_ring_within_15` (an aromatic or conjugated non-protein group nearby), so affected
   protons can be excluded rather than silently wrong.
 - **His ring intensity by protonation state**, as two calibration rows where the source gives

@@ -33,7 +33,16 @@ for ring_protons (a test checks the aromatic protons match).
 
 Electric field: Coulomb's law in vacuum (no dielectric, no cutoff function) from point charges on
 every protein atom of every chain copy of the assembly within FIELD_CUTOFF of the proton, except
-the atoms of the proton's own residue. The charges are AMBER ff14SB's (data/ff14sb_charges.json,
+the atoms of the proton's own residue.
+
+The proton's own residue, apart (g_<ring>_own, e_bond_own), since the calibrations and the
+random-coil values were made without it: the Haigh-Mallion factor of its own rings (for the ring's
+own protons this is the in-plane, deshielding part of the aromatic shift itself), and the field of
+its own charges except those within two bonds of the proton (the proton, its heavy atom and that
+atom's other neighbours: point charges mean nothing at covalent distances). Bonds within the
+residue are taken from distances (OWN_BOND_HEAVY, XH_MAX); 1-4 neighbours count fully (AMBER's
+force field scales them, which is about energies, not this field). The field is rotation invariant
+along the bond, so it is computed once per chain, in the asymmetric unit frame. The charges are AMBER ff14SB's (data/ff14sb_charges.json,
 from OpenMM's protein.ff14SB.xml; Maier et al. 2015, J Chem Theory Comput 11:3696; licence and
 attribution in data/ff14sb_charges.LICENSE). The template for each residue: its name; His by the
 hydrogens Reduce gave it (HD1 and HE2: HIP, HD1: HID, otherwise HIE, AMBER's default, which is also
@@ -79,6 +88,8 @@ HBOND_MIN_ANGLE = 90.0
 DISULFIDE_MAX = 2.5
 # The heavy atom a hydrogen is bonded to is the nearest within this distance, Å
 XH_MAX = 1.3
+# Two heavy atoms of one residue closer than this are bonded (the longest, C-S, is about 1.82 Å), Å
+OWN_BOND_HEAVY = 2.0
 # The elementary charge in esu (statcoulomb): 1.602176634e-19 C (exact, SI 2019) times
 #  2997924580 statC/C (10 * c in m/s, exact); and a field of 1 e/Å^2 (1 Å = 1e-8 cm) in statvolt/cm
 E_ESU = 1.602176634e-19 * 2997924580
@@ -91,6 +102,7 @@ ALPHA = ('HA', 'HA2', 'HA3')
 
 _SCOPES = ('chain', 'assembly')
 G_COLUMNS = ['g_%s_%s' % (kind.lower(), scope) for kind in RING_NAMES for scope in _SCOPES]
+OWN_G_COLUMNS = ['g_%s_own' % kind.lower() for kind in RING_NAMES]
 
 TABLES = {
     'proton_terms': {
@@ -127,6 +139,11 @@ TABLES = {
               'Haigh-Mallion G (Å^-1, positive over a ring face: shielded) summed over the %s rings %s.'
               % (kind, 'of the proton\'s own chain copy' if scope == 'chain' else 'of every chain copy in the assembly'))
              for kind in RING_NAMES for scope in _SCOPES] + [
+            ('g_%s_own' % kind.lower(), F, 'Haigh-Mallion G of the %s rings of the proton\'s own residue, left out of '
+                                           'the other columns and of every calibration (for a ring\'s own protons, '
+                                           'the in-plane part of its aromatic shift, already in random-coil and '
+                                           'reference values). 0 for other residues.' % kind)
+            for kind in RING_NAMES] + [
             ('e_bond', F, 'Electric field at the proton along its bond (component on the X->H unit vector), from '
                           'every charge except those of its own residue and of the residues covalently before and '
                           'after it in the chain, charges closer than 0.5 Å (overlapping atoms) left out, in '
@@ -135,6 +152,10 @@ TABLES = {
             ('e_bond_neighbors', F, 'The same from the residues covalently before and after it (i-1, i+1; for an '
                                     'amide H this includes the preceding carbonyl). Add it to e_bond for the field of '
                                     'everything but the own residue.'),
+            ('e_bond_own', F, 'The field along the bond from the proton\'s own residue, statvolt/cm, leaving out '
+                              'the charges within two bonds of the proton (its heavy atom and that atom\'s other '
+                              'neighbours: point charges mean nothing at covalent distances); 1-4 neighbours count. '
+                              'Not in e_bond or e_bond_neighbors, nor in any calibration\'s fit.'),
             ('e_sq', F, 'Squared magnitude of the field behind e_bond (not only its bond component), '
                         '(statvolt/cm)^2.'),
             ('e_sq_with_neighbors', F, 'Squared magnitude of the field behind e_bond + e_bond_neighbors (everything '
@@ -160,7 +181,8 @@ TABLES = {
 PARAMETERS = {'ring_current_cutoff': RING_CURRENT_CUTOFF, 'field_cutoff': FIELD_CUTOFF,
               'hbond_max_distance': HBOND_MAX_DISTANCE, 'hbond_min_angle': HBOND_MIN_ANGLE,
               'charges': 'ff14SB via OpenMM protein.ff14SB.xml',
-              'field_columns': 'e_bond, e_bond_neighbors, e_sq, e_sq_with_neighbors',
+              'field_columns': 'e_bond, e_bond_neighbors, e_bond_own, e_sq, e_sq_with_neighbors',
+              'own_residue': 'g_<ring>_own; e_bond_own beyond 2 bonds (heavy bonds < %g Å)' % OWN_BOND_HEAVY,
               'charges_sha256': hashlib.sha256(CHARGES_FILE.read_bytes()).hexdigest()}
 
 _TEMPLATES = None
@@ -216,18 +238,54 @@ def residue_template(residue, n_terminal: bool, c_terminal: bool, disulfide: boo
     return name
 
 
-def residue_charges(residue, template: str) -> list[tuple[np.ndarray, float]]:
-    """ (position, charge) of the residue's atoms: the template's charges, a missing hydrogen's moved
+def residue_charge_map(residue, template: str) -> dict:
+    """ {atom name: charge} of the residue's atoms: the template's charges, a missing hydrogen's moved
     onto its heavy atom. Atoms the template doesn't have carry none. """
 
     entry = templates().get(template)
     if entry is None:
-        return []
+        return {}
     charges = {name: q for name, q in entry['charges'].items() if name in residue.atoms}
     for hydrogen, heavy in entry['bonded'].items():
         if hydrogen not in residue.atoms and heavy in charges:
             charges[heavy] += entry['charges'][hydrogen]
-    return [(residue.atoms[name], q) for name, q in charges.items() if q != 0.0]
+    return {name: q for name, q in charges.items() if q != 0.0}
+
+
+def own_field(residue, charges: dict, protons: list) -> list[float]:
+    """ For each (name, heavy atom name, H position, heavy position) of the residue's protons, the
+    field along X->H from the residue's own charges (statvolt/cm), leaving out the proton, its heavy
+    atom and that atom's other bonded neighbours. Bonds by distance: heavy-heavy < OWN_BOND_HEAVY,
+    H-heavy <= XH_MAX. """
+
+    if not protons:
+        return []
+    names = list(residue.atoms)
+    xyz = np.array([residue.atoms[n] for n in names], dtype=float)
+    hydrogen = np.array([n.startswith('H') for n in names])
+    distance = np.linalg.norm(xyz[:, None] - xyz[None], axis=-1)
+    limit = np.where(hydrogen[:, None] | hydrogen[None, :], XH_MAX, OWN_BOND_HEAVY)
+    limit[hydrogen[:, None] & hydrogen[None, :]] = 0.0
+    bonded = (distance <= limit) & ~np.eye(len(names), dtype=bool)
+    position = {n: i for i, n in enumerate(names)}
+    q_names = [n for n in charges]
+    q_xyz = np.array([residue.atoms[n] for n in q_names], dtype=float).reshape(-1, 3)
+    q = np.array([charges[n] for n in q_names], dtype=float)
+    values = []
+    for name, heavy, h, x in protons:
+        excluded = {name, heavy}
+        if heavy in position:
+            excluded.update(names[j] for j in np.flatnonzero(bonded[position[heavy]]))
+        keep = np.array([n not in excluded for n in q_names], dtype=bool)
+        if not keep.any():
+            values.append(0.0)
+            continue
+        vector = np.asarray(h, dtype=float) - q_xyz[keep]
+        distance_q = np.linalg.norm(vector, axis=1)
+        field = np.sum(q[keep, None] * vector / (distance_q ** 3)[:, None], axis=0)
+        bond = np.asarray(h, dtype=float) - np.asarray(x, dtype=float)
+        values.append(float(field @ (bond / np.linalg.norm(bond))) * ESU_PER_E_A2)
+    return values
 
 
 class ChainData:
@@ -240,17 +298,20 @@ class ChainData:
         self.residue_prev = np.array([index.get(id(r.previous), -1) if r.previous is not None else -1 for r in residues])
         self.residue_next = np.array([index.get(id(r.next), -1) if r.next is not None else -1 for r in residues])
 
-        protons, charges, acceptors = [], [], []
+        protons, charges, acceptors, own = [], [], [], []
         for i, residue in enumerate(residues):
             if chain.is_protein:
-                for name, heavy, h, x in residue_protons(residue, built):
+                residue_h = residue_protons(residue, built)
+                for name, heavy, h, x in residue_h:
                     protons.append((i, name, heavy, h, x))
                 disulfide = residue.name == 'CYS' and residue.has('SG') and len(sg) > 0 and \
                     np.sum(np.linalg.norm(sg - residue.atoms['SG'], axis=1) <= DISULFIDE_MAX) > 1
                 template = residue_template(residue, residue.previous is None and residue.label_seq == 1,
                                             residue.next is None and (residue.has('OXT') or
                                                                       residue.label_seq == entity_length), disulfide)
-                charges.extend((i, xyz, q) for xyz, q in residue_charges(residue, template))
+                charge_map = residue_charge_map(residue, template)
+                charges.extend((i, residue.atoms[name], q) for name, q in charge_map.items())
+                own.extend(own_field(residue, charge_map, residue_h))
             for name, base in ACCEPTOR_BASE.items():
                 if chain.is_protein and residue.has(name, base):
                     acceptors.append((i, name, residue.atoms[name], residue.atoms[base]))
@@ -260,6 +321,7 @@ class ChainData:
         self.p_heavy = [p[2] for p in protons]
         self.p_h = np.array([p[3] for p in protons], dtype=float).reshape(-1, 3)
         self.p_x = np.array([p[4] for p in protons], dtype=float).reshape(-1, 3)
+        self.p_e_own = np.array(own, dtype=float)
         self.q_res = np.array([c[0] for c in charges], dtype=int)
         self.q_xyz = np.array([c[1] for c in charges], dtype=float).reshape(-1, 3)
         self.q = np.array([c[2] for c in charges], dtype=float)
@@ -296,7 +358,7 @@ def context_terms(context, data: dict, rings: list) -> dict:
 
     copies = list(context.copies)
     copy_index = {(c.subchain, c.operator): k for k, c in enumerate(copies)}
-    owners, points, x_points, p_copy, p_res, p_prev, p_next = [], [], [], [], [], [], []
+    owners, points, x_points, p_copy, p_res, p_prev, p_next, p_e_own = [], [], [], [], [], [], [], []
     for subchain, home in context.home.items():
         chain = data[subchain]
         if not len(chain.p_res):
@@ -309,6 +371,7 @@ def context_terms(context, data: dict, rings: list) -> dict:
         p_res.append(chain.p_res)
         p_prev.append(chain.residue_prev[chain.p_res])
         p_next.append(chain.residue_next[chain.p_res])
+        p_e_own.append(chain.p_e_own)
     if not owners:
         return {'owners': []}
     points, x_points = np.concatenate(points), np.concatenate(x_points)
@@ -318,10 +381,10 @@ def context_terms(context, data: dict, rings: list) -> dict:
     bond = points - x_points
     bond /= np.linalg.norm(bond, axis=1, keepdims=True)
     tree = cKDTree(points)
-    result = {'owners': owners}
+    result = {'owners': owners, 'e_bond_own': np.concatenate(p_e_own)}
 
     # Ring currents, as structure._ring_protons
-    sums = {(kind, scope): np.zeros(n) for kind in RING_NAMES for scope in _SCOPES}
+    sums = {(kind, scope): np.zeros(n) for kind in RING_NAMES for scope in _SCOPES + ('own',)}
     count = np.zeros(n, dtype=int)
     nearest = np.full(n, np.inf)
     for ring_copy, ring_res, ring_name, cycle in rings:
@@ -331,6 +394,8 @@ def context_terms(context, data: dict, rings: list) -> dict:
             continue
         same_copy = p_copy[indices] == copy_index[(ring_copy.subchain, ring_copy.operator)]
         own = same_copy & (p_res[indices] == ring_res)
+        if own.any():
+            sums[(ring_name, 'own')][indices[own]] += haigh_mallion_g(points[indices[own]], cycle)
         indices, same_copy = indices[~own], same_copy[~own]
         if not len(indices):
             continue
@@ -461,7 +526,7 @@ def model_rows(pdb_id: str, model: int, structure, chains: list, built: bool) ->
         for row, (subchain, i) in enumerate(owners):
             groups.setdefault((subchain, data[subchain].p_res[i], data[subchain].p_heavy[i]), []).append(row)
         averaged = np.zeros(len(owners), dtype=bool)
-        numeric = G_COLUMNS + ['e_bond', 'e_bond_neighbors', 'e_sq', 'e_sq_with_neighbors']
+        numeric = G_COLUMNS + OWN_G_COLUMNS + ['e_bond', 'e_bond_neighbors', 'e_bond_own', 'e_sq', 'e_sq_with_neighbors']
         for members in groups.values():
             if len(members) != 3:
                 continue
@@ -490,8 +555,9 @@ def model_rows(pdb_id: str, model: int, structure, chains: list, built: bool) ->
                           group_averaged=bool(averaged[row]), assembly_id=context.assembly_id,
                           n_rings=int(terms['n_rings'][row]),
                           d_nearest_ring=_float(terms['d_nearest_ring'][row]))
-            record.update({column: float(terms[column][row]) for column in G_COLUMNS})
+            record.update({column: float(terms[column][row]) for column in G_COLUMNS + OWN_G_COLUMNS})
             record.update(e_bond=float(terms['e_bond'][row]), e_bond_neighbors=float(terms['e_bond_neighbors'][row]),
+                          e_bond_own=float(terms['e_bond_own'][row]),
                           e_sq=float(terms['e_sq'][row]), e_sq_with_neighbors=float(terms['e_sq_with_neighbors'][row]),
                           hb_acceptor=label[0] if label else None, hb_comp_id=label[1] if label else None,
                           hb_seq_sep=label[2] - residue.label_seq if same_copy else None,

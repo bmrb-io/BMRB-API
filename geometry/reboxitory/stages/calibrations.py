@@ -231,7 +231,10 @@ VIEWS = {
                        'proton\'s bond (electric_field_calibrations.is_default: case1995 for C-H, buckingham1960 '
                        'for N-H, O-H, S-H), -1e6 * (a * (e_bond + e_bond_neighbors) + b_sq * e_sq_with_neighbors), '
                        'the field of everything but the proton\'s own residue; the same under every ring-current '
-                       'calibration (proton_field_shifts has the other sets). Positive is downfield.',
+                       'calibration (proton_field_shifts has the other sets). Positive is downfield. delta_rc_own '
+                       'and delta_el_own: the same for the proton\'s own residue (g_<ring>_own, linear term of '
+                       'e_bond_own), outside the other columns and outside what the calibrations were fitted on; '
+                       'add them only knowingly.',
         'columns': [c for c in proton_terms.TABLES['proton_terms']['columns']
                     if c[0] in ('pdb_id', 'model', 'label_asym_id', 'label_seq_id', 'auth_asym_id', 'auth_seq_id',
                                 'ins_code', 'comp_id', 'atom', 'heavy_atom', 'bond', 'proton_kind', 'group_averaged',
@@ -242,6 +245,11 @@ VIEWS = {
             ('delta_rc_assembly', D, 'Ring-current shift from the rings of the whole assembly, ppm.'),
             ('delta_el', D, 'Electric-field shift under the default set for the bond, ppm.'),
             ('field_calibration', S, 'The electric-field set delta_el is from.'),
+            ('delta_rc_own', D, 'Ring-current shift from the proton\'s own residue\'s rings, ppm, by the same '
+                                'calibration (for a ring\'s own protons it is part of the aromatic shift itself, '
+                                'already in random-coil values).'),
+            ('delta_el_own', D, 'Linear electric-field shift from the own residue\'s charges beyond two bonds '
+                                '(e_bond_own), default set for the bond, ppm.'),
         ],
         'sql': """
 WITH c AS (
@@ -259,7 +267,10 @@ SELECT p.pdb_id, p.model, p.label_asym_id, p.label_seq_id, p.auth_asym_id, p.aut
        c.sign * c.b * (c.i_phe * p.g_phe_assembly + c.i_tyr * p.g_tyr_assembly + c.i_trp5 * p.g_trp5_assembly
                        + c.i_trp6 * p.g_trp6_assembly + c.i_his * p.g_his_assembly) AS delta_rc_assembly,
        -1e6 * (e.a * (p.e_bond + p.e_bond_neighbors) + coalesce(e.b_sq, 0) * p.e_sq_with_neighbors) AS delta_el,
-       e.calibration AS field_calibration
+       e.calibration AS field_calibration,
+       c.sign * c.b * (c.i_phe * p.g_phe_own + c.i_tyr * p.g_tyr_own + c.i_trp5 * p.g_trp5_own
+                       + c.i_trp6 * p.g_trp6_own + c.i_his * p.g_his_own) AS delta_rc_own,
+       -1e6 * e.a * p.e_bond_own AS delta_el_own
 FROM proton_terms AS p
 JOIN c ON c.proton_kind = p.proton_kind
 LEFT JOIN electric_field_calibrations AS e ON e.is_default AND e.bond = p.bond""",

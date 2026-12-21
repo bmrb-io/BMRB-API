@@ -382,7 +382,8 @@ aggregates, the ppm of the views) are returned as they are.
   proton on the ring plane to atoms i and j, r the proton–atom distances. G (Å⁻¹) is positive over
   a ring face (shielding) and negative beside it in its plane. It is stored summed by ring type
   (Phe, Tyr, Trp5, Trp6, His) for the rings of the proton's own chain copy (`_chain`) and of its
-  whole assembly (`_assembly`), within 15 Å, leaving out the proton's own residue. No calibration
+  whole assembly (`_assembly`), within 15 Å, leaving out the proton's own residue (in
+  `proton_terms`, its own rings are stored apart, `g_<ring>_own`). No calibration
   is applied: a shift is B · Σ intensity(type) · G(type), with B, the intensities and the sign
   convention of the calibration you choose (for example Case 1995, J Biomol NMR 6:341), so it can
   be changed without reprocessing. The two sides of a Phe/Tyr ring are HD1/HD2 and HE1/HE2.
@@ -392,7 +393,8 @@ aggregates, the ppm of the views) are returned as they are.
   et al. 2015, via OpenMM's `protein.ff14SB.xml`, MIT licence:
   `reboxitory/data/ff14sb_charges.LICENSE`) on the protein atoms of the assembly within 15 Å,
   Coulomb's law in vacuum, the proton's own residue left out and the residues before and after it
-  kept apart (`e_bond_neighbors`); and the nearest oxygen acceptor (H···O ≤ 3.5 Å, X–H···O ≥ 90°).
+  kept apart (`e_bond_neighbors`), and the own residue's charges beyond two bonds apart too
+  (`e_bond_own`); and the nearest oxygen acceptor (H···O ≤ 3.5 Å, X–H···O ≥ 90°).
   Methyl and NH₃⁺ protons carry their group's average, one row per proton as BMRB lists them.
   The ring-current calibrations: Case 1995 (the default), SHIFTX 2003 (from its source code) and
   Christensen 2010 (a thesis). The electric-field sets: Case 1995 (C–H, fitted with its ring
@@ -471,11 +473,13 @@ hydrogens standing in for Reduce's.
   nucleic-acid bases and aromatic ligands are missing, and their ring currents can be several ppm:
   for heme proteins, nucleic-acid complexes and ligand-binding sites the stored factors are
   incomplete. *(planned)*
-- The proton's own residue's rings are left out (so the ring current an aromatic side chain puts
-  on its own HA, HB and amide proton, which changes with χ1 and χ2, is not there). That is right
-  when the reference being subtracted already contains the residue's average own-ring effect
-  (random-coil or per-residue statistics), and wrong for an absolute prediction. *(planned: stored
-  apart)*
+- The proton's own residue's rings and charges are left out of the totals and the calibrations
+  (so the ring current an aromatic side chain puts on its own HA, HB and amide proton, which
+  changes with χ1 and χ2, is not in `delta_rc_*`). That is right when the reference being
+  subtracted already contains the residue's average own-ring effect (random-coil or per-residue
+  statistics), and wrong for an absolute prediction. They are stored apart (`g_<ring>_own`,
+  `e_bond_own`; `delta_rc_own`, `delta_el_own` in `proton_shift_terms`), to add knowingly: no
+  calibration was fitted with them, and the own field leaves out only the atoms within two bonds.
 - The three calibrations disagree substantially (His intensity 0.43 in SHIFTX, 1.35 in Case 1995),
   and none distinguishes neutral from protonated His in the stored rows. Case 1995, the default,
   was fitted to DFT shieldings of a methane probe together with an electric-field term, and is

@@ -961,8 +961,9 @@ The user's decisions on SCIENCE.md's improvements (2026-12-21), none started yet
       with a flag beyond a threshold; deposited values unchanged.
 - [ ] (F) Measured order parameters (NMR-STAR `Order_param`) as a table in the BMRB step, mapped
       to PDB residues like the shifts.
-- [ ] (E) The own residue's ring-current and field contributions as separate columns; the totals
-      unchanged.
+- [x] (E) The own residue's ring-current and field contributions as separate columns
+      (`proton_terms.g_<ring>_own`, `e_bond_own`: charges beyond two bonds, bonds by distance;
+      `proton_shift_terms.delta_rc_own`, `delta_el_own`); the totals unchanged. Needs a re-ingest.
 
 Open after the first run (QUESTIONS.md):
 
