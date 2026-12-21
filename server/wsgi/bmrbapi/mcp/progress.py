@@ -65,8 +65,6 @@ TOOLS = [
 ]
 
 CHANGES = [
-    ('2026-12-21', 'The tools as plain HTTP endpoints, for scripts and notebooks, move from /v2/beta/<tool> to '
-                   '/v2/tools/<tool>. Like the MCP server, they are still in beta.'),
     ('2026-12-11', 'query_structure_geometry covers much more: contacts of every kind, side chains, NMR '
                    'ensembles and restraints, and BMRB shifts joined to structures, with random-coil values and '
                    'ring-current and electric-field shifts predicted from the structure.'),

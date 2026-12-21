@@ -13,9 +13,6 @@ are generated from the MCP server's list of tools, so the two can't drift apart.
 :::{note}
 **Beta:** like the MCP server, these endpoints may change, or be renamed, without a new API version. If
 you build something on them, expect to adjust it.
-
-Until December 2026 they were served at `/v2/beta/<tool name>`. That path is no longer served: change
-`beta` to `tools` in your URLs.
 :::
 
 ## Discovering the tools

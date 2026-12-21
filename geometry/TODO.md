@@ -1067,6 +1067,10 @@ the README); the RCSB 3D Motif Search pointer; `views/reboxitory.py` removed; th
 cluster30 sets and `release_info` described in the structure tools. Open: keeping the tool
 descriptions current as other workstreams add tables (below).
 
+Since 2026-12-21 (cb7c4d1) the endpoints are `/tools/<name>`, not `/beta/<name>`, documented in
+`docs/mcp/http.md` (Read the Docs); `documentation/beta.md` is gone. `/beta` was never publicised,
+so no note about the old path is kept anywhere. The `/beta` below is this section's history.
+
 - [x] Every MCP tool also as a REST endpoint under `/beta/` for people and agents without an MCP
       client: generated from the MCP tool registry (same name, same JSON input schema and
       validation, same result with provenance), so the two can't drift apart.
