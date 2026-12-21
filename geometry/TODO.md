@@ -945,6 +945,33 @@ Found by running the questions against the live release (20261211T131128Z), 2026
       `get_table_names` binds the query and fails on it. The tables now come from the parsed
       query (`json_serialize_sql`).
 
+The user's decisions on SCIENCE.md's improvements (2026-12-21), none started yet:
+
+- [ ] (E) Assemblies: keep the first assembly; document it (no code change).
+- [ ] (E) Ring currents from heme (Case 1995 intensity, already checked) and DNA/RNA bases; flag
+      protons near aromatic ligands that aren't perceived.
+- [ ] (C) C-H...pi contacts, Brandl et al. 2001 criteria (check against the paper), as a new
+      `interactions` kind at loose cutoffs.
+- [ ] (G) `bond_order`: a second S² column without self-pairs, next to `s2`.
+- [ ] (F) Random coil: Schwarzinger et al. 2001 as a second source (table and neighbour
+      corrections, checked against the paper); POTENCI after a licence check and reproducing its
+      published examples.
+- [ ] (F) Referencing: the API's PANAV offsets per shift list and nucleus in `bmrb_shift_lists`,
+      with a flag beyond a threshold; deposited values unchanged.
+- [ ] (F) Measured order parameters (NMR-STAR `Order_param`) as a table in the BMRB step, mapped
+      to PDB residues like the shifts.
+- [ ] (E) The own residue's ring-current and field contributions as separate columns; the totals
+      unchanged.
+
+Open after the first run (QUESTIONS.md):
+
+- [ ] (I) Reduce's His tautomers don't track the solution state (27 % the same in every model;
+      13C the same for HID/HIE/HIP). Say so in the tool notes, or drop the state from the
+      advertised uses.
+- [ ] (E) Question R: the predicted HD1/HD2 ring-current difference doesn't correlate with the
+      observed split (790 split rings, r = 0.01), though HA ring currents track the observed shifts.
+      Check side naming between BMRB and Reduce, rings defined in NMR models, and other terms.
+
 [SCIENCE.md](SCIENCE.md) summarises the caveats and recommends changes, in priority order;
 [QUESTIONS.md](QUESTIONS.md) has the users' questions as asked, with what limits each.
 SCIENCE.md's recommendations are proposals, not yet agreed with the user.
