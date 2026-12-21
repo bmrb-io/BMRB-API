@@ -952,7 +952,8 @@ The user's decisions on SCIENCE.md's improvements (2026-12-21), none started yet
       protons near aromatic ligands that aren't perceived.
 - [ ] (C) C-H...pi contacts, Brandl et al. 2001 criteria (check against the paper), as a new
       `interactions` kind at loose cutoffs.
-- [ ] (G) `bond_order`: a second S² column without self-pairs, next to `s2`.
+- [x] (G) `bond_order.s2_distinct`: S² over pairs of different models, next to `s2` (needs a
+      re-ingest: the PIPELINE_VERSION bump at merge).
 - [ ] (F) Random coil: Schwarzinger et al. 2001 as a second source (table and neighbour
       corrections, checked against the paper); POTENCI after a licence check and reproducing its
       published examples.

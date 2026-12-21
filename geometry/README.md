@@ -542,9 +542,10 @@ hydrogens standing in for Reduce's.
 
 - `bond_order.s2`, `s_phi`/`s_psi` and the RMSFs measure the spread of the deposited models, which
   reflects restraint density and the refinement protocol at least as much as motion. They are not
-  relaxation order parameters, their floor is about 1/N for N models, and depositors choose which
-  and how many models to deposit. Compare like with like. *(planned: an S² without self-pairs;
-  BMRB's measured order parameters)*
+  relaxation order parameters, and depositors choose which and how many models to deposit. `s2`
+  has a floor of about 1/N for N models (each model paired with itself counts);
+  `s2_distinct` leaves those pairs out (about 0 for random orientations). Compare like with
+  like. *(planned: BMRB's measured order parameters)*
 - Models are superposed chain by chain, so motion of one chain or domain against another is
   removed between chains but not between domains of one chain: a two-domain protein with a
   flexible linker has large RMSFs in whichever domain the core fit does not favour.

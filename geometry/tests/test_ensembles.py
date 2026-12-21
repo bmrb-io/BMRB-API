@@ -56,6 +56,22 @@ def test_s2_limits():
     assert np.mean(values) == pytest.approx(1 / 20, abs=0.01)
 
 
+def test_s2_over_distinct_pairs():
+    """ Against the mean of P2(u_m . u_n) over pairs of different models, computed directly. """
+
+    rng = np.random.default_rng(11)
+    for n, spread in ((5, 0.3), (20, 1.0), (10, 0.05)):
+        u = ensembles._unit(np.array([0.1, 0.7, -0.4]) + spread * rng.normal(size=(n, 3)))
+        cos = u @ u.T
+        p2 = 1.5 * cos ** 2 - 0.5
+        direct = (p2.sum() - n) / (n * (n - 1))
+        assert ensembles.distinct_pairs_s2(ensembles.ensemble_s2(u), n) == pytest.approx(direct, abs=1e-12)
+    # Random orientations: about 0 whatever the number of models
+    values = [ensembles.distinct_pairs_s2(ensembles.ensemble_s2(ensembles._unit(rng.normal(size=(20, 3)))), 20)
+              for _ in range(300)]
+    assert np.mean(values) == pytest.approx(0, abs=0.01)
+
+
 def test_angular_order():
     angles = np.array([[60.0, 0.0, 10.0], [60.0, 180.0, np.nan], [60.0, 90.0, np.nan]])
     s = ensembles.angular_order(angles)
@@ -93,6 +109,7 @@ def test_ubiquitin_bond_order(ubiquitin):
     for r in ubiquitin['bond_order']:
         kinds.setdefault(r['kind'], []).append(r)
         assert 0 <= r['s2'] <= 1 + 1e-6 and r['n_models'] == 10
+        assert r['s2_distinct'] == pytest.approx((10 * r['s2'] - 1) / 9) and r['s2_distinct'] <= r['s2'] + 1e-9
     # N-H: not Met1 (no previous residue), not Pro19, Pro37, Pro38
     assert len(kinds['N-H']) == 72 and (19, 'N-H') not in vectors
     # CA-HA: every residue but the six Gly (10, 35, 47, 53, 75, 76)

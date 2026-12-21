@@ -96,7 +96,7 @@ TABLES = {
                        '2008, Science 320:1471, supplement, there in spherical harmonics). This is the spread of the '
                        'deposited models, NOT a measured order parameter (BMRB has those: the order parameter '
                        'saveframes, through query_nmrstar), and with N models it cannot fall much below 1/N (random '
-                       'orientations give about 1/N, not 0), so compare entries with similar numbers of models. ' +
+                       'orientations give about 1/N, not 0): s2_distinct leaves out the self-pairs. ' +
                        _SOURCES + ' Vectors with a hydrogen are derived from the heavy atoms in each model: N-H along '
                        'the bisector of C(i-1)-N-CA, pointing away from both (not Pro, not where the previous residue '
                        'is not bonded); Trp NE1-HE1 along the bisector of CD1-NE1-CE2; CA-HA opposite the sum of the '
@@ -110,7 +110,12 @@ TABLES = {
             ('kind', S, '"N-H" (backbone), "sidechain N-H" (Trp NE1-HE1), "CA-HA", "CA-CB" (every residue with a '
                         'CB but Ala, whose CA-CB is its methyl axis), or "methyl" (a methyl symmetry axis).'),
             ('n_models', I, 'Models the vector is defined in (its atoms modeled).'),
-            ('s2', F, 'Order parameter S² of the vector\'s orientation across those models, 0 to 1.'),
+            ('s2', F, 'Order parameter S² of the vector\'s orientation across those models, 0 to 1. Over every '
+                      'pair of models, each model with itself included, so it cannot fall much below 1/n_models.'),
+            ('s2_distinct', F, 'The same over pairs of different models only: (n_models * s2 - 1) / (n_models - 1), '
+                               'since a model paired with itself contributes 1. Random orientations give about 0 '
+                               'whatever the number of models (it can go slightly negative), so entries with '
+                               'different numbers of models compare more fairly.'),
         ],
     },
     'backbone': {
@@ -176,6 +181,13 @@ def ensemble_s2(vectors: np.ndarray) -> float:
 
     second = np.einsum('mi,mj->ij', vectors, vectors) / len(vectors)
     return float(1.5 * (second ** 2).sum() - 0.5)
+
+
+def distinct_pairs_s2(s2: float, n_models: int) -> float:
+    """ S² over pairs of different models, from S² over all pairs (self-pairs included): the
+    all-pairs mean of P2(u_m . u_n) is (n + n(n-1) S2') / n^2, P2(1) being 1 for each self-pair. """
+
+    return (n_models * s2 - 1) / (n_models - 1)
 
 
 def angular_order(angles_deg: np.ndarray) -> np.ndarray:
@@ -376,6 +388,7 @@ def chain_rows(pdb_id: str, chain: _Chain) -> tuple[list, list]:
             continue
         bond_rows.append(dict(pdb_id=pdb_id, **chain.residues[i][0], vector=vector, kind=kind,
                               n_models=int(defined.sum()), s2=ensemble_s2(values[defined])))
+        bond_rows[-1]['s2_distinct'] = distinct_pairs_s2(bond_rows[-1]['s2'], bond_rows[-1]['n_models'])
     return residue_rows, bond_rows
 
 
