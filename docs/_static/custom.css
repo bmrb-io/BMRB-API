@@ -1,0 +1,10 @@
+/* The MCP tool reference: wide argument tables, and the JSON schemas folded away */
+table.mcp-arguments { width: 100%; }
+table.mcp-arguments td { vertical-align: top; }
+table.mcp-arguments td p { margin: 0.2em 0; }
+table.mcp-arguments td ul { margin: 0.2em 0 0.2em 1em; }
+details.mcp-schema { margin: 1em 0 2em; }
+details.mcp-schema summary { cursor: pointer; font-weight: 600; }
+
+/* The server's instructions are long lines of prose: wrap them */
+.mcp-instructions pre { white-space: pre-wrap; }
