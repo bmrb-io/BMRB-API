@@ -56,14 +56,37 @@ temperature and pH (temperature_corrected, ph_corrected false). Hβ values of [3
 one is state "oxidized". Pro: trans is the reference, cis is state "cis" (C' not determined). The
 NMRView implementation of [4] corrects HA only for aromatic neighbours; eq. 5 is applied here to
 every corrected atom alike.
+
+A third source (user, 2026-12-21), "Nielsen & Mulder 2018 (POTENCI)": POTENCI's own program
+(reboxitory/vendor/potenci.py, MIT, unchanged; run by _potenci.py), not a table copied by hand:
+  [5] Nielsen JT, Mulder FAA (2018) POTENCI: prediction of temperature, neighbor and pH-corrected
+      chemical shifts for intrinsically disordered proteins. J Biomol NMR 70:141-165.
+      doi:10.1007/s10858-018-0166-5
+Its prediction is not a lookup: besides the central shifts (298 K, pH 7), the four neighbour
+corrections and linear temperature coefficients, it adds corrections for pairs of residue classes
+(Gly, Pro, aromatic, aliphatic, positive, negative, polar) at the neighbour positions, corrections
+next to the chain ends, and pH corrections from pKa values it predicts for the whole sequence at
+the list's temperature and ionic strength (pepKalc's model). So it runs once per shift list and
+protein (potenci_lists, potenci_random_coil), and shift_random_coil takes its values from there.
+Its central shifts, neighbour corrections and temperature coefficients are also loaded into
+random_coil_shifts and random_coil_corrections, for reference only. The program's tables are the
+same in all three releases (2019's potenci1_2.py and potenci1_3.py, 2026's potenci.py3), but its
+central shifts differ from the paper's Table 2 by up to 0.18 ppm (Asp N; C' 0.15, CA 0.10, CB 0.03,
+HA 0.02, HN 0.01): the program's are used, as every POTENCI user gets them. Its temperature
+coefficients are Kjaergaard et al.'s, as the paper says, rounded to 0.1 ppb/K, except His C', HN
+and HA (3.1, -7.8 and 0.4 against -8.3, -8.3 and -0.93 here).
 """
 
 import logging
+import multiprocessing
+from concurrent.futures import ProcessPoolExecutor
 
 import pyarrow as pa
 
-from reboxitory.columns import B, D, I, S
+from reboxitory.columns import B, D, I, LS, S
 from reboxitory.stages import ReleaseStep
+from reboxitory.stages import _potenci
+from reboxitory.vendor import POTENCI_CITATION, POTENCI_COMMIT
 
 logger = logging.getLogger(__name__)
 
@@ -197,8 +220,15 @@ SCHWARZINGER_CITATION = ('Schwarzinger S, Kroon GJA, Foss TR, Wright PE, Dyson H
                          '(2001) J Am Chem Soc 123:2970-2978, doi:10.1021/ja003760i, Tables 1-5 and eq. 5')
 SCHWARZINGER_TEMPERATURE_K = 293.15
 SCHWARZINGER_PH = 2.3
-SOURCES = (SOURCE, SCHWARZINGER_SOURCE)
+POTENCI_SOURCE = 'Nielsen & Mulder 2018 (POTENCI)'
+# The sources shift_random_coil computes from the tables; POTENCI's values come from its program
+TABLE_SOURCES = (SOURCE, SCHWARZINGER_SOURCE)
+SOURCES = TABLE_SOURCES + (POTENCI_SOURCE,)
 DEFAULT_SOURCE = SOURCE
+# Ionic strength for POTENCI when a list has none usable, M (its pKa model's default, Ion=0.1)
+POTENCI_DEFAULT_IONIC_STRENGTH = 0.1
+POTENCI_IONIC_UNITS = {'M': 1.0, 'mM': 1e-3}
+POTENCI_MAX_IONIC_STRENGTH = 5.0  # M; above it the deposited unit is taken to be wrong
 
 # [3] Table 1, verbatim: HN, HA, HB1, HB2, N, CA, CB, C' ("-": none, "n.d.": not determined)
 SCHWARZINGER_2000_TABLE_1 = """
@@ -402,12 +432,15 @@ TABLES = {
                        'for Asp, Glu and His the protonated and deprotonated values (state) and the acid constant '
                        'to mix them by pH; %s. "%s" (Ac-GGXGG-NH2 in 8 M urea, pH 2.3, 20 °C): no temperature or '
                        'pH dependence; Cys reduced as the reference and "oxidized" (disulfide), Pro trans as the '
-                       'reference and "cis"; %s. For Gly, HA is one value for both HA2 and HA3. Neighbour '
-                       'corrections: random_coil_corrections; applied to every BMRB backbone shift: '
-                       'shift_random_coil.' % (SOURCE, CITATION, SCHWARZINGER_SOURCE, SCHWARZINGER_CITATION),
+                       'reference and "cis"; %s. "%s" (298 K, pH 7): POTENCI\'s central shifts and temperature '
+                       'coefficients, for reference: its predictions also need terms these tables can\'t hold, so '
+                       'shift_random_coil takes them from potenci_random_coil; %s. For Gly, HA is one value for both '
+                       'HA2 and HA3. Neighbour corrections: random_coil_corrections; applied to every BMRB backbone '
+                       'shift: shift_random_coil.' % (SOURCE, CITATION, SCHWARZINGER_SOURCE, SCHWARZINGER_CITATION,
+                                                      POTENCI_SOURCE, POTENCI_CITATION),
         'order': 'source, comp_id, atom_id, state',
         'columns': [
-            ('source', S, 'The table, as a short citation ("%s" or "%s"); the full citations are in this '
+            ('source', S, 'The table, as a short citation ("%s", "%s" or "%s"); the full citations are in this '
                           'description.' % SOURCES),
             ('comp_id', S, 'Residue, such as "ALA".'),
             ('atom_id', S, 'Atom (BMRB name): CA, CB, C (carbonyl), N, H (amide), HA.'),
@@ -430,7 +463,9 @@ TABLES = {
                        '-1, +1, +2; none past a chain end). applies_to "GLY" rows (Kjaergaard & Poulsen only) are '
                        'used instead of "ALL" rows for Gly CA, C and N (glycine-specific corrections); "ALL" rows '
                        'for everything else. Schwarzinger\'s A, B, C, D are the offsets +2, +1, -1, -2, for HA, CA, '
-                       'H, N and C (none for CB). Sources: see random_coil_shifts.',
+                       'H, N and C (none for CB). "%s": POTENCI\'s four neighbour corrections, for reference only; '
+                       'its residue-class pair, chain-end and pH corrections are applied by its program '
+                       '(potenci_random_coil). Sources: see random_coil_shifts.' % POTENCI_SOURCE,
         'order': 'source, applies_to, atom_id, neighbor_offset, neighbor_comp_id',
         'columns': [
             ('source', S, 'The table, as a short citation.'),
@@ -448,7 +483,10 @@ TABLES = {
                        'random_coil_shifts and '
                        'random_coil_corrections, the neighbours taken from bmrb_sequences, at the shift list\'s '
                        'temperature and pH (bmrb_shift_lists) where known. delta = value - rc_value is the '
-                       'secondary shift; small |delta| over most of an entity suggests disorder. ' + DUPLICATES + '.',
+                       'secondary shift; small |delta| over most of an entity suggests disorder. "%s" rows come '
+                       'from potenci_random_coil (POTENCI run on the list\'s sequence and conditions; none for the '
+                       'first and last residue of a sequence, or for sequences under five residues: '
+                       'potenci_lists says why). ' % POTENCI_SOURCE + DUPLICATES + '.',
         'order': 'entry_id, assigned_chem_shift_list_id, entity_assembly_id, comp_index_id, atom_id, source',
         'columns': [
             ('entry_id', S, 'BMRB entry ID.'),
@@ -462,17 +500,63 @@ TABLES = {
             ('source', S, 'The random-coil table (random_coil_shifts.source).'),
             ('is_default', B, 'The default source ("%s").' % DEFAULT_SOURCE),
             ('rc_sequence', D, 'Random-coil shift with the neighbour corrections, at the table\'s reference '
-                               'temperature and pH, ppm.'),
+                               'temperature and pH, ppm (POTENCI: its prediction at 298 K, pH 7, with every '
+                               'sequence correction).'),
             ('rc_value', D, 'rc_sequence corrected to the shift list\'s temperature (when known and not flagged, '
                             'and the source has coefficients) and, for Asp, Glu and His, its pH (when known and '
                             'the source has protonation states), ppm.'),
             ('delta', D, 'value - rc_value, ppm.'),
             ('temperature_corrected', B, 'rc_value includes the temperature correction.'),
             ('ph_corrected', B, 'rc_value is mixed from the protonated and deprotonated values at the list\'s pH '
-                                '(Asp, Glu, His).'),
+                                '(Asp, Glu, His); for POTENCI, the list\'s pH is known and POTENCI applied its pH '
+                                'correction (to the titratable residues and their neighbours; nothing at pH 7).'),
             ('neighbors_standard', B, 'Every residue within two positions is one of the 20 standard ones (or a '
                                       'chain end); when false, the non-standard neighbours\' corrections are left '
                                       'out.'),
+        ],
+    },
+    'potenci_lists': {
+        'description': 'One row per BMRB shift list and protein entity with backbone shifts: whether POTENCI (%s; '
+                       'its program, commit %s) ran on the entity\'s sequence (bmrb_sequences) under the list\'s '
+                       'conditions, and the conditions it was given. Residues other than the 20 standard ones go in '
+                       'as "X": no prediction for them, and as neighbours no correction.'
+                       % (POTENCI_CITATION, POTENCI_COMMIT),
+        'order': 'entry_id, assigned_chem_shift_list_id, entity_id',
+        'columns': [
+            ('entry_id', S, 'BMRB entry ID.'),
+            ('assigned_chem_shift_list_id', I, 'Assigned_chem_shift_list_ID.'),
+            ('entity_id', S, 'BMRB entity ID.'),
+            ('status', S, '"ok", "too short" (under five residues), "no sequence" or "failed: ..." (the error).'),
+            ('n_residues', I, 'Length of the sequence given to POTENCI.'),
+            ('n_predicted', I, 'Residues POTENCI gave shifts for (not the first and last, nor "X").'),
+            ('temperature_k', D, 'Temperature given to POTENCI, K: the list\'s, or 298 when unknown or flagged.'),
+            ('temperature_corrected', B, 'The list\'s temperature was used.'),
+            ('ph', D, 'pH given to POTENCI (bmrb_shift_lists.ph, the H2O equivalent); null when unknown (no pH '
+                      'correction: pH 7 values).'),
+            ('ph_corrected', B, 'The list\'s pH was used.'),
+            ('ionic_strength_m', D, 'Ionic strength given to POTENCI, M.'),
+            ('ionic_strength_assumed', B, 'The list has none usable (none, a unit other than M or mM, or above %g M '
+                                          'once converted): %g M, POTENCI\'s default.'
+                                          % (POTENCI_MAX_IONIC_STRENGTH, POTENCI_DEFAULT_IONIC_STRENGTH)),
+            ('nonstandard', LS, 'Residue codes given to POTENCI as "X".'),
+        ],
+    },
+    'potenci_random_coil': {
+        'description': 'POTENCI\'s random-coil shifts per residue and backbone atom (CA, CB, C, N, H, HA; Gly HA is '
+                       'the mean of HA2 and HA3) for each list and entity of potenci_lists with status "ok". '
+                       'shift_random_coil joins them to the shifts as source "%s".' % POTENCI_SOURCE,
+        'order': 'entry_id, assigned_chem_shift_list_id, entity_id, comp_index_id, atom_id',
+        'columns': [
+            ('entry_id', S, 'BMRB entry ID.'),
+            ('assigned_chem_shift_list_id', I, 'Assigned_chem_shift_list_ID.'),
+            ('entity_id', S, 'BMRB entity ID.'),
+            ('comp_index_id', I, 'BMRB residue number.'),
+            ('comp_id', S, 'Residue.'),
+            ('atom_id', S, 'Atom: CA, CB, C, N, H, HA.'),
+            ('rc_sequence', D, 'POTENCI at 298 K and pH 7, ppm.'),
+            ('rc_value', D, 'POTENCI at the conditions of potenci_lists, ppm.'),
+            ('neighbors_standard', B, 'Every residue within two positions is one of the 20 standard ones (or a '
+                                      'chain end).'),
         ],
     },
     'shift_statistics': {
@@ -542,7 +626,7 @@ TABLES = {
     },
 }
 
-PARAMETERS = {'random_coil': list(SOURCES), 'default_random_coil': DEFAULT_SOURCE}
+PARAMETERS = {'random_coil': list(SOURCES), 'default_random_coil': DEFAULT_SOURCE, 'potenci': POTENCI_COMMIT}
 
 
 def random_coil_rows() -> tuple[list, list]:
@@ -584,7 +668,98 @@ def random_coil_rows() -> tuple[list, list]:
                 corrections.append({'source': SCHWARZINGER_SOURCE, 'applies_to': 'ALL', 'atom_id': atom,
                                     'neighbor_offset': SCHWARZINGER_OFFSETS[letter], 'neighbor_comp_id': comp,
                                     'correction': correction})
+    potenci = _potenci.tables()
+    for comp, values in potenci['central'].items():
+        for atom, value in values.items():
+            shifts.append({'source': POTENCI_SOURCE, 'comp_id': comp, 'atom_id': atom, 'state': 'reference',
+                           'value': value, 'temperature_coefficient': potenci['temperature'][comp].get(atom),
+                           'ka': None, 'reference_temperature_k': _potenci.REFERENCE_TEMPERATURE_K,
+                           'reference_ph': _potenci.REFERENCE_PH})
+    for comp, atoms in potenci['neighbours'].items():
+        for atom, by_offset in atoms.items():
+            for offset, correction in by_offset.items():
+                corrections.append({'source': POTENCI_SOURCE, 'applies_to': 'ALL', 'atom_id': atom,
+                                    'neighbor_offset': offset, 'neighbor_comp_id': comp, 'correction': correction})
     return shifts, corrections
+
+
+def potenci_conditions(temperature_k, temperature_flag, ph, ionic_strength, units) -> dict:
+    """ What POTENCI is given for one shift list, from its bmrb_shift_lists row. """
+
+    use_temperature = temperature_k is not None and temperature_flag is None
+    factor = POTENCI_IONIC_UNITS.get((units or '').strip())
+    molar = ionic_strength * factor if factor is not None and ionic_strength is not None else None
+    usable = molar is not None and 0 <= molar <= POTENCI_MAX_IONIC_STRENGTH
+    return dict(temperature_k=float(temperature_k) if use_temperature else _potenci.REFERENCE_TEMPERATURE_K,
+                temperature_corrected=use_temperature, ph=float(ph) if ph is not None else None,
+                ph_corrected=ph is not None,
+                ionic_strength_m=float(molar) if usable else POTENCI_DEFAULT_IONIC_STRENGTH,
+                ionic_strength_assumed=not usable)
+
+
+def potenci_rows(con, workers: int) -> tuple[list, list]:
+    """ The potenci_lists and potenci_random_coil rows: POTENCI on every (list, protein entity) with
+    backbone shifts, one run per distinct sequence, temperature and ionic strength (its pKa step, the
+    slow part, is shared by every pH), in `workers` processes. """
+
+    standard = ', '.join("'%s'" % c for c in RC_ORDER)
+    pairs = con.execute("""
+SELECT DISTINCT s.entry_id, s.assigned_chem_shift_list_id, s.entity_id, l.temperature_k, l.temperature_flag, l.ph,
+       l.ionic_strength, l.ionic_strength_units
+FROM bmrb_shifts AS s
+LEFT JOIN bmrb_shift_lists AS l USING (entry_id, assigned_chem_shift_list_id)
+WHERE s.atom_id IN ('CA', 'CB', 'C', 'N', 'H', 'HA', 'HA2', 'HA3') AND s.comp_id IN (%s)
+ORDER BY ALL""" % standard).fetchall()
+    sequences = {}
+    for entry_id, entity_id, index, comp in con.execute(
+            'SELECT entry_id, entity_id, comp_index_id, comp_id FROM bmrb_sequences '
+            'ORDER BY entry_id, entity_id, comp_index_id').fetchall():
+        sequences.setdefault((entry_id, entity_id), []).append((index, comp))
+
+    lists, jobs = [], {}
+    for entry_id, list_id, entity_id, temperature_k, flag, ph, ionic, units in pairs:
+        sequence = sequences.get((entry_id, entity_id), [])
+        conditions = potenci_conditions(temperature_k, flag, ph, ionic, units)
+        seq = _potenci.sequence_string([comp for _, comp in sequence])
+        row = dict(entry_id=entry_id, assigned_chem_shift_list_id=list_id, entity_id=entity_id,
+                   status='no sequence' if not sequence else None, n_residues=len(sequence), n_predicted=0,
+                   nonstandard=sorted({c for _, c in sequence if c not in _potenci.ONE_LETTER}), **conditions)
+        lists.append((row, sequence, seq))
+        if sequence:
+            key = (seq, conditions['temperature_k'], conditions['ionic_strength_m'])
+            jobs.setdefault(key, set()).add(conditions['ph'])
+    job_list = [(seq, t, ion, sorted(phs, key=lambda p: (p is None, p))) for (seq, t, ion), phs in jobs.items()]
+    results = {}
+    if workers > 1 and len(job_list) > 1:
+        with ProcessPoolExecutor(max_workers=workers, mp_context=multiprocessing.get_context('spawn')) as pool:
+            for job, status, by_ph, reference in pool.map(_potenci.run_job, job_list, chunksize=4):
+                results[job[:3]] = (status, by_ph, reference)
+    else:
+        for job in job_list:
+            job, status, by_ph, reference = _potenci.run_job(job)
+            results[job[:3]] = (status, by_ph, reference)
+
+    shifts = []
+    for row, sequence, seq in lists:
+        if row['status'] is not None:
+            continue
+        status, by_ph, reference = results[(seq, row['temperature_k'], row['ionic_strength_m'])]
+        row['status'] = status
+        if status != 'ok':
+            continue
+        predicted = by_ph[row['ph']]
+        standard_at = [comp in _potenci.ONE_LETTER for _, comp in sequence]
+        done = set()
+        for (position, atom), value in sorted(predicted.items()):
+            index, comp = sequence[position - 1]
+            window = standard_at[max(0, position - 3):position + 2]
+            shifts.append(dict(entry_id=row['entry_id'], assigned_chem_shift_list_id=row['assigned_chem_shift_list_id'],
+                               entity_id=row['entity_id'], comp_index_id=index, comp_id=comp, atom_id=atom,
+                               rc_sequence=reference.get((position, atom)), rc_value=value,
+                               neighbors_standard=all(window)))
+            done.add(position)
+        row['n_predicted'] = len(done)
+    return [row for row, _, _ in lists], shifts
 
 
 # One value per atom, shift list and assembly copy; conflicting duplicates are marked
@@ -601,7 +776,8 @@ WITH atoms AS ({atoms}),
 shifts AS (
   SELECT a.*, src.source,
          CASE WHEN a.comp_id = 'GLY' AND a.atom_id IN ('HA2', 'HA3') THEN 'HA' ELSE a.atom_id END AS rc_atom
-  FROM atoms AS a CROSS JOIN (SELECT DISTINCT source FROM random_coil_shifts) AS src WHERE NOT a.conflicting
+  FROM atoms AS a CROSS JOIN (SELECT DISTINCT source FROM random_coil_shifts WHERE source IN ({sources})) AS src
+  WHERE NOT a.conflicting
 ),
 neighbors AS (
   SELECT s.source, s.entry_id, s.assigned_chem_shift_list_id, s.entity_assembly_id, s.entity_id, s.comp_index_id,
@@ -639,14 +815,33 @@ valued AS (
    AND d.state = 'deprotonated'
   LEFT JOIN bmrb_shift_lists AS l
          ON l.entry_id = s.entry_id AND l.assigned_chem_shift_list_id = s.assigned_chem_shift_list_id
+),
+from_tables AS (
+  SELECT entry_id, assigned_chem_shift_list_id, entity_assembly_id, entity_id, comp_index_id, comp_id, atom_id, value,
+         source, source = ? AS is_default, rc_sequence,
+         CASE WHEN ph_known THEN rc_ph ELSE rc_sequence END
+             + CASE WHEN temperature_known THEN temperature_correction ELSE 0 END AS rc_value,
+         value - rc_value AS delta, temperature_known AS temperature_corrected, ph_known AS ph_corrected,
+         neighbors_standard
+  FROM valued
+),
+from_potenci AS (
+  SELECT a.entry_id, a.assigned_chem_shift_list_id, a.entity_assembly_id, a.entity_id, a.comp_index_id, a.comp_id,
+         a.atom_id, a.value, ? AS source, source = ? AS is_default, p.rc_sequence, p.rc_value,
+         a.value - p.rc_value AS delta, pl.temperature_corrected, pl.ph_corrected, p.neighbors_standard
+  FROM atoms AS a
+  JOIN potenci_random_coil AS p
+    ON p.entry_id = a.entry_id AND p.assigned_chem_shift_list_id = a.assigned_chem_shift_list_id
+   AND p.entity_id = a.entity_id AND p.comp_index_id = a.comp_index_id AND p.comp_id = a.comp_id
+   AND p.atom_id = CASE WHEN a.comp_id = 'GLY' AND a.atom_id IN ('HA2', 'HA3') THEN 'HA' ELSE a.atom_id END
+  JOIN potenci_lists AS pl
+    ON pl.entry_id = a.entry_id AND pl.assigned_chem_shift_list_id = a.assigned_chem_shift_list_id
+   AND pl.entity_id = a.entity_id
+  WHERE NOT a.conflicting
 )
-SELECT entry_id, assigned_chem_shift_list_id, entity_assembly_id, entity_id, comp_index_id, comp_id, atom_id, value,
-       source, source = ? AS is_default, rc_sequence,
-       CASE WHEN ph_known THEN rc_ph ELSE rc_sequence END
-           + CASE WHEN temperature_known THEN temperature_correction ELSE 0 END AS rc_value,
-       value - rc_value AS delta, temperature_known AS temperature_corrected, ph_known AS ph_corrected,
-       neighbors_standard
-FROM valued
+SELECT * FROM from_tables
+UNION ALL
+SELECT * FROM from_potenci
 ORDER BY entry_id, assigned_chem_shift_list_id, entity_assembly_id, comp_index_id, atom_id, source"""
 
 SHIFT_STATISTICS_SQL = """
@@ -724,12 +919,24 @@ def run(context) -> None:
     rc_atoms = "WHERE atom_id IN ('CA', 'CB', 'C', 'N', 'H', 'HA', 'HA2', 'HA3') AND comp_id IN (%s)" \
                % ', '.join("'%s'" % c for c in RC_ORDER)
     standard = ', '.join("'%s'" % c for c in RC_ORDER)
-    con.execute(SHIFT_RANDOM_COIL_SQL.format(atoms=ATOMS_SQL.format(where=rc_atoms), standard=standard),
-                [DEFAULT_SOURCE])
+    workers = getattr(context.settings, 'workers', 1) or 1
+    potenci_lists, potenci_shifts = potenci_rows(con, workers)
+    _create(con, 'potenci_lists', potenci_lists)
+    _create(con, 'potenci_random_coil', potenci_shifts)
+    statuses = {}
+    for row in potenci_lists:
+        statuses[row['status'].split(':')[0]] = statuses.get(row['status'].split(':')[0], 0) + 1
+    logger.info('POTENCI: %d lists and entities, %s', len(potenci_lists), statuses)
+    sources = ', '.join("'%s'" % source for source in TABLE_SOURCES)
+    con.execute(SHIFT_RANDOM_COIL_SQL.format(atoms=ATOMS_SQL.format(where=rc_atoms), standard=standard,
+                                             sources=sources),
+                [DEFAULT_SOURCE, POTENCI_SOURCE, DEFAULT_SOURCE])
     con.execute(SHIFT_STATISTICS_SQL)
     con.execute(SHIFT_PAIRS_SQL)
-    context.info['reference_shifts'] = {'random_coil': {SOURCE: CITATION, SCHWARZINGER_SOURCE: SCHWARZINGER_CITATION},
-                                        'default_random_coil': DEFAULT_SOURCE}
+    context.info['reference_shifts'] = {'random_coil': {SOURCE: CITATION, SCHWARZINGER_SOURCE: SCHWARZINGER_CITATION,
+                                                        POTENCI_SOURCE: POTENCI_CITATION},
+                                        'default_random_coil': DEFAULT_SOURCE,
+                                        'potenci': {'commit': POTENCI_COMMIT, 'statuses': statuses}}
 
 
 STEP = ReleaseStep(name='reference_shifts', tables=TABLES, run=run, enabled=ENABLED, parameters=PARAMETERS)

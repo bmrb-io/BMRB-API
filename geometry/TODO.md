@@ -86,7 +86,7 @@ with E^2 terms (E); Markley 1998 pseudo-atoms (H). Every paper asked for is in h
       S²' = (N·S² − 1)/(N − 1): `s2_distinct` (2026-12-21).
 - [x] (F) Random-coil set Schwarzinger 2000/2001 beside Kjaergaard & Poulsen (2026-12-21): every
       constant checked against the papers; `shift_random_coil` has a row per source (`is_default`).
-- [ ] (F) POTENCI (nielsen2018.pdf) as a third source. Licence checked 2026-12-21: MIT since the
+- [x] (F) POTENCI (nielsen2018.pdf) as a third source (2026-12-21). Licence checked: MIT since the
       repository's first commit (github.com/protein-nmr/POTENCI, LICENSE "Copyright (c) 2019
       protein-nmr"; the README asks for a citation of Nielsen & Mulder 2018); numpy/scipy only.
 - [x] (F) Flag doubtful shift referencing (flag, don't exclude): `bmrb_shift_referencing`.
@@ -518,7 +518,7 @@ a tool per question joining across two databases (decided 2026-12-09).
       software. The publications themselves weren't available to check the numbers against: the
       University of Copenhagen calculator (the authors' own) and the NIDDK copy agree exactly.
 - [x] More random-coil tables: `shift_random_coil` has one row per shift and source, with `is_default`
-      (Kjaergaard & Poulsen). Schwarzinger added 2026-12-21; POTENCI open.
+      (Kjaergaard & Poulsen). Schwarzinger and POTENCI added 2026-12-21.
 - [ ] Chemical shift referencing (Chem_shift_reference: DSS/TSP, indirect ratios) per list: the
       user wants doubtful referencing flagged, not excluded (Resume here).
 - [x] pD/pH* sample conditions (2026-12-10): read and converted to the H2O-equivalent pH
@@ -991,7 +991,20 @@ The user's decisions on SCIENCE.md's improvements (2026-12-21), none started yet
       Eq. 5 with all four corrections; no temperature or pH dependence (8 M urea, pH 2.3, 20 °C);
       Cys reduced and Pro trans as references, Cys "oxidized" and Pro "cis" as extra states;
       Hβ not loaded (not stereo-specific). A release rebuild, no re-ingest.
-- [ ] (F) POTENCI after a licence check and reproducing its published examples.
+- [x] (F) POTENCI (2026-12-21): its program, potenci.py3 at commit 6c90a07bb0 (MIT), in
+      `reboxitory/vendor/` unchanged but for line endings and a main() guard (a test rebuilds the
+      upstream bytes and checks their SHA-256); `stages/_potenci.py` runs it with its pKa cache in
+      memory. `reference_shifts` runs it per shift list and protein entity (`potenci_lists`,
+      `potenci_random_coil`; one run per distinct sequence, temperature and ionic strength, every pH
+      sharing the pKa step; a process pool of `workers`) and adds it to `shift_random_coil` as
+      "Nielsen & Mulder 2018 (POTENCI)". Checked: the release's values equal what its own command
+      line prints for the same sequence and conditions (pH 4.5, 15 °C, 150 mM, and none). Found:
+      the program's tables are the same in all three releases, but its central shifts differ from
+      the paper's Table 2 by up to 0.18 ppm (Asp N; the program's are used); its temperature
+      coefficients are Kjaergaard's rounded to 0.1 ppb/K except His C', HN, HA. Cost: 1.5 s
+      (ubiquitin) to 3 s (150 residues) per distinct sequence and condition, so a few CPU-hours
+      for the archive at worst: time it on the server's first release build. A release rebuild,
+      no re-ingest.
 - [x] (F) Referencing: PANAV's offsets per shift list and chain in a new release step,
       `bmrb_shift_referencing` (its own table rather than columns of `bmrb_shift_lists`, which
       another step owns). PANAV run by the geometry image itself (the jar copied into

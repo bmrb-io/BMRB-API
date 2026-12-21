@@ -2,10 +2,17 @@
 random-coil values against an independent port of the authors' calculator, the statistics' handling
 of duplicate rows, and the pairs of related atoms. """
 
+import hashlib
+import subprocess
+import sys
+from pathlib import Path
+from types import SimpleNamespace
+
 import duckdb
 import pyarrow as pa
 import pytest
 
+from reboxitory import vendor
 from reboxitory.schema import arrow_schema
 from reboxitory.stages import ReleaseContext, bmrb_shifts, reference_shifts
 from reboxitory.stages.reference_shifts import RC_ARRAYS
@@ -243,3 +250,113 @@ def test_definitions():
     assert 'bmrb_shifts_mapped' in names and bmrb_shifts.TABLES['bmrb_shifts_mapped']['view']
     kinds = {kind for _, kind, _, _ in reference_shifts.PAIR_ATOMS}
     assert kinds == {'CH2', 'NH2', 'geminal groups', 'ring sides'}
+
+
+def _potenci_command_line(tmp_path, seq: str, ph: float, temperature_k: float, ion: float) -> dict:
+    """ POTENCI's own command line (the vendored script, run as a program): {(position, atom): shift},
+    as it prints them (3 decimals). """
+
+    script = Path(reference_shifts.__file__).resolve().parent.parent / 'vendor' / 'potenci.py'
+    subprocess.run([sys.executable, str(script), seq, str(ph), str(temperature_k), str(ion)], cwd=tmp_path,
+                   check=True, capture_output=True)
+    out = next(tmp_path.glob('outPOTENCI_*.txt'))
+    values = {}
+    header = ['N', 'C', 'CA', 'CB', 'H', 'HA', 'HB']
+    for line in out.read_text().splitlines()[1:]:
+        parts = line.split()
+        if len(parts) == 2 + len(header):
+            for atom, value in zip(header, parts[2:]):
+                if float(value) != 0.0:
+                    values[(int(parts[0]), atom)] = float(value)
+    return values
+
+
+def test_potenci_is_unchanged():
+    """ The vendored POTENCI is upstream's potenci.py3 but for its line endings and the main() guard. """
+
+    path = Path(reference_shifts.__file__).resolve().parent.parent / 'vendor' / 'potenci.py'
+    text = path.read_text()
+    guard = "\nif __name__ == '__main__':\n    main()\n"
+    assert text.endswith(guard)
+    upstream = (text[:-len(guard)] + '\nmain()\n').replace('\n', '\r\n').encode()
+    assert hashlib.sha256(upstream).hexdigest() == vendor.POTENCI_SHA256
+
+
+def test_potenci_matches_its_command_line(tmp_path):
+    """ The release's POTENCI values are what its own program prints for the list's sequence and
+    conditions, with the pH correction (pH 4.5, 15 °C, 150 mM) and without (no conditions). """
+
+    con = duckdb.connect()
+    _table(con, 'bmrb_shifts', [_shift('400', list_id, index, ONE_TO_THREE[letter], atom, 50.0)
+                                for list_id in (1, 2) for index, letter in enumerate(SEQUENCE, 1) for atom in ATOMS
+                                if not ((letter == 'G' and atom in ('CB', 'HA')) or (letter == 'P' and atom == 'H'))])
+    _table(con, 'bmrb_sequences', [{'entry_id': '400', 'entity_id': '1', 'comp_index_id': i,
+                                    'comp_id': ONE_TO_THREE[c], 'entity_length': len(SEQUENCE)}
+                                   for i, c in enumerate(SEQUENCE, 1)])
+    _table(con, 'bmrb_shift_lists', [
+        {'entry_id': '400', 'assigned_chem_shift_list_id': 1, 'temperature_k': 288.15, 'ph': 4.5,
+         'ionic_strength': 150.0, 'ionic_strength_units': 'mM'},
+        {'entry_id': '400', 'assigned_chem_shift_list_id': 2}])
+    for name in ('bmrb_entity_map', 'bmrb_residue_map', 'chains', 'residues'):
+        _table(con, name, [])
+    # Two workers: the two lists' runs go to the process pool, as on the server
+    reference_shifts.run(ReleaseContext(con=con, settings=SimpleNamespace(workers=2), results={}, bmrb=None,
+                                        building=None))
+
+    lists = {r[0]: r[1:] for r in con.execute(
+        "SELECT assigned_chem_shift_list_id, status, n_residues, n_predicted, temperature_k, temperature_corrected, "
+        "ph, ph_corrected, ionic_strength_m, ionic_strength_assumed FROM potenci_lists").fetchall()}
+    assert lists == {1: ('ok', 13, 11, 288.15, True, 4.5, True, pytest.approx(0.15), False),
+                     2: ('ok', 13, 11, 298.0, False, None, False, 0.1, True)}
+    for list_id, (ph, temperature_k, ion) in {1: (4.5, 288.15, 0.15), 2: (7.0, 298.0, 0.1)}.items():
+        expected = _potenci_command_line(tmp_path / str(list_id), SEQUENCE, ph, temperature_k, ion) \
+            if (tmp_path / str(list_id)).mkdir() is None else None
+        rows = con.execute("SELECT comp_index_id, atom_id, rc_value, rc_sequence, delta, value, is_default, "
+                           "temperature_corrected, ph_corrected FROM shift_random_coil WHERE entry_id = '400' "
+                           "AND assigned_chem_shift_list_id = ? AND source = ?",
+                           [list_id, reference_shifts.POTENCI_SOURCE]).fetchall()
+        # Every residue but the two ends, each backbone atom it has a shift for (none here for Gly HA;
+        #  POTENCI has no Gly CB or Pro H)
+        assert {(r[0], r[1]) for r in rows} == {(position, atom) for position, atom in expected if atom != 'HB'
+                                                and not (SEQUENCE[position - 1] == 'G' and atom == 'HA')}
+        assert len(rows) > 50
+        for index, atom, rc_value, rc_sequence, delta, value, default, t_corrected, ph_corrected in rows:
+            assert rc_value == pytest.approx(expected[(index, atom)], abs=6e-4), (list_id, index, atom)
+            assert delta == pytest.approx(value - rc_value) and not default
+            assert (t_corrected, ph_corrected) == ((True, True) if list_id == 1 else (False, False))
+            if list_id == 2:
+                assert rc_value == rc_sequence
+    # The pH correction moves the acidic residues: Asp3 CB at pH 4.5 against pH 7
+    asp = dict(con.execute("SELECT assigned_chem_shift_list_id, rc_value - rc_sequence FROM potenci_random_coil "
+                           "WHERE comp_index_id = 3 AND atom_id = 'CB'").fetchall())
+    assert asp[1] < -0.3 and asp[2] == 0
+
+
+def test_potenci_conditions():
+    c = reference_shifts.potenci_conditions
+    assert c(None, None, None, None, None) == dict(temperature_k=298.0, temperature_corrected=False, ph=None,
+                                                   ph_corrected=False, ionic_strength_m=0.1,
+                                                   ionic_strength_assumed=True)
+    # Flagged temperatures aren't used; M and mM are; anything else, or an implausible value, is assumed
+    assert c(25.0, 'probably °C', 6.0, 0.05, 'M')['temperature_k'] == 298.0
+    assert c(300.0, None, 6.0, 0.05, 'M')['ionic_strength_m'] == 0.05
+    assert c(300.0, None, 6.0, 50, 'mM')['ionic_strength_m'] == pytest.approx(0.05)
+    for value, unit in ((500, 'M'), (0.15, 'mu'), (90, 'mEq'), (150, None)):
+        assert c(300.0, None, 6.0, value, unit)['ionic_strength_assumed'], (value, unit)
+
+
+def test_potenci_reference_rows(con):
+    """ POTENCI's own tables in random_coil_shifts and random_coil_corrections, for reference: its
+    central shifts at 298 K, pH 7 (its program's, which differ from the paper's Table 2 by up to
+    0.18 ppm: Asp N 121.575 there) and its neighbour corrections. """
+
+    value = dict(con.execute("SELECT comp_id || ' ' || atom_id, value FROM random_coil_shifts WHERE source = ?",
+                             [reference_shifts.POTENCI_SOURCE]).fetchall())
+    assert value['ALA N'] == 125.40155 and value['ASP N'] == pytest.approx(121.75726)
+    assert 'GLY CB' not in value and 'PRO H' not in value and len(value) == 20 * 6 - 2
+    assert con.execute("SELECT count(*) FROM random_coil_corrections WHERE source = ?",
+                       [reference_shifts.POTENCI_SOURCE]).fetchone()[0] == 20 * 6 * 4
+    # The module fixture's lists: entry 100 has a sequence, entry 200 none
+    statuses = dict(con.execute("SELECT entry_id || ':' || assigned_chem_shift_list_id, status "
+                                "FROM potenci_lists").fetchall())
+    assert statuses == {'100:1': 'ok', '100:2': 'ok', '200:1': 'no sequence'}

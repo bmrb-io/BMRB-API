@@ -31,9 +31,10 @@ build-backend = "setuptools.build_meta"
 [tool.setuptools.packages.find]
 include = ["reboxitory*"]
 
-# Data files the stages read (reboxitory/data/: force-field charges, with their licence)
+# Data files the stages read (reboxitory/data/: force-field charges, with their licence), and the
+#  licences of the third-party code in reboxitory/vendor/
 [tool.setuptools.package-data]
-reboxitory = ["data/*"]
+reboxitory = ["data/*", "vendor/*.LICENSE"]
 
 [tool.pytest.ini_options]
 testpaths = ["tests"]
