@@ -55,16 +55,16 @@ TOOLS = [
                 'salt bridges, metal sites and other contacts; side-chain rotamers; NMR ensembles and their '
                 'deposited restraints (NOEs, dihedral angles, RDCs); and every BMRB shift next to its random-coil '
                 'value and to the ring-current and electric-field shifts predicted from the structure.'},
-    {'name': 'Next structure database release', 'status': 'next',
-     'summary': 'Measured order parameters (S²) from BMRB entries; two more random-coil references '
-                '(Schwarzinger et al. and POTENCI); ring currents of DNA and RNA bases and of hemes; C-H to '
-                'pi contacts; and flags on shift lists whose referencing looks off.'},
     {'name': 'Relaxation rates and coupling constants', 'status': 'later',
      'summary': 'Tools like the chemical shift ones for relaxation (T1, T2, NOE) and J couplings. Until then, '
                 'query_nmrstar reaches them.'},
 ]
 
 CHANGES = [
+    ('2026-12-21', 'New in query_structure_geometry: measured order parameters (S²) from BMRB entries; two more '
+                   'random-coil references (Schwarzinger et al. and POTENCI, which is computed for each shift '
+                   'list at its own temperature, pH and ionic strength); ring currents of DNA and RNA bases and '
+                   'of hemes; C-H to pi contacts; and flags on shift lists whose referencing looks off.'),
     ('2026-12-11', 'query_structure_geometry covers much more: contacts of every kind, side chains, NMR '
                    'ensembles and restraints, and BMRB shifts joined to structures, with random-coil values and '
                    'ring-current and electric-field shifts predicted from the structure.'),
