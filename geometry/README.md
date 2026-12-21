@@ -245,6 +245,16 @@ licence text): set `GEOMETRY_RCI_DIR` (compose mounts it at `/rci`); without it 
 are empty. `GET /v1/tables` describes
 every column.
 
+### Measured order parameters
+
+`bmrb_order_parameters` has every order parameter BMRB holds for a protein entity (NMR-STAR
+`Order_param`: S², τe, the extended model-free S²f, S²s, τf, τs, Rex, the model chosen), as
+deposited, with its list's units and sample conditions ID; `vector` names the `bond_order` vector
+it stands for (N or H: N–H; CA or HA: CA–HA; Trp NE1/HE1; a methyl carbon or its protons: the
+methyl axis), so `bmrb_order_parameters_mapped` joins the measured S² to the ensemble S² of a
+structure on (pdb_id, label_asym_id, label_seq_id, vector). Whether a methyl S² is of the axis or
+of the C–H bond is not in the deposition. Most are backbone ¹⁵N.
+
 ### Chemical shift referencing
 
 `bmrb_shift_referencing` has PANAV's reference offsets (Wang, Wang & Wishart 2010, J Biomol NMR
@@ -560,7 +570,8 @@ hydrogens standing in for Reduce's.
   relaxation order parameters, and depositors choose which and how many models to deposit. `s2`
   has a floor of about 1/N for N models (each model paired with itself counts);
   `s2_distinct` leaves those pairs out (about 0 for random orientations). Compare like with
-  like. *(planned: BMRB's measured order parameters)*
+  like. BMRB's measured order parameters are in `bmrb_order_parameters`, with the `bond_order`
+  vector each stands for, to compare against.
 - Models are superposed chain by chain, so motion of one chain or domain against another is
   removed between chains but not between domains of one chain: a two-domain protein with a
   flexible linker has large RMSFs in whichever domain the core fit does not favour.

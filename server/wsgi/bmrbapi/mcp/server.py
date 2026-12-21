@@ -75,8 +75,8 @@ protonation states; for every proton, ring-current factors, the electric field a
 and calibrations that turn them into ppm; NMR ensembles (per-residue spread, order parameters of \
 the models, NMR vs. X-ray RMSDs); deposited NMR restraints measured in every model. The same \
 database holds BMRB's protein shifts with their conditions (pH converted to its H2O equivalent, \
-unlike the other tools, which give it as deposited), random-coil values, the Random Coil Index, \
-and a residue-level map from BMRB entities to PDB chains (bmrb_shifts_mapped), so a question \
+unlike the other tools, which give it as deposited), PANAV's referencing offsets per list, \
+measured order parameters, random-coil values, the Random Coil Index, and a residue-level map from BMRB entities to PDB chains (bmrb_shifts_mapped), so a question \
 joining shifts to structure is one query. Call query_structure_geometry without sql for every \
 table and column.
 - The structure tables store measurements on loose cutoffs, not verdicts: what counts as a \

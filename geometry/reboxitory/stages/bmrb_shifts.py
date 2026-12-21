@@ -20,6 +20,11 @@ type or its unit), or labelled pH in a sample whose solvent is all D2O (at least
 14659645). A value labelled pD (in its type or unit) is taken back to the pH-meter reading it was
 made from, pH* = pD - 0.40 (Glasoe & Long 1960, checked against the paper), and converted the same
 way. The value, its labels and the solvents are kept beside it.
+
+Measured order parameters (user, 2026-12-21): Order_param with its list's units and sample
+conditions, as deposited, for protein entities, in bmrb_order_parameters; `vector` names the
+bond_order vector each one corresponds to (ORDER_PARAMETER_VECTORS), so the measured and the
+ensemble S² join in one query.
 """
 
 import logging
@@ -160,6 +165,53 @@ SHIFT_TABLES = {
             ('checked', S, 'How it was checked against the source.'),
         ],
     },
+    'bmrb_order_parameters': {
+        'description': 'One row per order parameter (Order_param) of a protein entity in BMRB: model-free '
+                       'analyses of relaxation data, as deposited, with the units of their list '
+                       '(Order_parameter_list). Measured, unlike bond_order, which is the spread of deposited '
+                       'models; join them on vector. The time constants are in the units their list gives (s, '
+                       'ps and ns all occur; often none). A methyl S² may be of the symmetry axis or of the C-H '
+                       'bond (the axis value times about 0.111): the deposition does not say; see the entry. '
+                       'Conditions: bmrb_shift_lists has none for these lists; join the entry\'s '
+                       'Sample_condition_variable through query_nmrstar on sample_condition_list_id.',
+        'order': 'entry_id, order_parameter_list_id, entity_assembly_id, comp_index_id, atom_id',
+        'columns': [
+            ('entry_id', S, 'BMRB entry ID.'),
+            ('order_parameter_list_id', I, 'Order_parameter_list_ID: the list (one analysis).'),
+            ('sample_condition_list_id', I, 'The list\'s Sample_condition_list_ID.'),
+            ('order_param_id', I, 'Order_param.ID: the row\'s number within its list.'),
+            ('entity_assembly_id', I, 'Entity_assembly_ID.'),
+            ('entity_id', S, 'BMRB entity ID.'),
+            ('comp_index_id', I, 'BMRB residue number (Comp_index_ID).'),
+            ('comp_id', S, 'Residue code, upper case.'),
+            ('atom_id', S, 'The atom as deposited: usually N (the N-H bond), a methyl carbon (CD1) or one of its '
+                           'protons (HD1).'),
+            ('atom_type', S, 'Element.'),
+            ('isotope', I, 'Atom_isotope_number.'),
+            ('vector', S, 'The bond_order vector this corresponds to: "N-H" (N or H, not Pro), "CA-HA" (CA or HA), '
+                          '"NE1-HE1" (Trp), or a methyl axis ("CB-CG1", "CG-CD1", ...) for a methyl carbon or its '
+                          'protons; null for anything else.'),
+            ('s2', D, 'Order_param_val: the (generalised) order parameter S².'),
+            ('s2_err', D, 'Its fit error.'),
+            ('tau_e', D, 'Tau_e_val, in tau_e_units.'),
+            ('tau_e_err', D, 'Its fit error.'),
+            ('tau_f', D, 'Tau_f_val (extended model-free, fast), in tau_f_units.'),
+            ('tau_f_err', D, 'Its fit error.'),
+            ('tau_s', D, 'Tau_s_val (extended model-free, slow), in tau_s_units.'),
+            ('tau_s_err', D, 'Its fit error.'),
+            ('rex', D, 'Rex_val, exchange contribution, in rex_units at rex_field_strength.'),
+            ('rex_err', D, 'Its fit error.'),
+            ('sf2', D, 'Sf2_val (extended model-free, fast).'),
+            ('ss2', D, 'Ss2_val (extended model-free, slow).'),
+            ('model_fit', S, 'Model_fit: the model-free model chosen, as deposited.'),
+            ('model_free_sse', D, 'Model_free_sum_squared_errs.'),
+            ('tau_e_units', S, 'The list\'s Tau_e_val_units, as deposited.'),
+            ('tau_f_units', S, 'The list\'s Tau_f_val_units.'),
+            ('tau_s_units', S, 'The list\'s Tau_s_val_units.'),
+            ('rex_units', S, 'The list\'s Rex_val_units.'),
+            ('rex_field_strength', S, 'The list\'s Rex_field_strength, as deposited (free text).'),
+        ],
+    },
     'bmrb_sequences': {
         'description': 'One row per residue of every protein entity (polypeptide(L) or (D)) in BMRB '
                        '(Entity_poly_seq), assigned or not: for neighbours of a residue, and for counting the '
@@ -204,6 +256,28 @@ JOIN bmrb_residue_map AS r ON r.entry_id = s.entry_id AND r.entity_id = s.entity
 JOIN bmrb_entity_map AS m ON m.entry_id = r.entry_id AND m.entity_id = r.entity_id AND m.pdb_id = r.pdb_id
  AND m.pdb_entity_id = r.pdb_entity_id""",
     },
+    'bmrb_order_parameters_mapped': {
+        'view': True,
+        'description': 'View: bmrb_order_parameters joined to bmrb_residue_map and bmrb_entity_map, as '
+                       'bmrb_shifts_mapped: one row per order parameter and PDB entity its residue maps to. To '
+                       'compare with the ensemble S² of a deposited structure: join chains (pdb_id, entity_id = '
+                       'pdb_entity_id), then bond_order on (pdb_id, label_asym_id, label_seq_id, vector).',
+        'columns': SHIFT_TABLES['bmrb_order_parameters']['columns'] + [
+            ('pdb_id', S, 'PDB ID.'),
+            ('pdb_entity_id', S, 'PDB entity ID.'),
+            ('label_seq_id', I, 'mmCIF label_seq_id of the PDB residue.'),
+            ('pdb_comp_id', S, 'PDB residue code.'),
+            ('identical', B, 'The BMRB and PDB residues are the same (non-standard ones as their parent).'),
+            ('match_types', LS, 'bmrb_entity_map.match_types: the kinds of link behind this pairing.'),
+            ('best', B, 'bmrb_entity_map.best.'),
+        ],
+        'sql': """
+SELECT o.*, r.pdb_id, r.pdb_entity_id, r.label_seq_id, r.pdb_comp_id, r.identical, m.match_types, m.best
+FROM bmrb_order_parameters AS o
+JOIN bmrb_residue_map AS r ON r.entry_id = o.entry_id AND r.entity_id = o.entity_id AND r.comp_index_id = o.comp_index_id
+JOIN bmrb_entity_map AS m ON m.entry_id = r.entry_id AND m.entity_id = r.entity_id AND m.pdb_id = r.pdb_id
+ AND m.pdb_entity_id = r.pdb_entity_id""",
+    },
 }
 
 PARAMETERS = {}
@@ -220,6 +294,19 @@ SELECT cs."Entry_ID", cs."Assigned_chem_shift_list_ID", cs."ID", cs."Entity_asse
        cs."Val_err", cs."Ambiguity_code", cs."Ambiguity_set_ID"
 FROM macromolecules."Atom_chem_shift" AS cs
 JOIN macromolecules."Entity" AS e ON e."Entry_ID" = cs."Entry_ID" AND e."ID" = cs."Entity_ID"
+WHERE {protein}""".format(protein=PROTEIN)
+
+ORDER_PARAMETERS_SQL = """
+SELECT op."Entry_ID", op."Order_parameter_list_ID", opl."Sample_condition_list_ID", op."ID", op."Entity_assembly_ID",
+       op."Entity_ID", op."Comp_index_ID", op."Comp_ID", op."Atom_ID", op."Atom_type", op."Atom_isotope_number",
+       op."Order_param_val", op."Order_param_val_fit_err", op."Tau_e_val", op."Tau_e_val_fit_err", op."Tau_f_val",
+       op."Tau_f_val_fit_err", op."Tau_s_val", op."Tau_s_val_fit_err", op."Rex_val", op."Rex_val_fit_err",
+       op."Sf2_val", op."Ss2_val", op."Model_fit", op."Model_free_sum_squared_errs", opl."Tau_e_val_units",
+       opl."Tau_f_val_units", opl."Tau_s_val_units", opl."Rex_val_units", opl."Rex_field_strength"
+FROM macromolecules."Order_param" AS op
+JOIN macromolecules."Entity" AS e ON e."Entry_ID" = op."Entry_ID" AND e."ID" = op."Entity_ID"
+LEFT JOIN macromolecules."Order_parameter_list" AS opl
+       ON opl."Entry_ID" = op."Entry_ID" AND opl."ID" = op."Order_parameter_list_ID"
 WHERE {protein}""".format(protein=PROTEIN)
 
 SEQUENCES_SQL = """
@@ -370,6 +457,65 @@ ORDER BY entry_id, assigned_chem_shift_list_id, entity_assembly_id, comp_index_i
     ambiguity=_int('c13'), ambiguity_set=_int('c14'),
     columns=', '.join("'c%d': 'VARCHAR'" % i for i in range(1, 15)))
 
+# Which bond_order vector (stages/ensembles.py) an order parameter's atom stands for: backbone N-H
+#  (N or H), CA-HA, Trp NE1-HE1, and the methyl axes, named by the methyl carbon or its protons
+_METHYL_AXES = {'ALA': {'CB': 'CA-CB'}, 'VAL': {'CG1': 'CB-CG1', 'CG2': 'CB-CG2'},
+                'LEU': {'CD1': 'CG-CD1', 'CD2': 'CG-CD2'}, 'ILE': {'CG2': 'CB-CG2', 'CD1': 'CG1-CD1'},
+                'THR': {'CG2': 'CB-CG2'}, 'MET': {'CE': 'SD-CE'}}
+_AMINO_ACIDS = ('ALA', 'ARG', 'ASN', 'ASP', 'CYS', 'GLN', 'GLU', 'GLY', 'HIS', 'ILE', 'LEU', 'LYS', 'MET', 'PHE',
+                'PRO', 'SER', 'THR', 'TRP', 'TYR', 'VAL')
+
+
+def order_parameter_vectors() -> list[tuple[str, str, str]]:
+    """ (comp_id, atom_id, bond_order vector) for every atom name an order parameter may be deposited under. """
+
+    rows = []
+    for comp in _AMINO_ACIDS:
+        if comp != 'PRO':
+            rows += [(comp, 'N', 'N-H'), (comp, 'H', 'N-H')]
+        if comp != 'GLY':
+            rows += [(comp, 'CA', 'CA-HA'), (comp, 'HA', 'CA-HA')]
+        for carbon, vector in _METHYL_AXES.get(comp, {}).items():
+            proton = 'H' + carbon[1:]
+            rows += [(comp, carbon, vector), (comp, proton, vector)]
+            rows += [(comp, proton + digit, vector) for digit in '123']
+    rows += [('TRP', 'NE1', 'NE1-HE1'), ('TRP', 'HE1', 'NE1-HE1')]
+    return rows
+
+
+def _double(column: str) -> str:
+    return 'TRY_CAST(%s AS DOUBLE)' % column
+
+
+CREATE_ORDER_PARAMETERS = """
+CREATE TABLE bmrb_order_parameters AS
+WITH o AS (
+  SELECT {entry} AS entry_id, {list_id} AS order_parameter_list_id, {conditions} AS sample_condition_list_id,
+         {row_id} AS order_param_id, {assembly} AS entity_assembly_id, {entity} AS entity_id,
+         {comp_index} AS comp_index_id, upper({comp}) AS comp_id, {atom} AS atom_id, upper({atom_type}) AS atom_type,
+         {isotope} AS isotope, {values}, {model_fit} AS model_fit, {sse} AS model_free_sse, {units}
+  FROM read_csv(?, header = false, all_varchar = true, quote = '"', escape = '"', new_line = '\\n',
+                columns = {{{columns}}})
+  WHERE {comp_index} IS NOT NULL AND {atom} IS NOT NULL
+)
+SELECT o.entry_id, o.order_parameter_list_id, o.sample_condition_list_id, o.order_param_id, o.entity_assembly_id,
+       o.entity_id, o.comp_index_id, o.comp_id, o.atom_id, o.atom_type, o.isotope, v.vector, o.* EXCLUDE (
+         entry_id, order_parameter_list_id, sample_condition_list_id, order_param_id, entity_assembly_id, entity_id,
+         comp_index_id, comp_id, atom_id, atom_type, isotope)
+FROM o LEFT JOIN (VALUES {vectors}) AS v (comp_id, atom_id, vector) ON v.comp_id = o.comp_id AND v.atom_id = o.atom_id
+ORDER BY o.entry_id, o.order_parameter_list_id, o.entity_assembly_id, o.comp_index_id, o.atom_id""".format(
+    entry=_text('c1'), list_id=_int('c2'), conditions=_int('c3'), row_id=_int('c4'), assembly=_int('c5'),
+    entity=_text('c6'), comp_index=_int('c7'), comp=_text('c8'), atom=_text('c9'), atom_type=_text('c10'),
+    isotope=_int('c11'),
+    values=', '.join('%s AS %s' % (_double('c%d' % i), name) for i, name in zip(
+        range(12, 24), ('s2', 's2_err', 'tau_e', 'tau_e_err', 'tau_f', 'tau_f_err', 'tau_s', 'tau_s_err', 'rex',
+                        'rex_err', 'sf2', 'ss2'))),
+    model_fit=_text('c24'), sse=_double('c25'),
+    units=', '.join('%s AS %s' % (_text('c%d' % i), name) for i, name in zip(
+        range(26, 31), ('tau_e_units', 'tau_f_units', 'tau_s_units', 'rex_units', 'rex_field_strength'))),
+    vectors=', '.join("('%s', '%s', '%s')" % row for row in order_parameter_vectors()),
+    columns=', '.join("'c%d': 'VARCHAR'" % i for i in range(1, 31)))
+
 CREATE_SEQUENCES = """
 CREATE TABLE bmrb_sequences AS
 WITH residues AS (
@@ -495,6 +641,7 @@ def load(con, connection, work: Path) -> dict:
     work.mkdir(parents=True, exist_ok=True)
     for table, query, create in (('bmrb_shifts', SHIFTS_SQL, CREATE_SHIFTS),
                                  ('bmrb_sequences', SEQUENCES_SQL, CREATE_SEQUENCES),
+                                 ('bmrb_order_parameters', ORDER_PARAMETERS_SQL, CREATE_ORDER_PARAMETERS),
                                  ('bmrb_shift_lists', SHIFT_LISTS_SQL, CREATE_SHIFT_LISTS)):
         path = work / ('%s.csv' % table)
         try:

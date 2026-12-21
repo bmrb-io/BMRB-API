@@ -86,8 +86,8 @@ with E^2 terms (E); Markley 1998 pseudo-atoms (H). Every paper asked for is in h
       S²' = (N·S² − 1)/(N − 1).
 - [ ] (F) Random-coil sets Schwarzinger 2001 (ja003760i.pdf) and POTENCI (nielsen2018.pdf) beside
       Kjaergaard & Poulsen, as options in reference_shifts; check every constant against the paper.
-- [ ] (F) Flag doubtful shift referencing (flag, don't exclude).
-- [ ] (F) Load BMRB's measured order parameters (Order_param loops).
+- [x] (F) Flag doubtful shift referencing (flag, don't exclude): `bmrb_shift_referencing`.
+- [x] (F) Load BMRB's measured order parameters (Order_param loops): `bmrb_order_parameters`.
 - [ ] (F) The API's MCP tools (server/.../mcp/semantics.py) report pH as deposited: bring them in
       step with bmrb_shift_lists.ph? Ask the user.
 - [ ] (C) C-H…π by Brandl et al. 2001 (Decisions, (C)): open choices on the amide, carboxylate and
@@ -966,8 +966,10 @@ The user's decisions on SCIENCE.md's improvements (2026-12-21), none started yet
       nuclei the list lacks (kept null) and "No reference offsets required" for tiny lists. Flag
       thresholds 1 ppm ¹³C, 2 ppm ¹⁵N (its ¹⁵N offsets scatter: 6457 +1.09). No re-ingest needed,
       a release build. **Not tried in Docker** (`default-jre-headless`).
-- [ ] (F) Measured order parameters (NMR-STAR `Order_param`) as a table in the BMRB step, mapped
-      to PDB residues like the shifts.
+- [x] (F) Measured order parameters: `bmrb_order_parameters` (NMR-STAR `Order_param` with its
+      list's units, protein entities, values as deposited; `vector` names the `bond_order` vector)
+      and the view `bmrb_order_parameters_mapped`, in the BMRB step. About 20,000 values in 258
+      lists, mostly backbone N and methyls. A release build, no re-ingest.
 - [x] (E) The own residue's ring-current and field contributions as separate columns
       (`proton_terms.g_<ring>_own`, `e_bond_own`: charges beyond two bonds, bonds by distance;
       `proton_shift_terms.delta_rc_own`, `delta_el_own`); the totals unchanged. Needs a re-ingest.
@@ -1161,7 +1163,7 @@ branch (none of it deployed yet, and nothing yet run with Reduce or at full scal
 | 12 | Asn/Gln NH2: exposure, H-bonds; vs CH2/NH2 shifts and NH2 proton differences | C + D + F | yes |
 | 13 | Glu/Asp buried H-bonds and salt bridges; shifts | C + F | yes |
 | 14 | Atoms with ring-current shift > X ppm vs their shifts | E + F | yes (`proton_shift_terms`) |
-| 15 | Side-chain order parameters | G (ensemble S²), F (shift-based), BMRB's measured S² | partly (`bond_order`: ensemble S² of N-H, CA-HA, CA-CB, methyl axes; BMRB measured S² not loaded) |
+| 15 | Side-chain order parameters | G (ensemble S²), F (shift-based), BMRB's measured S² | yes (`bond_order`: ensemble S² of N-H, CA-HA, CA-CB, methyl axes; `bmrb_order_parameters`: measured, joined on `vector`) |
 | 16 | Buried side chains by rotamer; shifts and intra-residue NOEs per rotamer | D + F + H | yes (rotamers in `sidechains`, shifts, intra-residue restraints in `distance_restraints`) |
 | 17 | Shifts with random-coil, neighbour and secondary-structure effects removed; the rest from ring currents, H-bonds, electrostatics | E + F | yes (random coil, ring currents, C-H field; N-H field needs a coefficient) |
 | 18 | His protonation vs shifts; consistent across models; metal sites | B + C + I + F | yes |

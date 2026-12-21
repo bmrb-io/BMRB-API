@@ -53,7 +53,19 @@ TABLES = {
     'Sample': ['Entry_ID', 'ID', 'Solvent_system'],
     'Experiment': ['Entry_ID', 'ID', 'NMR_spectrometer_ID'],
     'NMR_spectrometer': ['Entry_ID', 'ID', 'Field_strength'],
+    'Order_param': ['Entry_ID', 'Order_parameter_list_ID', 'ID', 'Entity_assembly_ID', 'Entity_ID', 'Comp_index_ID',
+                    'Comp_ID', 'Atom_ID', 'Atom_type', 'Atom_isotope_number', 'Order_param_val',
+                    'Order_param_val_fit_err', 'Tau_e_val', 'Tau_e_val_fit_err', 'Tau_f_val', 'Tau_f_val_fit_err',
+                    'Tau_s_val', 'Tau_s_val_fit_err', 'Rex_val', 'Rex_val_fit_err', 'Sf2_val', 'Ss2_val', 'Model_fit',
+                    'Model_free_sum_squared_errs'],
+    'Order_parameter_list': ['Entry_ID', 'ID', 'Sample_condition_list_ID', 'Tau_e_val_units', 'Tau_f_val_units',
+                             'Tau_s_val_units', 'Rex_val_units', 'Rex_field_strength'],
 }
+
+
+def _order_param(entry, ordinal, index, comp, atom, s2, tau_e=None, entity='1', model=None):
+    return (entry, '1', str(ordinal), '1', entity, str(index), comp, atom, atom[0], None, s2, '0.01', tau_e, None,
+            None, None, None, None, None, None, None, None, model, None)
 
 
 def _ubiquitin() -> list[str]:
@@ -123,6 +135,15 @@ def _rows() -> dict:
                    ('208', '2', 'D2O')],
         'Experiment': [('201', '1', '1')],
         'NMR_spectrometer': [('201', '1', '600'), ('201', '2', '18.8 T')],
+        # 201: ubiquitin Ile3 N, its CD1 methyl (by the carbon) and CG2 methyl (by a proton, HG2), Gln2 CB (no
+        #  vector), a value that isn't a number (kept, null); 205: the RNA, left out
+        'Order_param': [_order_param('201', 1, 3, 'ILE', 'N', '0.86', '25.0', model='2'),
+                        _order_param('201', 2, 3, 'ILE', 'CD1', '0.62'),
+                        _order_param('201', 3, 3, 'ILE', 'HG2', '0.71'),
+                        _order_param('201', 4, 2, 'GLN', 'CB', '0.80'),
+                        _order_param('201', 5, 4, 'PHE', 'N', 'n/a'),
+                        _order_param('205', 1, 1, 'G', "C1'", '0.9')],
+        'Order_parameter_list': [('201', '1', '1', 'ps', None, None, 's-1', '600 MHz')],
     }
 
 
@@ -229,6 +250,40 @@ def test_shifts(release):
         [('201', 11), ('206', 2)]
     assert con.execute("SELECT entry_id, count(*), max(entity_length) FROM bmrb_sequences GROUP BY 1 "
                        "ORDER BY 1").fetchall() == [('201', 76, 76), ('202', 2, 2), ('206', 2, 2)]
+
+
+def test_order_parameters(release):
+    _, con = release
+    rows = con.execute("SELECT entry_id, order_parameter_list_id, sample_condition_list_id, comp_index_id, comp_id, "
+                       "atom_id, vector, s2, s2_err, tau_e, tau_e_units, rex_units, rex_field_strength, model_fit "
+                       "FROM bmrb_order_parameters ORDER BY comp_index_id, atom_id").fetchall()
+    assert rows == [
+        ('201', 1, 1, 2, 'GLN', 'CB', None, 0.8, 0.01, None, 'ps', 's-1', '600 MHz', None),
+        ('201', 1, 1, 3, 'ILE', 'CD1', 'CG1-CD1', 0.62, 0.01, None, 'ps', 's-1', '600 MHz', None),
+        ('201', 1, 1, 3, 'ILE', 'HG2', 'CB-CG2', 0.71, 0.01, None, 'ps', 's-1', '600 MHz', None),
+        ('201', 1, 1, 3, 'ILE', 'N', 'N-H', 0.86, 0.01, 25.0, 'ps', 's-1', '600 MHz', '2'),
+        ('201', 1, 1, 4, 'PHE', 'N', 'N-H', None, 0.01, None, 'ps', 's-1', '600 MHz', None)]
+    names = [d[0] for d in con.execute('SELECT * FROM bmrb_order_parameters LIMIT 0').description]
+    from reboxitory.stages.bmrb_shifts import TABLES as STEP_TABLES
+    assert names == [c[0] for c in STEP_TABLES['bmrb_order_parameters']['columns']]
+    # Mapped to 1UBQ, ready to join bond_order on its vector
+    mapped = con.execute("SELECT pdb_id, label_seq_id, atom_id, vector FROM bmrb_order_parameters_mapped "
+                         "WHERE list_contains(match_types, 'exact') ORDER BY label_seq_id, atom_id").fetchall()
+    assert ('1UBQ', 3, 'N', 'N-H') in mapped and ('1UBQ', 3, 'CD1', 'CG1-CD1') in mapped
+
+
+def test_order_parameter_vectors():
+    from reboxitory.stages import bmrb_shifts, ensembles
+
+    vectors = {(c, a): v for c, a, v in bmrb_shifts.order_parameter_vectors()}
+    # Every methyl axis bond_order has, by its carbon and its protons
+    for comp, axes in ensembles.SIDECHAIN_VECTORS.items():
+        for vector, kind, _, carbon in axes:
+            if comp != 'MSE':
+                assert vectors[(comp, carbon)] == vector and vectors[(comp, 'H' + carbon[1:] + '1')] == vector
+    assert ('PRO', 'N') not in vectors and ('GLY', 'CA') not in vectors and vectors[('THR', 'HG2')] == 'CB-CG2'
+    assert ('THR', 'HG1') not in vectors  # Thr HG1 is the hydroxyl
+    assert vectors[('ALA', 'HB')] == 'CA-CB' and vectors[('MET', 'HE')] == 'SD-CE'
 
 
 def test_shift_lists(release):
