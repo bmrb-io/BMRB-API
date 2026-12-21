@@ -298,10 +298,16 @@ meant for proteins. `$entry_id` may also be the key returned by the
 
 The result is keyed by the entry ID, and has two parts:
 
-* `avs` - The residues AVS finds suspicious or anomalous, as a loop (`tags` and
-`data`) with one row per residue: its overall, typing and SRO scores and the
-status of its 1H, 13C and 15N shifts. Residues that are not listed are consistent.
-If AVS could not run, `avs` instead holds an `error` message.
+* `avs` - The residues AVS finds suspicious or anomalous in the entry as a whole,
+as a loop (`tags` and `data`) with a row per residue: its overall, typing and SRO
+scores and the status of its 1H, 13C and 15N shifts. A residue that breaks more
+than one shift order rule has a further row for each, with `.` for those values.
+Residues that are not listed are consistent, so `data` is empty when AVS flags
+nothing. If AVS could not run, `avs` instead holds an `error` message.
+* `avs_lists` - The same loop for each protein chain of each assigned chemical
+shift list on its own: `avs_lists[position]["chains"][Entity_assembly_ID]`, with
+the lists keyed by position as in `panav` below. Entries without chemical shifts
+have no `avs_lists` key.
 * `panav` - One result for each assigned chemical shift list of the entry, keyed
 by the position of the list in the entry, counted from 0 (`"0"` is the first
 `_Atom_chem_shift` loop). Entries without chemical shifts have no `panav` key.
@@ -316,6 +322,13 @@ Each result holds:
 
   If PANAV failed on a list or on a chain, that result instead holds an `error`
   message.
+
+AVS files every shift under its entity, residue and atom, whichever shift list
+and chain it is from, and checks the first value it has for each atom. For an
+entry with one shift list and one chain per entity that is the whole entry. For
+any other, `avs` describes the first list, with atoms from the others where the
+first has none, and every row has an `Entity_assembly_ID` of 1: use `avs_lists`,
+whose rows have the chain's `Entity_assembly_ID`.
 
 PANAV reads only the residue numbers of a shift list, not its chains. For a list
 with the shifts of more than one chain, the values for the list as a whole mix

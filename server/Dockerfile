@@ -13,6 +13,7 @@ RUN apk update && \
         pcre \
         postgresql-client && \
     apk --no-cache add --virtual .build-deps \
+        cargo \
         gcc \
         musl-dev \
         postgresql-dev \
