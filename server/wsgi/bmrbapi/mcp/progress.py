@@ -66,10 +66,14 @@ TOOLS = [
 ]
 
 CHANGES = [
+    ('2026-12-21', 'The chemical shift tools can leave out what BMRB\'s filtered statistics leave out, shift lists that '
+                   'are probably mis-referenced, and samples by kind: solution or solid state, how folded, and '
+                   'paramagnetic. All of it is off unless asked for, and the result says what was left out. '
+                   'get_experimental_conditions shows the same for each shift list.'),
     ('2026-12-21', 'Two new tools: search_entries, a text search for entries, and describe_nmrstar, which finds '
                    'the NMR-STAR category and tags to ask query_nmrstar for.'),
-    ('2026-12-21', 'Smaller results, so that assistants can read them whole. get_shift_records gives columns and '
-                   'rows instead of an object per record; query_structure_geometry lists its tables in brief, and '
+    ('2026-12-21', 'Smaller results, so that assistants can read them whole. get_shift_records and '
+                   'aggregate_shifts give columns and rows instead of an object per record or group; query_structure_geometry lists its tables in brief, and '
                    'describes those named in the new tables argument in full; query_nmrstar and '
                    'find_related_entries return 50 rows and entries unless asked for more.'),
     ('2026-12-21', 'aggregate_shifts also gives percentiles, and the server speaks the current version of MCP, '

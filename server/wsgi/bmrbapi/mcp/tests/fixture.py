@@ -17,6 +17,13 @@ from bmrbapi.mcp.tests.build_test_database import AROMATIC_RING_PAIRS, CHEM_SHIF
 from bmrbapi.utils import connections
 from bmrbapi.utils.configuration import configuration
 
+SAMPLE_COLUMNS = {
+    'Entry': ['ID', 'Experimental_method_subtype'], 'Entity': ['Entry_ID', 'ID', 'Paramagnetic'],
+    'Entity_assembly': ['Entry_ID', 'ID', 'Physical_state'], 'Assembly': ['Entry_ID', 'ID', 'Paramagnetic'],
+    'Sample': ['Entry_ID', 'ID', 'Type'], 'Chem_shift_experiment': ['Entry_ID', 'Assigned_chem_shift_list_ID', 'Sample_ID'],
+    'Assigned_chem_shift_list': ['Entry_ID', 'ID'],
+}
+
 
 @unittest.skipUnless(os.environ.get('PGHOST'), 'PGHOST is not set')
 class FixtureTestCase(unittest.TestCase):
@@ -44,6 +51,11 @@ class FixtureTestCase(unittest.TestCase):
                 with conn.cursor() as cur:
                     cur.executemany('INSERT INTO macromolecules."%s" VALUES (%s)' % (table, ', '.join(['%s'] * len(columns))),
                                     cls.ROWS.get(table, []))
+            # Read for what kind of sample a shift list is from; empty unless the test fills them
+            for table, columns in SAMPLE_COLUMNS.items():
+                conn.execute('CREATE TABLE IF NOT EXISTS macromolecules."%s" ()' % table)
+                for column in columns:
+                    conn.execute('ALTER TABLE macromolecules."%s" ADD COLUMN IF NOT EXISTS "%s" text' % (table, column))
             # Built as dbloader builds them
             conn.execute('CREATE EXTENSION IF NOT EXISTS pg_trgm SCHEMA public')
             if 'Atom_chem_shift' in cls.TABLES:

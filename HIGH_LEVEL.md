@@ -80,7 +80,7 @@ as the release (weekly), while the PostgreSQL tools are current.
 - Everything is read-only: a read-only PostgreSQL role in a `REPEATABLE READ, READ ONLY`
   transaction with a statement timeout; a read-only DuckDB file behind an HTTP service that the
   API calls (the two code bases share nothing else).
-- A shared cap on concurrent calls (503 + `Retry-After`), row and group caps with `truncated`
+- A shared cap on concurrent calls (a short wait, then 503 + `Retry-After`), row and group caps with `truncated`
   flags.
 - Every result carries **provenance**: data snapshot or release, tables, arguments with defaults
   filled in, counting unit, method notes. Numbers can be reproduced and their definitions seen.
@@ -88,6 +88,6 @@ as the release (weekly), while the PostgreSQL tools are current.
 ## What to keep in mind
 
 The database stores building blocks, and several of them are rough (vacuum electrostatics, ring
-currents from protein rings only, Reduce's hydrogens, deposited shifts with no referencing
-check). The list is in [geometry/README.md](geometry/README.md#scientific-caveats-and-known-problems)
+currents from protein rings only, Reduce's hydrogens, deposited shifts that are never
+corrected). The list is in [geometry/README.md](geometry/README.md#scientific-caveats-and-known-problems)
 and [docs/mcp/interpreting.md](docs/mcp/interpreting.md).

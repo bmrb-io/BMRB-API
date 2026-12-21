@@ -140,7 +140,7 @@ class PhTests(FixtureTestCase):
 
     def test_statistics_group_by_the_converted_ph(self):
         result = self.call('aggregate_shifts', {'atom_names': ['CA'], 'group_by': ['ph'], 'ph_bin': 0.1})
-        atoms = {None if g['ph'] is None else round(g['ph'], 1): g['atoms'] for g in result['groups']}
+        atoms = {None if g['ph'] is None else round(g['ph'], 1): g['atoms'] for g in self.records(result)}
         self.assertEqual(atoms, {7.0: 3, 6.9: 3, 6.0: 1, 5.1: 1, None: 1})
 
 

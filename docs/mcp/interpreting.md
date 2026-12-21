@@ -23,11 +23,26 @@ which rules and data it used.
 **Outliers in `aggregate_shifts`**
 : Values are used as deposited, and a few are far outside any real range (a backbone ¹H at 131 ppm).
   They set `min` and `max` and can distort `mean` and `stddev`. The median and the percentiles (`p05`,
-  `p25`, `p75`, `p95`) barely feel them, and `shift_range_ppm` leaves them out.
+  `p25`, `p75`, `p95`) barely feel them.
 
-**No filtering by kind of sample**
-: Shift statistics include solid-state, denatured, paramagnetic and mis-referenced lists unless the
-  request filters them out. Referencing is neither checked nor corrected.
+**What is counted, and how to narrow it** (`get_shift_records`, `aggregate_shifts`, `aromatic_ring_flip_stats`)
+: Everything deposited counts unless the request filters it out: solid-state, denatured, paramagnetic and
+  mis-referenced lists too. These filters are all off by default. A result that used any says, under
+  `filters_applied`, what each one left out on its own.
+
+  - `entry_set: "filtered"` uses the entries behind the *filtered* tables of BMRB's
+    [chemical shift statistics](https://bmrb.io/ref_info/csstats.php), and gives the same numbers. It leaves
+    out entries with an aromatic ligand or a paramagnetic molecule, or with any shift more than 8 standard
+    deviations from the mean or outside fixed limits. An entry is left out whole, so this drops about a
+    fifth of protein shifts. It is meant for reference values, not for counting what is in the archive.
+  - `exclude_misreferenced` leaves out protein shift lists that PANAV
+    ([Wang, Wang & Wishart 2010](https://doi.org/10.1007/s10858-010-9407-y)) finds off by at least 1 ppm for
+    C, CA or CB, or 2 ppm for N. This is an estimate, and an unusual protein can be flagged wrongly. The
+    shifts themselves are never corrected. `get_experimental_conditions` gives the offsets.
+  - `sample_states`, `folding_states` and `paramagnetic` go by what the depositors wrote, sorted into
+    classes. Where an entry doesn't say, the class is `unknown`, which is kept only if it is asked for.
+    Folding state is blank for about a quarter of molecules, so look at how many are unknown before
+    drawing conclusions from the rest.
 
 **Conditions**
 : Normalised from free text. Temperatures are in K (°C converted; ranges and unrecognised units are

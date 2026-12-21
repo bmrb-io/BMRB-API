@@ -240,7 +240,8 @@ class MoleculeAndEntryToolTests(FixtureTestCase):
         self.assertEqual(related['203']['mutation'], 'L8A')
         self.assertEqual(related['202']['shift_lists'], [{'ph': 4.0, 'ph_deposited': 4.0, 'ph_scale': 'pH',
                                                           'temperature_k': 298.15, 'field_strengths_mhz': [800],
-                                                          'shifts': 1, 'assigned_chem_shift_list_id': 1}])
+                                                          'shifts': 1, 'assigned_chem_shift_list_id': 1,
+                                                          'sample_state': 'unknown'}])
         self.assertEqual(result['query'][0]['shift_lists'][0]['field_strengths_mhz'], [600])
         self.assertIn('Sequence similarity search is not available on this server.', result['notes'])
 

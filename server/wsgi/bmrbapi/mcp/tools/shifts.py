@@ -6,11 +6,14 @@ from bmrbapi.exceptions import RequestException
 from bmrbapi.mcp import tool
 from bmrbapi.mcp.database import prefer_hash_joins, read_only_cursor
 from bmrbapi.mcp.provenance import provenance
+from bmrbapi.mcp.quality import (REFERENCING, REFERENCING_NOTE, SAMPLE_NOTE, check_available, describe_lists,
+                                 needs_quality_filter, quality_notes, quality_report, quality_tables)
 from bmrbapi.mcp.semantics import PH_COLUMNS, field_strength_mhz, shift_list_conditions_sql
 from bmrbapi.mcp.tools.common import (CONDITION_TABLES, DUPLICATE_POLICY, ENTRY_IDS, FIELD_TABLES, FIELDS_ON,
                                       FILTER_PROPERTIES, PH, PH_NOTE, PH_ON, PH_TABLES, SHIFT_TABLES, TEMPERATURE,
                                       TEMPERATURE_BIN_PROPERTIES, TEMPERATURE_FLAG, column, describe_filters, field_filters, fields_cte,
-                                      needs_field_filter, ph_cte, shift_filters, temperature_bin_note,
+                                      needs_field_filter, ph_cte, selected_lists_sql, shift_filters,
+                                      temperature_bin_note,
                                       temperature_bin_columns)
 
 SHIFT_LIST_KEY = {
@@ -59,7 +62,9 @@ def _as_int(value):
         '(specific lists, as returned by get_shift_records). A shift list often comes from several '
         'experiments recorded at different fields, so field_strengths_mhz is a list. Raw values are '
         'included next to the normalized ones, and implausible temperatures are flagged rather than '
-        'corrected.'),
+        'corrected. Also says what kind of sample it was (solution or solid state, how folded, paramagnetic) and '
+        'whether the list looks mis-referenced, with PANAV\'s offsets: check that before comparing shifts between '
+        'entries.'),
     input_schema={
         'type': 'object',
         'properties': {
@@ -114,6 +119,8 @@ ORDER BY cse."Entry_ID", cse."Assigned_chem_shift_list_ID", web.convert_to_numer
                 row['experiment_id'] = _as_int(row['experiment_id'])
                 experiments[key].append(row)
 
+        kinds = describe_lists(cur, entries)
+        assessed = all(kind['referencing'] is not None for kind in kinds.values())
         result = {
             'shift_lists': [],
             'count': len(rows),
@@ -123,6 +130,7 @@ ORDER BY cse."Entry_ID", cse."Assigned_chem_shift_list_ID", web.convert_to_numer
             shift_list = {'entry_id': row['entry_id'], 'assigned_chem_shift_list_id': _as_int(row['list_id']),
                           'sample_condition_list_id': _as_int(row['sample_condition_list_id'])}
             shift_list.update((name, row[name]) for name in CONDITION_COLUMNS)
+            shift_list.update(kinds[(row['entry_id'], row['list_id'])])
             if arguments['include_experiments']:
                 shift_list['experiments'] = experiments.get((row['entry_id'], row['list_id']), [])
             result['shift_lists'].append(shift_list)
@@ -132,7 +140,8 @@ ORDER BY cse."Entry_ID", cse."Assigned_chem_shift_list_ID", web.convert_to_numer
                                                for e, l in sorted(wanted - found)]
 
         result['provenance'] = provenance(
-            cur, 'get_experimental_conditions', arguments, CONDITION_TABLES,
+            cur, 'get_experimental_conditions', arguments,
+            CONDITION_TABLES + ['Entry', 'Entity', 'Entity_assembly', 'Assembly'] + ([REFERENCING] if assessed else []),
             counting_unit='one row per assigned chemical shift list',
             notes=['Temperatures given in °C are converted to K; values recorded in K but below 150 K are '
                    'flagged as probably °C and not changed.',
@@ -140,7 +149,11 @@ ORDER BY cse."Entry_ID", cse."Assigned_chem_shift_list_ID", web.convert_to_numer
                    'Field strengths are the 1H frequency in MHz, parsed from free text; text naming several '
                    'fields, or 0 (unknown), gives no value.',
                    'field_strength_source says whether field strengths come from the experiments linked to '
-                   'the shift list, or from all spectrometers in the entry when none are linked.'])
+                   'the shift list, or from all spectrometers in the entry when none are linked.',
+                   SAMPLE_NOTE + ' folding_states is by entity_assembly_id.',
+                   REFERENCING_NOTE + ' An empty referencing means the list was not assessed (no protein shifts).'
+                   if assessed else 'referencing is null because this database does not have the assessment yet; it is '
+                                    'built by the next database reload.'])
     return result
 
 
@@ -207,8 +220,10 @@ def get_shift_records(arguments: dict) -> dict:
     # The counts only join the field strengths when they filter on them
     counted = 'FROM web.chem_shifts AS cs %s WHERE %s' % (filter_join, ' AND '.join(where))
     entry, shift_list = column('Entry_ID'), column('Assigned_chem_shift_list_ID')
+    quality_filter = needs_quality_filter(arguments)
     with read_only_cursor() as cur:
-        if field_filter or ph_filter:
+        check_available(cur, arguments)
+        if field_filter or ph_filter or quality_filter:
             prefer_hash_joins(cur)
         cur.execute(cte + 'SELECT count(*) AS records, count(DISTINCT {e}) AS entries, '
                           'count(DISTINCT ({e}, {l})) AS shift_lists {counted}'
@@ -252,12 +267,16 @@ LIMIT %(limit)s OFFSET %(offset)s""".format(
             'truncated': returned_through < summary['records'],
             'next_offset': returned_through if returned_through < summary['records'] else None,
         }
+        if quality_filter:
+            result['filters_applied'] = quality_report(cur, arguments, params, selected_lists_sql(arguments, params))
         result['provenance'] = provenance(
             cur, 'get_shift_records', arguments,
-            list(dict.fromkeys(SHIFT_TABLES + (FIELD_TABLES if with_fields else []) + (PH_TABLES if with_ph else []))),
+            list(dict.fromkeys(SHIFT_TABLES + (FIELD_TABLES if with_fields else []) + (PH_TABLES if with_ph else [])
+                               + quality_tables(arguments))),
             counting_unit='one record per chemical shift row (identical duplicate rows are merged)',
             notes=describe_filters(arguments) + [VIEW_NOTE, TEMPERATURE_NOTE]
-            + ([PH_NOTE] if arguments['include_conditions'] or 'ph_range' in arguments else []))
+            + ([PH_NOTE] if arguments['include_conditions'] or 'ph_range' in arguments else [])
+            + quality_notes(arguments))
     return result
 
 
@@ -336,7 +355,9 @@ def _round(expression: str, digits: int = 4) -> str:
         'with conflicting values are left out and counted. Temperatures are grouped in bins of '
         'temperature_bin_k (default 5 K) starting at temperature_bin_origin_k (default 0 °C), so 10 K bins '
         'are 0-10 °C, 10-20 °C and so on; pH (the H2O equivalent) in bins of ph_bin, and field strengths to the nearest 10 MHz; '
-        'a shift list recorded at several fields is grouped under the set of fields.'),
+        'a shift list recorded at several fields is grouped under the set of fields. Every deposited value counts '
+        'unless filtered: for reference values use entry_set "filtered", and for 13C and 15N exclude_misreferenced. '
+        'Groups come as columns and rows.'),
     input_schema={
         'type': 'object',
         'properties': dict(FILTER_PROPERTIES, **{
@@ -472,8 +493,10 @@ GROUP BY {grouping}""".format(
                         'FILTER (WHERE k.distinct_values = 1)' % ', '.join(str(p) for p, _ in PERCENTILES))
         size_column = 'atoms'
 
+    quality_filter = needs_quality_filter(arguments)
     with read_only_cursor() as cur:
-        if field_filter or 'ph_range' in arguments:
+        check_available(cur, arguments)
+        if field_filter or 'ph_range' in arguments or quality_filter:
             prefer_hash_joins(cur)
         cur.execute('WITH ' + ',\n'.join(ctes) + query, params)
         rows = cur.fetchall()
@@ -522,7 +545,7 @@ GROUP BY {grouping}""".format(
                       'by_ambiguity_code counts atoms by their ambiguity code; "none" means no code was given.',
                       'Values are as deposited, and a few are far outside any real range (typing errors, folded or '
                       'mis-referenced peaks). They set min and max and can distort mean and stddev; the median and '
-                      'percentiles barely feel them. shift_range_ppm leaves them out.']
+                      'percentiles barely feel them. entry_set "filtered" or shift_range_ppm leaves them out.']
         if 'temperature' in group_by or 'temperature_range_k' in arguments:
             notes.append(TEMPERATURE_NOTE)
         if 'ph' in group_by or 'ph_range' in arguments:
@@ -532,16 +555,22 @@ GROUP BY {grouping}""".format(
         if any(group in ('ph', 'field_strength') for group in group_by):
             notes.append('Grouped conditions are binned: pH to %s, field strength to the nearest 10 MHz. Shift '
                          'lists without the value are grouped under null.' % arguments['ph_bin'])
+        columns = list(results[0]) if results else key_aliases
         result = {
             'mode': 'pairs' if pair_mode else 'distribution',
-            'groups': results,
+            'columns': columns,
+            'rows': [[group[name] for name in columns] for group in results],
             'total_groups': total_groups,
             'truncated': total_groups > len(results),
-            'provenance': provenance(cur, 'aggregate_shifts', arguments,
-                                     list(dict.fromkeys(SHIFT_TABLES + (FIELD_TABLES if field_filter or field_group
-                                                                        else []) + (PH_TABLES if with_ph else []))),
-                                     counting_unit=counting_unit, notes=notes),
         }
+        if quality_filter:
+            result['filters_applied'] = quality_report(cur, arguments, params,
+                                                       selected_lists_sql(arguments, params, atom_names))
+        result['provenance'] = provenance(
+            cur, 'aggregate_shifts', arguments,
+            list(dict.fromkeys(SHIFT_TABLES + (FIELD_TABLES if field_filter or field_group else [])
+                               + (PH_TABLES if with_ph else []) + quality_tables(arguments))),
+            counting_unit=counting_unit, notes=notes + quality_notes(arguments))
     return result
 
 

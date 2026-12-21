@@ -14,6 +14,8 @@ from bmrbapi.exceptions import RequestException
 from bmrbapi.mcp import tool
 from bmrbapi.mcp.database import read_only_cursor
 from bmrbapi.mcp.provenance import provenance
+from bmrbapi.mcp.quality import (QUALITY_PROPERTIES, check_available, needs_quality_filter, quality_conditions,
+                                 quality_notes, quality_report, quality_tables)
 from bmrbapi.mcp.semantics import shift_list_ph_sql
 from bmrbapi.mcp.tools.common import (ENTRY_IDS, PH_NOTE, PH_TABLES, TEMPERATURE_BIN_PROPERTIES, check_range,
                                        range_schema, temperature_bin_columns, temperature_bin_note)
@@ -96,6 +98,7 @@ DESCRIPTION = (
             'temperature_range_k': range_schema('Only shift lists measured in this temperature range, in K.'),
             'ph_range': range_schema('Only shift lists measured in this pH range (the H2O equivalent, with pH* and '
                                      'pD values converted).'),
+            **QUALITY_PROPERTIES,
             'group_by': {'type': 'array', 'uniqueItems': True, 'maxItems': 3, 'default': ['residue_type'],
                          'items': {'type': 'string', 'enum': list(GROUPS)}},
             'temperature_split_k': {'type': 'number', 'minimum': 0, 'maximum': 1000, 'default': 288.15,
@@ -138,6 +141,12 @@ def aromatic_ring_flip_stats(arguments: dict) -> dict:
             check_range(arguments, name)
             params[name + '_min'], params[name + '_max'] = arguments[name]
             where.append('%s BETWEEN %%(%s_min)s AND %%(%s_max)s' % (sql_column, name, name))
+
+    selected_lists = """SELECT DISTINCT p.entry_id::text AS entry_id, p.assigned_chem_shift_list_id::text AS list_id,
+       p.entity_assembly_id::text AS assembly_id, p.comp_id FROM web.aromatic_ring_pairs AS p %s WHERE %s""" % (
+        ph_join, ' AND '.join(where))
+    where += quality_conditions(arguments, params, 'p.entry_id', 'p.assigned_chem_shift_list_id', 'p.entity_assembly_id',
+                                'p.comp_id')
 
     def accepted(code: str) -> str:
         if 'ambiguity_codes' not in arguments:
@@ -198,6 +207,7 @@ categorized AS (
     keys = [key for g in arguments['group_by']
             for key in (temperature_bin_columns('r.temperature_k', arguments) if g == 'temperature' else GROUPS[g])]
     with read_only_cursor() as cur:
+        check_available(cur, arguments)
         try:
             cur.execute(ctes + _aggregate_sql(keys), params)
         except psycopg.errors.UndefinedTable:
@@ -232,11 +242,14 @@ LIMIT %(rings_limit)s""", params)
             result['rings_truncated'] = len(result['rings']) == arguments['rings_limit'] and \
                 sum(totals[c] for c in arguments['ring_categories']) > arguments['rings_limit']
 
+        if needs_quality_filter(arguments):
+            result['filters_applied'] = quality_report(cur, arguments, params, selected_lists)
         result['provenance'] = provenance(
-            cur, 'aromatic_ring_flip_stats', arguments, TABLES + (PH_TABLES if with_ph else []),
+            cur, 'aromatic_ring_flip_stats', arguments,
+            list(dict.fromkeys(TABLES + (PH_TABLES if with_ph else []) + quality_tables(arguments))),
             counting_unit='one Phe/Tyr ring (entry_id, entity_assembly_id, comp_index_id) per assigned chemical '
                           'shift list',
-            notes=_notes(arguments))
+            notes=_notes(arguments) + quality_notes(arguments))
     return result
 
 

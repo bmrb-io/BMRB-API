@@ -7,6 +7,7 @@ from bmrbapi.exceptions import RequestException, ServerException
 from bmrbapi.mcp import tool
 from bmrbapi.mcp.database import read_only_cursor
 from bmrbapi.mcp.provenance import provenance
+from bmrbapi.mcp.quality import describe_lists
 from bmrbapi.mcp.semantics import shift_list_conditions_sql
 from bmrbapi.mcp.tools.common import ENTRY_IDS, PH_NOTE
 from bmrbapi.views.sql.db_links import PDB_LINKS
@@ -423,9 +424,16 @@ SELECT l.entry_id, l.list_id, l.ph, l.ph_deposited, l.ph_scale, l.temperature_k,
 FROM lists AS l LEFT JOIN counts AS c USING (entry_id, list_id)
 ORDER BY l.entry_id, web.convert_to_numeric(l.list_id)""".format(
                 conditions=shift_list_conditions_sql('"Entry_ID" = ANY(%(entries)s)')), {'entries': entries})
-            for row in cur.fetchall():
-                entry_id = row.pop('entry_id')
-                row['assigned_chem_shift_list_id'] = _as_int(row.pop('list_id'))
+            rows = cur.fetchall()
+            kinds = describe_lists(cur, entries)
+            for row in rows:
+                entry_id, list_id = row.pop('entry_id'), row.pop('list_id')
+                row['assigned_chem_shift_list_id'] = _as_int(list_id)
+                kind = kinds[(entry_id, list_id)]
+                row['sample_state'] = kind['sample_state']
+                # Only where there is something to warn about, to keep the result short
+                if any(copy['flagged'] for copy in kind['referencing'] or ()):
+                    row['probably_misreferenced'] = True
                 conditions[entry_id].append(row)
 
         result = {'query': [], 'related': [], 'related_entries': total_entries,
@@ -460,6 +468,7 @@ ORDER BY l.entry_id, web.convert_to_numeric(l.list_id)""".format(
                    'polymer type.',
                    'Starting from an entry, the other entities of that same entry are not reported as related.',
                    'shift_lists gives each entry\'s assigned chemical shift lists with their conditions and the '
-                   'number of shifts in each.']
+                   'number of shifts in each. probably_misreferenced marks a list PANAV finds off; '
+                   'get_experimental_conditions has the offsets, and more on the sample.']
             + ([PH_NOTE] if arguments['include_conditions'] else []) + notes)
     return result

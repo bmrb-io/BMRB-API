@@ -8,6 +8,7 @@ Field strengths aren't in it, so they are joined in separately (semantics.shift_
 """
 
 from bmrbapi.exceptions import RequestException
+from bmrbapi.mcp.quality import QUALITY_PROPERTIES, quality_conditions
 from bmrbapi.mcp.semantics import (D2O_ONLY_PERCENT, GLASOE_LONG, IMPLAUSIBLE_TEMPERATURE_K, KREZEL_BAL,
                                    shift_list_fields_sql, shift_list_ph_sql)
 
@@ -60,6 +61,7 @@ FILTER_PROPERTIES = {
                        'older entries link none, and then all spectrometers in the entry are used instead. '
                        'Set this to true to use only shift lists whose own linked experiments give a field '
                        'strength (lists whose experiments name no readable field are left out too).'},
+    **QUALITY_PROPERTIES,
 }
 
 # The filters that need field strengths joined in
@@ -169,9 +171,10 @@ def atom_name_condition(sql_column: str, atom_names: list[str], params: dict, ke
     return '(%s)' % ' OR '.join(parts)
 
 
-def shift_filters(arguments: dict, params: dict, atom_names: list[str] = None) -> list[str]:
-    """ SQL conditions on web.chem_shifts AS cs, for every filter except field strength. A pH range is
-    a condition on the shift list's pH (p, ph_cte), which the caller joins with PH_ON. """
+def shift_filters(arguments: dict, params: dict, atom_names: list[str] = None, quality: bool = True) -> list[str]:
+    """ SQL conditions on web.chem_shifts AS cs, for every filter except field strength; without the
+    filters on the kind of data (bmrbapi.mcp.quality) if not `quality`. A pH range is a condition on
+    the shift list's pH (p, ph_cte), which the caller joins with PH_ON. """
 
     conditions = ["cs.database = 'macromolecules'"]
     if 'entry_ids' in arguments:
@@ -195,7 +198,31 @@ def shift_filters(arguments: dict, params: dict, atom_names: list[str] = None) -
             check_range(arguments, name)
             params[name + '_min'], params[name + '_max'] = arguments[name]
             conditions.append('%s BETWEEN %%(%s_min)s AND %%(%s_max)s' % (sql_column, name, name))
+    if quality:
+        conditions += quality_conditions(arguments, params, column('Entry_ID'), column('Assigned_chem_shift_list_ID'),
+                                         column('Entity_assembly_ID'), column('Comp_ID'))
     return conditions
+
+
+def selected_lists_sql(arguments: dict, params: dict, atom_names: list[str] = None) -> str:
+    """ SQL for the shift lists with shifts that pass every filter but those on the kind of data, for
+    quality_report. """
+
+    where = shift_filters(arguments, params, atom_names=atom_names, quality=False)
+    ctes, joins = [], []
+    if needs_field_filter(arguments):
+        ctes.append('f AS (%s)' % fields_cte(arguments, params))
+        joins.append('JOIN f ON ' + FIELDS_ON)
+        where += field_filters(arguments, params)
+    if 'ph_range' in arguments:
+        ctes.append('p AS (%s)' % ph_cte(arguments, params))
+        joins.append('JOIN p ON ' + PH_ON)
+    return """{ctes} SELECT DISTINCT {entry}::text AS entry_id, {shift_list}::text AS list_id,
+       {assembly}::text AS assembly_id, {comp} AS comp_id
+FROM web.chem_shifts AS cs {joins} WHERE {where}""".format(
+        ctes='WITH ' + ', '.join(ctes) if ctes else '', entry=column('Entry_ID'),
+        shift_list=column('Assigned_chem_shift_list_ID'), assembly=column('Entity_assembly_ID'), comp=column('Comp_ID'),
+        joins=' '.join(joins), where=' AND '.join(where))
 
 
 def field_filters(arguments: dict, params: dict) -> list[str]:
