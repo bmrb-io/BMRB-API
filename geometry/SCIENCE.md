@@ -50,7 +50,8 @@ and trans Pro only.
   established approach is LACS (Wang & Markley 2005: the offset from the intercept of Cα/C′/Hα
   secondary shift against Cα − Cβ) and PANAV (Wang et al. 2010); simpler, the median secondary
   shift of the list against the archive. A view then gives corrected shifts for those who want
-  them. This is the decided "flag, don't exclude" (TODO, Decisions F).
+  them. This is the decided "flag, don't exclude" (TODO, Decisions F). Done 2026-12-21 with PANAV
+  (`bmrb_shift_referencing`, per list and chain; 13C and 15N only, no 1H offset).
 - **Outlier scores per shift**: z-score against `shift_statistics` for its residue and atom, so
   "unusual" (Q1, Q6) is a `WHERE` clause with the user's threshold.
 - **`shift_statistics` over a filtered subset** as well as `all` (solution, diamagnetic, no

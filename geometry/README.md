@@ -245,6 +245,17 @@ licence text): set `GEOMETRY_RCI_DIR` (compose mounts it at `/rci`); without it 
 are empty. `GET /v1/tables` describes
 every column.
 
+### Chemical shift referencing
+
+`bmrb_shift_referencing` has PANAV's reference offsets (Wang, Wang & Wishart 2010, J Biomol NMR
+47:85) for C′, CA, CB and N of every BMRB protein shift list, per copy of the entity, with the
+assignments it calls deviant or suspicious: the jar the API's validation runs, copied into
+`reboxitory/data`, run on a loop built from `bmrb_shifts` (the same output as for the deposited
+loop on the 42 lists checked). An offset is the correction to add; `flagged` marks offsets of
+1 ppm (¹³C) or 2 ppm (¹⁵N) and more, this pipeline's threshold. The shifts themselves are left as
+deposited. It needs Java (`REBOXITORY_JAVA`, in the image); without it the table is empty. PANAV's
+output is cached under `work/panav/`.
+
 ### NMR restraints
 
 `distance_restraints`, `torsion_restraints` and `rdc_restraints` have the restraints of every NMR
@@ -585,9 +596,11 @@ hydrogens standing in for Reduce's.
   disordered, paramagnetic, in micelles, at any pressure. `shift_statistics` (subset `all`) is
   computed over all of them without the filtering BMRB's own statistics apply, so its SDs are
   inflated by outliers; use `median` and `mad`, or compute statistics over a filtered set.
-- Chemical shift referencing is neither checked nor corrected. Mis-referenced lists (¹³C and ¹⁵N
+- Chemical shift referencing is checked but not corrected. Mis-referenced lists (¹³C and ¹⁵N
   lists offset by a constant, from another reference compound or an indirect-referencing mistake)
-  are in every table, and in every `delta` of `shift_random_coil`. *(planned: flagged)*
+  are in every table, and in every `delta` of `shift_random_coil`; `bmrb_shift_referencing` has
+  PANAV's offsets per list and chain to filter on or correct with. PANAV's ¹⁵N offsets scatter
+  more than its ¹³C ones, and an offset without shifts of its atom is null.
 - Deuterium isotope effects are not corrected: in perdeuterated proteins the ¹³Cα and ¹³Cβ shifts
   move upfield, which shows up as secondary shift. Neither the labelling of the sample nor a
   correction is in the tables.

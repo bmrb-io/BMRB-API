@@ -49,6 +49,7 @@ ENTRY_STAGE_MODULES = (
 RELEASE_STEP_MODULES = (
     'clusters',
     'bmrb_shifts',
+    'referencing',
     'reference_shifts',
     'calibrations',
     'structure_pairs',

@@ -22,6 +22,12 @@ RUN apt-get update \
  && rm -rf /var/lib/apt/lists/* \
  && mkdssp --version
 
+# Java, for PANAV (stages/referencing.py; the jar is in reboxitory/data)
+RUN apt-get update \
+ && apt-get install -y --no-install-recommends default-jre-headless \
+ && rm -rf /var/lib/apt/lists/* \
+ && java -version
+
 ENV PYTHONDONTWRITEBYTECODE=1 \
     PYTHONUNBUFFERED=1 \
     HOME=/tmp \

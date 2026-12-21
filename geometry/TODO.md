@@ -957,8 +957,15 @@ The user's decisions on SCIENCE.md's improvements (2026-12-21), none started yet
 - [ ] (F) Random coil: Schwarzinger et al. 2001 as a second source (table and neighbour
       corrections, checked against the paper); POTENCI after a licence check and reproducing its
       published examples.
-- [ ] (F) Referencing: the API's PANAV offsets per shift list and nucleus in `bmrb_shift_lists`,
-      with a flag beyond a threshold; deposited values unchanged.
+- [x] (F) Referencing: PANAV's offsets per shift list and chain in a new release step,
+      `bmrb_shift_referencing` (its own table rather than columns of `bmrb_shift_lists`, which
+      another step owns). PANAV run by the geometry image itself (the jar copied into
+      `reboxitory/data`, Java added to the image), not through the API: 0.1 s a run, cached by
+      the loop's hash. A loop rebuilt from `bmrb_shifts` gave PANAV's output for the deposited
+      loop on all 42 lists of 4020, 5387, 6457, 15000, 17769, 18857. PANAV prints offsets for
+      nuclei the list lacks (kept null) and "No reference offsets required" for tiny lists. Flag
+      thresholds 1 ppm ¹³C, 2 ppm ¹⁵N (its ¹⁵N offsets scatter: 6457 +1.09). No re-ingest needed,
+      a release build. **Not tried in Docker** (`default-jre-headless`).
 - [ ] (F) Measured order parameters (NMR-STAR `Order_param`) as a table in the BMRB step, mapped
       to PDB residues like the shifts.
 - [x] (E) The own residue's ring-current and field contributions as separate columns
