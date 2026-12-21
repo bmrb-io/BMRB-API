@@ -1,3 +1,6 @@
 [submodule "server/wsgi/bmrbapi/submodules/fasta36"]
 	path = server/wsgi/bmrbapi/submodules/fasta36
 	url = https://github.com/wrpearson/fasta36.git
+[submodule "server/wsgi/bmrbapi/submodules/panav_rs"]
+	path = server/wsgi/bmrbapi/submodules/panav_rs
+	url = https://github.com/bmrb-io/panav.git

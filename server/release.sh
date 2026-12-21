@@ -8,6 +8,11 @@ fi
 
 if [[ $# -eq 0 ]]; then
   git describe --abbrev=0 > wsgi/bmrbapi/version.txt
+  # PANAV (panav_rs) is built from the panav_rs submodule: check out the commit this one pins
+  if ! git submodule update --init wsgi/bmrbapi/submodules/panav_rs; then
+    echo "Checking out the panav_rs submodule failed."
+    exit 2
+  fi
   if ! sudo docker build -t webapi .; then
     echo "Docker build failed."
     exit 2

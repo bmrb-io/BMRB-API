@@ -1,6 +1,4 @@
-import os
 import re
-import subprocess
 import tempfile
 import zlib
 from hashlib import md5
@@ -8,6 +6,7 @@ from time import time as unix_time
 from typing import List, Dict, Union
 
 import avs_rs
+import panav_rs
 import pynmrstar
 import werkzeug.utils
 from flask import Blueprint, Response, request, jsonify, send_file, make_response
@@ -112,59 +111,6 @@ def get_saveframes_by_name(entry_id: str, saveframe_names: List[str], format_: s
             continue
 
     return jsonify(result)
-
-
-def panav_parser(panav_text: bytes) -> dict:
-    """ Parses the PANAV data into something jsonify-able."""
-
-    panav_text: str = panav_text.decode()
-
-    lines = panav_text.split("\n")
-
-    # Initialize the result dictionary
-    result = {'offsets': {}, 'deviants': [], 'suspicious': [], 'text': panav_text}
-
-    # Variables to keep track of output line numbers
-    deviant_line = 5
-    suspicious_line = 6
-
-    # There is an error
-    if len(lines) < 3:
-        raise ServerException("PANAV failed to produce expected output. Output: %s" % panav_text)
-
-    # Check for unusual output
-    if "No reference" in lines[0]:
-        # Handle the special case when no offsets
-        result['offsets'] = {'CO': float(0), 'CA': float(0), 'CB': float(0), 'N': float(0)}
-        deviant_line = 1
-        suspicious_line = 2
-    # Normal output
-    else:
-        result['offsets']['CO'] = float(lines[1].split(" ")[-1].replace("ppm", ""))
-        result['offsets']['CA'] = float(lines[2].split(" ")[-1].replace("ppm", ""))
-        result['offsets']['CB'] = float(lines[3].split(" ")[-1].replace("ppm", ""))
-        result['offsets']['N'] = float(lines[4].split(" ")[-1].replace("ppm", ""))
-
-    # Figure out how many deviant and suspicious shifts were detected
-    num_deviants = int(lines[deviant_line].rstrip().split(" ")[-1])
-    num_suspicious = int(lines[suspicious_line + num_deviants].rstrip().split(" ")[-1])
-    suspicious_line += num_deviants + 1
-    deviant_line += 1
-
-    # Get the deviants
-    for deviant in lines[deviant_line:deviant_line + num_deviants]:
-        res_num, res, atom, shift = deviant.strip().split(" ")
-        result['deviants'].append({"residue_number": res_num, "residue_name": res,
-                                   "atom": atom, "chemical_shift_value": shift})
-
-    # Get the suspicious shifts
-    for suspicious in lines[suspicious_line:suspicious_line + num_suspicious]:
-        res_num, res, atom, shift = suspicious.strip().split(" ")
-        result['suspicious'].append({"residue_number": res_num, "residue_name": res,
-                                     "atom": atom, "chemical_shift_value": shift})
-
-    # Return the result dictionary
-    return result
 
 
 @entry_endpoints.route('/entry', methods=['POST'])
@@ -632,21 +578,25 @@ def avs_entry_for(entry: pynmrstar.Entry, saveframe: pynmrstar.Saveframe, cs_loo
 
 
 def run_panav(cs_loop: pynmrstar.Loop) -> dict:
-    """ Runs PANAV on a chemical shift loop, and returns its parsed result, or
-    {"error": ...} if it failed. """
+    """ Runs PANAV (panav_rs, its Rust port, in submodules/panav_rs) on a chemical shift loop,
+    and returns its result, or {"error": ...} if it failed. The result is what this used to
+    parse from the Java PANAV's output: the offsets (0 for each where PANAV reports none),
+    the deviant and suspicious shifts (each atom with the colon PANAV prints after it), and
+    PANAV's text. """
 
-    with tempfile.NamedTemporaryFile(dir="/dev/shm") as chem_shifts:
-        chem_shifts.write(str(cs_loop).encode())
-        chem_shifts.flush()
+    try:
+        found = panav_rs.check_loop(cs_loop)
+    except panav_rs.PanavError:
+        return {"error": "PANAV failed on this entry."}
 
-        panav_location = os.path.join(querymod.SUBMODULE_DIR, "panav/panav.jar")
-        try:
-            res = subprocess.check_output(["java", "-cp", panav_location, "CLI", "-f", "star", "-i",
-                                           chem_shifts.name], stderr=subprocess.STDOUT)
-            # There is a -j option that produces a somewhat usable JSON...
-            return panav_parser(res)
-        except (subprocess.CalledProcessError, ServerException, ValueError, IndexError):
-            return {"error": "PANAV failed on this entry."}
+    def shifts(flagged: List[panav_rs.Shift]) -> List[dict]:
+        return [{"residue_number": shift.residue_number, "residue_name": shift.residue_name,
+                 "atom": shift.atom + ":", "chemical_shift_value": shift.chemical_shift_value}
+                for shift in flagged]
+
+    return {'offsets': found.offsets or {nucleus: 0.0 for nucleus in panav_rs.NUCLEI},
+            'deviants': shifts(found.deviants), 'suspicious': shifts(found.suspicious),
+            'text': found.text}
 
 
 def protein_chains(entry: pynmrstar.Entry, cs_loop: pynmrstar.Loop) -> List[tuple]:

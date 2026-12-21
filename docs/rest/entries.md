@@ -163,6 +163,8 @@ GET /entry/{entry_id}/validate
 Runs two assignment validation programs on the entry and returns their results:
 [AVS](https://doi.org/10.1023/B:JNMR.0000015420.44364.06) (Moseley et al., 2004) and
 [PANAV](https://doi.org/10.1007/s10858-010-9407-y) (Wang et al., 2010). Both are meant for proteins.
+Both run as Rust ports ([AVS](https://github.com/bmrb-io/AVS), [PANAV](https://github.com/bmrb-io/panav)), which
+give the results of the original programs.
 `entry_id` may be the key of an {ref}`uploaded entry <store-entry>`, to validate a file of your own.
 
 The result is keyed by the entry ID, and has these parts:

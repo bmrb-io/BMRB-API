@@ -6,7 +6,6 @@ RUN apk update && \
         bash \
         ca-certificates \
         git \
-        openjdk8-jre \
         perl \
         postgresql-libs \
         wget \
@@ -40,6 +39,10 @@ RUN sed -i 's/-DPOSIX_C_SOURCE=2/-DPOSIX_C_SOURCE=2 -D_GNU_SOURCE/' /opt/wsgi/bm
 COPY wsgi/requirements.txt /tmp/requirements.txt
 RUN pip install --upgrade pip wheel
 RUN pip install uwsgi -r /tmp/requirements.txt
+
+# PANAV, for /entry/<id>/validate: panav_rs, its Rust port (the panav_rs submodule). Building it needs cargo
+COPY ./wsgi/bmrbapi/submodules/panav_rs /opt/wsgi/bmrbapi/submodules/panav_rs
+RUN pip install /opt/wsgi/bmrbapi/submodules/panav_rs && rm -rf /root/.cache
 
 COPY ./wsgi /opt/wsgi/
 
