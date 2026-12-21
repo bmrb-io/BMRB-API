@@ -97,7 +97,7 @@ def con():
 def test_random_coil_matches_the_calculator(con):
     rows = con.execute("SELECT assigned_chem_shift_list_id, comp_index_id, atom_id, rc_value, rc_sequence, "
                        "temperature_corrected, ph_corrected, neighbors_standard FROM shift_random_coil "
-                       "WHERE entry_id = '100'").fetchall()
+                       "WHERE entry_id = '100' AND is_default").fetchall()
     at_25 = calculator(SEQUENCE, 25.0, 7.0)
     seen = 0
     for list_id, index, atom, rc_value, rc_sequence, temperature_corrected, ph_corrected, standard in rows:
@@ -122,7 +122,7 @@ def test_random_coil_matches_the_calculator(con):
 
 def test_random_coil_without_neighbours_or_flagged_temperature(con):
     row = con.execute("SELECT rc_value, temperature_corrected, ph_corrected FROM shift_random_coil "
-                      "WHERE entry_id = '200'").fetchone()
+                      "WHERE entry_id = '200' AND is_default").fetchone()
     # 25 "K" is flagged (probably °C), so no temperature correction; Ser isn't pH-dependent
     assert row == (pytest.approx(RC_ARRAYS['ca_av'][15]), False, False)
 
@@ -142,19 +142,80 @@ def test_neighbours_are_those_of_the_shift_s_own_entity():
     for name in ('bmrb_entity_map', 'bmrb_residue_map', 'chains', 'residues'):
         _table(con, name, [])
     reference_shifts.run(ReleaseContext(con=con, settings=None, results={}, bmrb=None, building=None))
-    found = dict(con.execute("SELECT entity_id, rc_sequence FROM shift_random_coil WHERE entry_id = '300'").fetchall())
+    found = dict(con.execute("SELECT entity_id, rc_sequence FROM shift_random_coil WHERE entry_id = '300' "
+                             "AND is_default").fetchall())
     for entity, sequence in sequences.items():
         assert found[entity] == pytest.approx(calculator(sequence, 5.0, 7.0)[1]['CA'], abs=1e-9), entity
 
 
 def test_random_coil_tables(con):
-    assert con.execute("SELECT count(*) FROM random_coil_shifts WHERE state = 'reference'").fetchone()[0] \
-        == 20 * 6 - 3  # no Gly CB, Pro N, Pro H
+    assert con.execute("SELECT count(*) FROM random_coil_shifts WHERE state = 'reference' AND source = ?",
+                       [reference_shifts.SOURCE]).fetchone()[0] == 20 * 6 - 3  # no Gly CB, Pro N, Pro H
     assert con.execute("SELECT value, ka FROM random_coil_shifts WHERE comp_id = 'HIS' AND atom_id = 'CA' "
                        "AND state = 'deprotonated'").fetchone() == (56.69, 1.67e-7)
     # Gln is the reference neighbour of the QQXQQ peptides: its general corrections are 0
     assert con.execute("SELECT max(abs(correction)) FROM random_coil_corrections WHERE applies_to = 'ALL' "
-                       "AND neighbor_comp_id = 'GLN'").fetchone()[0] == 0
+                       "AND neighbor_comp_id = 'GLN' AND source = ?", [reference_shifts.SOURCE]).fetchone()[0] == 0
+
+
+def test_schwarzinger_transcription():
+    """ Every correction of Schwarzinger et al. 2001 (Tables 1-5) is its glycine's shift in GGXGG less the
+    same glycine's in GGGGG (the Gly row), eqs 1-4: recomputed from the transcribed shifts, this catches a
+    misread digit in either. The one exception is printed in the paper: Pro's B for CA (footnote e). """
+
+    _, tables = reference_shifts.schwarzinger_tables()
+    assert set(tables) == {'HA', 'CA', 'H', 'N', 'C'}
+    for atom, rows in tables.items():
+        assert set(rows) == set(reference_shifts.RC_ORDER), atom
+        reference, zeros = rows['GLY']
+        assert zeros == (0, 0, 0, 0)
+        for comp, (shifts, factors) in rows.items():
+            for letter, shift, ref, factor in zip('ABCD', shifts, reference, factors):
+                if (atom, comp, letter) == ('CA', 'PRO', 'B'):
+                    assert (round(shift - ref, 2), factor) == (-0.77, -2.0)
+                    continue
+                assert factor == pytest.approx(shift - ref, abs=0.0101), (atom, comp, letter)
+
+
+def test_schwarzinger_values(con):
+    values = {(c, a, s): v for c, a, s, v in con.execute(
+        "SELECT comp_id, atom_id, state, value FROM random_coil_shifts WHERE source = ?",
+        [reference_shifts.SCHWARZINGER_SOURCE]).fetchall()}
+    # Schwarzinger et al. 2000, Table 1 (checked against the page)
+    assert values[('ALA', 'CA', 'reference')] == 52.8 and values[('ALA', 'C', 'reference')] == 178.5
+    assert values[('CYS', 'CB', 'reference')] == 28.3 and values[('CYS', 'CB', 'oxidized')] == 41.2
+    assert values[('PRO', 'CA', 'reference')] == 63.7 and values[('PRO', 'CA', 'cis')] == 63.0
+    assert ('PRO', 'N', 'reference') not in values and ('PRO', 'C', 'cis') not in values
+    assert ('GLY', 'CB', 'reference') not in values and values[('GLY', 'HA', 'reference')] == 4.02
+    assert sum(1 for k in values if k[2] == 'reference') == 20 * 6 - 3
+    # A, B, C, D are the neighbours at +2, +1, -1, -2: Pro after a residue lowers its C' by 2.84 (B)
+    assert con.execute("SELECT correction FROM random_coil_corrections WHERE source = ? AND atom_id = 'C' "
+                       "AND neighbor_offset = 1 AND neighbor_comp_id = 'PRO'",
+                       [reference_shifts.SCHWARZINGER_SOURCE]).fetchone() == (-2.84,)
+
+
+def test_schwarzinger_random_coil(con):
+    """ Eq. 5 of Schwarzinger et al. 2001 on the test sequence, by hand from the tables: no temperature or
+    pH correction for this source; CB has no neighbour corrections. """
+
+    base, tables = reference_shifts.schwarzinger_tables()
+    residues = [ONE_TO_THREE[c] for c in SEQUENCE]
+    rows = con.execute("SELECT assigned_chem_shift_list_id, comp_index_id, atom_id, rc_value, rc_sequence, "
+                       "temperature_corrected, ph_corrected, neighbors_standard, is_default FROM shift_random_coil "
+                       "WHERE entry_id = '100' AND source = ?", [reference_shifts.SCHWARZINGER_SOURCE]).fetchall()
+    assert rows
+    for list_id, index, atom, rc_value, rc_sequence, t_corrected, ph_corrected, standard, default in rows:
+        comp, rc_atom = residues[index - 1], 'HA' if atom in ('HA2', 'HA3') else atom
+        expected = base[(comp, 'reference')][rc_atom]
+        for letter, offset in reference_shifts.SCHWARZINGER_OFFSETS.items():
+            j = index - 1 + offset
+            if rc_atom in tables and 0 <= j < len(residues):
+                expected += tables[rc_atom][residues[j]][1]['ABCD'.index(letter)]
+        assert rc_value == rc_sequence == pytest.approx(expected, abs=1e-9), (index, atom)
+        assert standard and not t_corrected and not ph_corrected and not default
+    # Every default row has a Schwarzinger row too (both sources cover the same atoms here)
+    assert len(rows) == con.execute("SELECT count(*) FROM shift_random_coil WHERE entry_id = '100' "
+                                    "AND is_default").fetchone()[0]
 
 
 def test_statistics_merge_duplicates(con):

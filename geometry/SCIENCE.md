@@ -56,7 +56,7 @@ and trans Pro only.
   "unusual" (Q1, Q6) is a `WHERE` clause with the user's threshold.
 - **`shift_statistics` over a filtered subset** as well as `all` (solution, diamagnetic, no
   denaturant, offsets within a tolerance), as BMRB's own filtered statistics are.
-- **Random coil**: the alternative sets already decided (Schwarzinger 2001, POTENCI); a
+- **Random coil**: the alternative sets already decided (Schwarzinger: done 2026-12-21; POTENCI); a
   `cys_state` (reduced, disulfide, metal-bound) from the mapped structure and from the entry's
   bond loop, with oxidised-Cys reference values (Sharma & Rajarathnam 2000 is the usual source for
   the Cβ rule); cis/trans Pro from the structure's ω; a deuterium isotope correction table

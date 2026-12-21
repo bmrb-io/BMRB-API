@@ -33,6 +33,29 @@ does to its CA), with a 21st entry, 0, for "no residue" (chain ends). Gln's gene
 0 by definition (the reference peptides are QQXQQ), as are Gly's in the glycine-specific set
 (GGXGG). A 0 for Gly CB and for Pro N and H means "none". Temperature coefficients are ppb/K, from
 5 °C: shift(T) = shift(5 °C) + (T - 278.15 K) * coefficient / 1000.
+
+A second source (user, 2026-12-21), "Schwarzinger et al. 2001", from two papers read and checked
+on 2026-12-21:
+  [3] Schwarzinger S, Kroon GJA, Foss TR, Wright PE, Dyson HJ (2000) Random coil chemical shifts
+      in acidic 8 M urea: implementation of random coil shift data in NMRView. J Biomol NMR
+      18:43-48. doi:10.1023/A:1008386816521. Table 1 (p. 46): Ac-GGXGG-NH2 in 8 M urea, pH 2.3,
+      293 K (DSS). Text extracted from the PDF and compared with the rendered page.
+  [4] Schwarzinger S, Kroon GJA, Foss TR, Chung J, Wright PE, Dyson HJ (2001) Sequence-dependent
+      correction of random coil NMR chemical shifts. J Am Chem Soc 123:2970-2978.
+      doi:10.1021/ja003760i. Tables 1-5 (HA, CA, HN, N, C'; images in the PDF, transcribed by eye):
+      the shifts of the glycines of Ac-GGXGG-NH2 and the corrections A-D they give against
+      Ac-GGGGG-NH2 (eqs 1-4). Eq. 5: delta(R) = delta_rc(R) + A + B + C + D, with B from the residue
+      after R (X = R+1 acts on G2, before it), C from the residue before (X = R-1 acts on G4), A
+      from R+2 and D from R-2. A test recomputes every correction from the transcribed glycine
+      shifts (correction = G - G of the Gly row), which catches a misread digit in either.
+      The one exception is printed in Table 2: Pro's B for CA is -2.0, not the -0.77 the GGPGG
+      shifts give (footnote e: taken from Wishart et al.'s GGXPGG data); the table's -2.0 is used.
+No temperature coefficients and no pH states: shift_random_coil leaves this source uncorrected for
+temperature and pH (temperature_corrected, ph_corrected false). Hβ values of [3] are not loaded
+(not stereo-specific: "Hβ1, Hβ2"). Cys: the reduced value is the reference; the oxidized (disulfide)
+one is state "oxidized". Pro: trans is the reference, cis is state "cis" (C' not determined). The
+NMRView implementation of [4] corrects HA only for aromatic neighbours; eq. 5 is applied here to
+every corrected atom alike.
 """
 
 import logging
@@ -167,6 +190,185 @@ RC_ARRAYS = {
     'his_ph_0': ((55.30, 28.89, 174.37, 120.00, 8.78, 4.69), (56.69, 31.27, 175.85, 121.46, 8.44, 4.63)),
 }
 
+SCHWARZINGER_SOURCE = 'Schwarzinger et al. 2001'
+SCHWARZINGER_CITATION = ('Schwarzinger S, Kroon GJA, Foss TR, Wright PE, Dyson HJ (2000) J Biomol NMR 18:43-48, '
+                         'doi:10.1023/A:1008386816521, Table 1 (random-coil shifts in 8 M urea, pH 2.3, 293 K); '
+                         'neighbour corrections from Schwarzinger S, Kroon GJA, Foss TR, Chung J, Wright PE, Dyson HJ '
+                         '(2001) J Am Chem Soc 123:2970-2978, doi:10.1021/ja003760i, Tables 1-5 and eq. 5')
+SCHWARZINGER_TEMPERATURE_K = 293.15
+SCHWARZINGER_PH = 2.3
+SOURCES = (SOURCE, SCHWARZINGER_SOURCE)
+DEFAULT_SOURCE = SOURCE
+
+# [3] Table 1, verbatim: HN, HA, HB1, HB2, N, CA, CB, C' ("-": none, "n.d.": not determined)
+SCHWARZINGER_2000_TABLE_1 = """
+Ala       8.35 4.35 1.42 -    125.0 52.8 19.3 178.5
+Cys-ox    8.54 4.76 3.29 3.02 118.7 55.6 41.2 175.5
+Cys-red   8.44 4.59 2.98 2.98 118.8 58.6 28.3 175.3
+Asp       8.56 4.82 2.98 2.91 119.1 53.0 38.3 175.9
+Glu       8.40 4.42 2.18 2.01 120.2 56.1 29.9 176.8
+Phe       8.31 4.65 3.19 3.04 120.7 58.1 39.8 176.6
+Gly       8.41 4.02 -    -    107.5 45.4 -    174.9
+His       8.56 4.79 3.35 3.19 118.1 55.4 29.1 175.1
+Ile       8.17 4.21 1.89 -    120.4 61.6 38.9 177.1
+Lys       8.36 4.36 1.89 1.77 121.6 56.7 33.2 177.4
+Leu       8.28 4.38 1.67 1.62 122.4 55.5 42.5 178.2
+Met       8.42 4.52 2.15 2.03 120.3 55.8 32.9 177.1
+Asn       8.51 4.79 2.88 2.81 119.0 53.3 39.1 176.1
+Pro-trans -    4.45 2.29 1.99 -    63.7 32.2 177.8
+Pro-cis   -    4.60 2.39 2.18 -    63.0 34.8 n.d.
+Gln       8.44 4.38 2.17 2.01 120.5 56.2 29.5 176.8
+Arg       8.39 4.38 1.91 1.79 121.2 56.5 30.9 177.1
+Ser       8.43 4.51 3.95 3.90 115.5 58.7 64.1 175.4
+Thr       8.25 4.43 4.33 -    112.0 62.0 70.0 175.6
+Val       8.16 4.16 2.11 -    119.3 62.6 31.8 177.0
+Trp       8.22 4.70 3.34 3.25 122.1 57.6 29.8 177.1
+Tyr       8.26 4.58 3.09 2.97 120.9 58.3 38.9 176.7
+"""
+_TABLE_1_ATOMS = ('H', 'HA', None, None, 'N', 'CA', 'CB', 'C')  # HB1/HB2 not loaded
+
+# [4] Tables 1-5, verbatim: the glycines G1, G2, G4, G5 of Ac-GGXGG-NH2, then A, B, C, D ("0": the
+#  Gly row's "(0)")
+SCHWARZINGER_2001_TABLES = {
+    'HA': """
+Ala 3.97 4.00 3.99 3.95 -0.02 -0.03 -0.03 0.00
+Arg 3.97 4.01 4.00 3.95 -0.02 -0.02 -0.02 0.00
+Asn 3.98 4.02 4.00 3.94 -0.01 -0.01 -0.02 -0.01
+Asp 3.97 4.02 4.00 3.94 -0.02 -0.01 -0.02 -0.01
+Cys 3.98 4.05 4.02 3.95 -0.01 0.02 0.00 0.00
+Gln 3.98 4.01 4.01 3.95 -0.01 -0.02 -0.01 0.00
+Glu 3.97 4.01 4.00 3.95 -0.02 -0.02 -0.02 0.00
+Gly 3.99 4.03 4.02 3.95 0 0 0 0
+His 3.96 3.97 4.03 3.96 -0.03 -0.06 0.01 0.01
+Ile 3.96 4.01 4.00 3.94 -0.03 -0.02 -0.02 -0.01
+Leu 3.95 4.00 3.97 3.94 -0.04 -0.03 -0.05 -0.01
+Lys 3.97 4.01 4.01 3.95 -0.02 -0.02 -0.01 0.00
+Met 3.97 4.02 4.01 3.95 -0.02 -0.01 -0.01 0.00
+Phe 3.93 3.94 3.94 3.91 -0.06 -0.09 -0.08 -0.04
+Pro 3.98 4.14 3.99 3.94 -0.01 0.11 -0.03 -0.01
+Ser 3.98 4.05 4.02 3.94 -0.01 0.02 0.00 -0.01
+Thr 3.98 4.08 4.02 3.94 -0.01 0.05 0.00 -0.01
+Trp 3.91 3.93 3.87 3.79 -0.08 -0.10 -0.15 -0.16
+Tyr 3.94 3.93 3.94 3.91 -0.05 -0.10 -0.08 -0.04
+Val 3.97 4.02 4.00 3.94 -0.02 -0.01 -0.02 -0.01
+""",
+    'CA': """
+Ala 45.53 45.22 45.48 44.99 -0.02 -0.17 0.06 0.01
+Arg 45.55 45.32 45.41 45.00 0.00 -0.07 -0.01 0.02
+Asn 45.49 45.36 45.65 44.99 -0.06 -0.03 0.23 0.01
+Asp 45.52 45.39 45.67 44.97 -0.03 0.00 0.25 -0.01
+Cys 45.52 45.32 45.52 44.97 -0.03 -0.07 0.10 -0.01
+Gln 45.53 45.33 45.46 44.99 -0.02 -0.06 0.04 0.01
+Glu 45.54 45.31 45.47 44.99 -0.01 -0.08 0.05 0.01
+Gly 45.55 45.39 45.42 44.98 0 0 0 0
+His 45.50 45.30 45.44 44.99 -0.05 -0.09 0.02 0.01
+Ile 45.48 45.19 45.41 45.00 -0.07 -0.20 -0.01 0.02
+Leu 45.54 45.29 45.45 45.00 -0.01 -0.10 0.03 0.02
+Lys 45.54 45.28 45.40 45.00 -0.01 -0.11 -0.02 0.02
+Met 45.55 45.49 45.36 44.99 0.00 0.10 -0.06 0.01
+Phe 45.48 45.16 45.48 44.99 -0.07 -0.23 0.06 0.01
+Pro 45.33 44.62 45.44 45.02 -0.22 -2.0 0.02 0.04
+Ser 45.55 45.31 45.55 44.98 0.00 -0.08 0.13 0.00
+Thr 45.54 45.35 45.54 44.98 -0.01 -0.04 0.12 0.00
+Trp 45.53 45.22 45.45 44.90 -0.02 -0.17 0.03 -0.08
+Tyr 45.48 45.17 45.48 44.97 -0.07 -0.22 0.06 -0.01
+Val 45.48 45.18 45.40 44.99 -0.07 -0.21 -0.02 0.01
+""",
+    'H': """
+Ala 8.28 8.40 8.48 8.26 -0.01 -0.05 0.07 -0.10
+Arg 8.29 8.43 8.56 8.30 0.00 -0.02 0.15 -0.06
+Asn 8.28 8.42 8.54 8.29 -0.01 -0.03 0.13 -0.07
+Asp 8.27 8.42 8.55 8.25 -0.02 -0.03 0.14 -0.11
+Cys 8.29 8.43 8.61 8.29 0.00 -0.02 0.20 -0.07
+Gln 8.28 8.43 8.56 8.30 -0.01 -0.02 0.15 -0.06
+Glu 8.28 8.42 8.56 8.29 -0.01 -0.03 0.15 -0.07
+Gly 8.29 8.45 8.41 8.36 0 0 0 0
+His 8.28 8.41 8.61 8.36 -0.01 -0.04 0.20 0.00
+Ile 8.28 8.39 8.58 8.27 -0.01 -0.06 0.17 -0.09
+Leu 8.29 8.42 8.55 8.28 0.00 -0.03 0.14 -0.08
+Lys 8.29 8.42 8.55 8.30 0.00 -0.03 0.14 -0.06
+Met 8.29 8.43 8.56 8.30 0.00 -0.02 0.15 -0.06
+Phe 8.26 8.33 8.51 7.99 -0.03 -0.12 0.10 -0.37
+Pro 8.25 8.27 8.60 8.24 -0.04 -0.18 0.19 -0.12
+Ser 8.29 8.42 8.57 8.28 0.00 -0.03 0.16 -0.08
+Thr 8.30 8.45 8.55 8.30 0.01 0.00 0.14 -0.06
+Trp 8.21 8.32 8.45 7.74 -0.08 -0.13 0.04 -0.62
+Tyr 8.25 8.34 8.50 7.94 -0.04 -0.11 0.09 -0.42
+Val 8.28 8.40 8.58 8.28 -0.01 -0.05 0.17 -0.08
+""",
+    'N': """
+Ala 113.46 107.14 106.81 108.16 -0.12 -0.33 -0.57 -0.15
+Arg 113.52 107.33 109.00 108.25 -0.06 -0.14 1.62 -0.06
+Asn 113.40 107.21 108.25 108.14 -0.18 -0.26 0.87 -0.17
+Asp 113.46 107.27 108.24 108.02 -0.12 -0.20 0.86 -0.29
+Cys 113.52 107.21 110.45 108.31 -0.06 -0.26 3.07 0.00
+Gln 113.52 107.33 109.00 108.25 -0.06 -0.14 1.62 -0.06
+Glu 113.52 107.27 108.89 108.19 -0.06 -0.20 1.51 -0.12
+Gly 113.58 107.47 107.38 108.31 0 0 0 0
+His 113.46 106.92 109.06 108.48 -0.12 -0.55 1.68 0.17
+Ile 113.40 107.33 112.25 108.31 -0.18 -0.14 4.87 0.00
+Leu 113.52 107.33 108.43 108.25 -0.06 -0.14 1.05 -0.06
+Lys 113.52 107.27 108.95 108.25 -0.06 -0.20 1.57 -0.06
+Met 113.52 107.27 108.95 108.25 -0.06 -0.20 1.57 -0.06
+Phe 113.40 106.98 110.16 107.85 -0.18 -0.49 2.78 -0.46
+Pro 113.40 107.15 108.25 108.14 -0.18 -0.32 0.87 -0.17
+Ser 113.52 107.44 109.93 108.14 -0.06 -0.03 2.55 -0.17
+Thr 113.52 107.44 110.16 108.19 -0.06 -0.03 2.78 -0.12
+Trp 113.58 107.21 110.57 107.67 0.00 -0.26 3.19 -0.64
+Tyr 113.34 107.04 110.39 107.79 -0.24 -0.43 3.01 -0.52
+Val 113.34 107.33 111.72 108.25 -0.24 -0.14 4.34 -0.06
+""",
+    'C': """
+Ala 175.14 174.20 174.67 176.88 -0.11 -0.77 -0.07 -0.02
+Arg 175.19 174.48 174.55 176.87 -0.06 -0.49 -0.19 -0.03
+Asn 175.16 174.31 174.64 176.87 -0.09 -0.66 -0.10 -0.03
+Asp 175.17 174.39 174.61 176.86 -0.08 -0.58 -0.13 -0.04
+Cys 175.17 174.46 174.46 176.83 -0.08 -0.51 -0.28 -0.07
+Gln 175.20 174.49 174.56 176.87 -0.05 -0.48 -0.18 -0.03
+Glu 175.16 174.49 174.54 176.87 -0.09 -0.48 -0.20 -0.03
+Gly 175.25 174.97 174.74 176.90 0 0 0 0
+His 175.15 174.32 174.52 176.83 -0.10 -0.65 -0.22 -0.07
+Ile 175.05 174.39 174.56 176.88 -0.20 -0.58 -0.18 -0.02
+Leu 175.12 174.47 174.61 176.89 -0.13 -0.50 -0.13 -0.01
+Lys 175.17 174.47 174.56 176.87 -0.08 -0.50 -0.18 -0.03
+Met 175.17 174.56 174.56 176.88 -0.08 -0.41 -0.18 -0.02
+Phe 174.98 174.14 174.49 176.80 -0.27 -0.83 -0.25 -0.10
+Pro 174.78 172.13 174.65 176.88 -0.47 -2.84 -0.09 -0.02
+Ser 175.17 174.57 174.59 176.84 -0.08 -0.40 -0.15 -0.06
+Thr 175.17 174.78 174.61 176.85 -0.08 -0.19 -0.13 -0.05
+Trp 174.99 174.12 174.44 176.73 -0.26 -0.85 -0.30 -0.17
+Tyr 174.97 174.12 174.50 176.77 -0.28 -0.85 -0.24 -0.13
+Val 175.05 174.40 174.56 176.87 -0.20 -0.57 -0.18 -0.03
+""",
+}
+# The correction letters of [4] by the neighbour's position relative to the corrected residue
+SCHWARZINGER_OFFSETS = {'A': 2, 'B': 1, 'C': -1, 'D': -2}
+
+
+def _number(text: str):
+    return None if text in ('-', 'n.d.') else float(text)
+
+
+def schwarzinger_tables() -> tuple[dict, dict]:
+    """ ({(comp_id, state): {atom: value}} from [3] Table 1, {atom: {comp_id: (glycine shifts, (A, B, C,
+    D))}} from [4]). """
+
+    base = {}
+    for line in SCHWARZINGER_2000_TABLE_1.strip().splitlines():
+        name, *values = line.split()
+        comp, _, variant = name.partition('-')
+        state = {'ox': 'oxidized', 'cis': 'cis'}.get(variant, 'reference')
+        base[(comp.upper(), state)] = {atom: _number(v) for atom, v in zip(_TABLE_1_ATOMS, values)
+                                       if atom is not None and _number(v) is not None}
+    corrections = {}
+    for atom, text in SCHWARZINGER_2001_TABLES.items():
+        for line in text.strip().splitlines():
+            comp, *values = line.split()
+            numbers = [float(v) for v in values]
+            corrections.setdefault(atom, {})[comp.upper()] = (tuple(numbers[:4]), tuple(numbers[4:]))
+    return base, corrections
+
+
 # Pairs of atoms of one residue whose shifts are compared: by IUPAC/BMRB nomenclature, not from the
 #  literature. Methyl groups are represented by their carbon and by the first proton of each.
 GEMINAL_CH2 = {
@@ -195,22 +397,27 @@ DUPLICATES = ('Each atom counts once per shift list and assembly copy: duplicate
 TABLES = {
     'random_coil_shifts': {
         'description': 'Random-coil chemical shifts by residue and backbone atom (CA, CB, C, N, H, HA), from the '
-                       'published table named in source, at its reference conditions, with temperature coefficients; '
-                       'for Asp, Glu and His also the protonated and deprotonated values (state) and the acid '
-                       'constant to mix them by pH. For Gly, HA is one value for both HA2 and HA3. Neighbour '
+                       'published tables named in source, at their reference conditions. "%s" (the default; '
+                       'Ac-QQXQQ-NH2, 5 °C, pH 6.5, for disordered proteins): with temperature coefficients, and '
+                       'for Asp, Glu and His the protonated and deprotonated values (state) and the acid constant '
+                       'to mix them by pH; %s. "%s" (Ac-GGXGG-NH2 in 8 M urea, pH 2.3, 20 °C): no temperature or '
+                       'pH dependence; Cys reduced as the reference and "oxidized" (disulfide), Pro trans as the '
+                       'reference and "cis"; %s. For Gly, HA is one value for both HA2 and HA3. Neighbour '
                        'corrections: random_coil_corrections; applied to every BMRB backbone shift: '
-                       'shift_random_coil. Source: ' + CITATION + '.',
+                       'shift_random_coil.' % (SOURCE, CITATION, SCHWARZINGER_SOURCE, SCHWARZINGER_CITATION),
         'order': 'source, comp_id, atom_id, state',
         'columns': [
-            ('source', S, 'The table, as a short citation ("%s"); the full citation is in this description.' % SOURCE),
+            ('source', S, 'The table, as a short citation ("%s" or "%s"); the full citations are in this '
+                          'description.' % SOURCES),
             ('comp_id', S, 'Residue, such as "ALA".'),
             ('atom_id', S, 'Atom (BMRB name): CA, CB, C (carbonyl), N, H (amide), HA.'),
-            ('state', S, '"reference": the value at reference_temperature_k and reference_ph. For ASP, GLU and '
-                         'HIS also "protonated" and "deprotonated": at pH p the shift is f * deprotonated + (1 - f) '
-                         '* protonated, f = ka / (ka + 10^-p).'),
+            ('state', S, '"reference": the value at reference_temperature_k and reference_ph (the one '
+                         'shift_random_coil uses). For ASP, GLU and HIS also "protonated" and "deprotonated": at pH '
+                         'p the shift is f * deprotonated + (1 - f) * protonated, f = ka / (ka + 10^-p). '
+                         '"oxidized" (CYS) and "cis" (PRO): alternatives some sources give, not applied.'),
             ('value', D, 'Shift, ppm.'),
             ('temperature_coefficient', D, 'ppb/K: add (T - reference_temperature_k) * coefficient / 1000 ppm '
-                                           '(every state).'),
+                                           '(every state); null where the source gives none.'),
             ('ka', D, 'Acid dissociation constant for the protonated/deprotonated mix (ASP, GLU, HIS).'),
             ('reference_temperature_k', D, 'Temperature of the reference values, K.'),
             ('reference_ph', D, 'pH of the reference values (null for the protonation states).'),
@@ -220,9 +427,10 @@ TABLES = {
         'description': 'Neighbour (sequence) corrections to random_coil_shifts: what a residue neighbor_comp_id at '
                        'position i + neighbor_offset adds to the shift of atom_id of residue i, ppm. The random-coil '
                        'shift of a residue is its random_coil_shifts value plus the four corrections (offsets -2, '
-                       '-1, +1, +2; none past a chain end). applies_to "GLY" rows are used instead of "ALL" rows for '
-                       'Gly CA, C and N (glycine-specific corrections); "ALL" rows for everything else. Source: '
-                       + CITATION + '.',
+                       '-1, +1, +2; none past a chain end). applies_to "GLY" rows (Kjaergaard & Poulsen only) are '
+                       'used instead of "ALL" rows for Gly CA, C and N (glycine-specific corrections); "ALL" rows '
+                       'for everything else. Schwarzinger\'s A, B, C, D are the offsets +2, +1, -1, -2, for HA, CA, '
+                       'H, N and C (none for CB). Sources: see random_coil_shifts.',
         'order': 'source, applies_to, atom_id, neighbor_offset, neighbor_comp_id',
         'columns': [
             ('source', S, 'The table, as a short citation.'),
@@ -235,11 +443,13 @@ TABLES = {
     },
     'shift_random_coil': {
         'description': 'One row per backbone shift (CA, CB, C, N, H, HA, and Gly HA2/HA3) of the 20 standard '
-                       'residues in bmrb_shifts, with its random-coil value from random_coil_shifts and '
+                       'residues in bmrb_shifts and random-coil source (filter on is_default or source: every '
+                       'shift has a row per source that has a value for its atom), with its random-coil value from '
+                       'random_coil_shifts and '
                        'random_coil_corrections, the neighbours taken from bmrb_sequences, at the shift list\'s '
                        'temperature and pH (bmrb_shift_lists) where known. delta = value - rc_value is the '
                        'secondary shift; small |delta| over most of an entity suggests disorder. ' + DUPLICATES + '.',
-        'order': 'entry_id, assigned_chem_shift_list_id, entity_assembly_id, comp_index_id, atom_id',
+        'order': 'entry_id, assigned_chem_shift_list_id, entity_assembly_id, comp_index_id, atom_id, source',
         'columns': [
             ('entry_id', S, 'BMRB entry ID.'),
             ('assigned_chem_shift_list_id', I, 'Assigned_chem_shift_list_ID.'),
@@ -250,10 +460,12 @@ TABLES = {
             ('atom_id', S, 'Atom (as in bmrb_shifts).'),
             ('value', D, 'The shift, ppm.'),
             ('source', S, 'The random-coil table (random_coil_shifts.source).'),
+            ('is_default', B, 'The default source ("%s").' % DEFAULT_SOURCE),
             ('rc_sequence', D, 'Random-coil shift with the neighbour corrections, at the table\'s reference '
                                'temperature and pH, ppm.'),
-            ('rc_value', D, 'rc_sequence corrected to the shift list\'s temperature (when known and not flagged) '
-                            'and, for Asp, Glu and His, its pH (when known), ppm.'),
+            ('rc_value', D, 'rc_sequence corrected to the shift list\'s temperature (when known and not flagged, '
+                            'and the source has coefficients) and, for Asp, Glu and His, its pH (when known and '
+                            'the source has protonation states), ppm.'),
             ('delta', D, 'value - rc_value, ppm.'),
             ('temperature_corrected', B, 'rc_value includes the temperature correction.'),
             ('ph_corrected', B, 'rc_value is mixed from the protonated and deprotonated values at the list\'s pH '
@@ -330,7 +542,7 @@ TABLES = {
     },
 }
 
-PARAMETERS = {'random_coil': SOURCE}
+PARAMETERS = {'random_coil': list(SOURCES), 'default_random_coil': DEFAULT_SOURCE}
 
 
 def random_coil_rows() -> tuple[list, list]:
@@ -360,6 +572,18 @@ def random_coil_rows() -> tuple[list, list]:
                     corrections.append({'source': SOURCE, 'applies_to': applies_to, 'atom_id': RC_ATOMS[prefix],
                                         'neighbor_offset': offset, 'neighbor_comp_id': comp,
                                         'correction': correction})
+    base, tables = schwarzinger_tables()
+    for (comp, state), values in base.items():
+        for atom, value in values.items():
+            shifts.append({'source': SCHWARZINGER_SOURCE, 'comp_id': comp, 'atom_id': atom, 'state': state,
+                           'value': value, 'temperature_coefficient': None, 'ka': None,
+                           'reference_temperature_k': SCHWARZINGER_TEMPERATURE_K, 'reference_ph': SCHWARZINGER_PH})
+    for atom, rows in tables.items():
+        for comp, (_, factors) in rows.items():
+            for letter, correction in zip('ABCD', factors):
+                corrections.append({'source': SCHWARZINGER_SOURCE, 'applies_to': 'ALL', 'atom_id': atom,
+                                    'neighbor_offset': SCHWARZINGER_OFFSETS[letter], 'neighbor_comp_id': comp,
+                                    'correction': correction})
     return shifts, corrections
 
 
@@ -375,33 +599,38 @@ SHIFT_RANDOM_COIL_SQL = """
 CREATE TABLE shift_random_coil AS
 WITH atoms AS ({atoms}),
 shifts AS (
-  SELECT a.*, CASE WHEN a.comp_id = 'GLY' AND a.atom_id IN ('HA2', 'HA3') THEN 'HA' ELSE a.atom_id END AS rc_atom
-  FROM atoms AS a WHERE NOT a.conflicting
+  SELECT a.*, src.source,
+         CASE WHEN a.comp_id = 'GLY' AND a.atom_id IN ('HA2', 'HA3') THEN 'HA' ELSE a.atom_id END AS rc_atom
+  FROM atoms AS a CROSS JOIN (SELECT DISTINCT source FROM random_coil_shifts) AS src WHERE NOT a.conflicting
 ),
 neighbors AS (
-  SELECT s.entry_id, s.assigned_chem_shift_list_id, s.entity_assembly_id, s.entity_id, s.comp_index_id, s.atom_id,
-         sum(coalesce(c.correction, 0)) AS correction,
-         bool_and(n.comp_id IS NULL OR c.correction IS NOT NULL) AS neighbors_standard
+  SELECT s.source, s.entry_id, s.assigned_chem_shift_list_id, s.entity_assembly_id, s.entity_id, s.comp_index_id,
+         s.atom_id, sum(coalesce(c.correction, 0)) AS correction,
+         bool_and(n.comp_id IS NULL OR n.comp_id IN ({standard})) AS neighbors_standard
   FROM shifts AS s
   CROSS JOIN (VALUES (-2), (-1), (1), (2)) AS o(k)
   LEFT JOIN bmrb_sequences AS n
          ON n.entry_id = s.entry_id AND n.entity_id = s.entity_id AND n.comp_index_id = s.comp_index_id + o.k
   LEFT JOIN random_coil_corrections AS c
-         ON c.source = ? AND c.atom_id = s.rc_atom AND c.neighbor_offset = o.k AND c.neighbor_comp_id = n.comp_id
-        AND c.applies_to = CASE WHEN s.comp_id = 'GLY' AND s.rc_atom IN ('CA', 'C', 'N') THEN 'GLY' ELSE 'ALL' END
+         ON c.source = s.source AND c.atom_id = s.rc_atom AND c.neighbor_offset = o.k AND c.neighbor_comp_id = n.comp_id
+        AND c.applies_to = CASE WHEN s.comp_id = 'GLY' AND s.rc_atom IN ('CA', 'C', 'N')
+                                 AND EXISTS (SELECT 1 FROM random_coil_corrections AS g
+                                             WHERE g.source = s.source AND g.applies_to = 'GLY')
+                                THEN 'GLY' ELSE 'ALL' END
   GROUP BY ALL
 ),
 valued AS (
   SELECT s.*, r.value + nb.correction AS rc_sequence, r.temperature_coefficient, nb.neighbors_standard,
-         l.temperature_k IS NOT NULL AND l.temperature_flag IS NULL AS temperature_known,
+         l.temperature_k IS NOT NULL AND l.temperature_flag IS NULL
+             AND r.temperature_coefficient IS NOT NULL AS temperature_known,
          p.ka IS NOT NULL AND l.ph IS NOT NULL AS ph_known,
          (p.ka / (p.ka + pow(10, -l.ph))) * d.value + (1 - p.ka / (p.ka + pow(10, -l.ph))) * p.value
              + nb.correction AS rc_ph,
          (l.temperature_k - r.reference_temperature_k) * r.temperature_coefficient / 1000 AS temperature_correction
   FROM shifts AS s
-  JOIN random_coil_shifts AS r ON r.source = ? AND r.comp_id = s.comp_id AND r.atom_id = s.rc_atom
+  JOIN random_coil_shifts AS r ON r.source = s.source AND r.comp_id = s.comp_id AND r.atom_id = s.rc_atom
    AND r.state = 'reference'
-  JOIN neighbors AS nb ON nb.entry_id = s.entry_id AND nb.assigned_chem_shift_list_id = s.assigned_chem_shift_list_id
+  JOIN neighbors AS nb ON nb.source = s.source AND nb.entry_id = s.entry_id AND nb.assigned_chem_shift_list_id = s.assigned_chem_shift_list_id
    AND nb.entity_assembly_id IS NOT DISTINCT FROM s.entity_assembly_id AND nb.entity_id = s.entity_id
    AND nb.comp_index_id = s.comp_index_id AND nb.atom_id = s.atom_id
   LEFT JOIN random_coil_shifts AS p ON p.source = r.source AND p.comp_id = s.comp_id AND p.atom_id = s.rc_atom
@@ -412,13 +641,13 @@ valued AS (
          ON l.entry_id = s.entry_id AND l.assigned_chem_shift_list_id = s.assigned_chem_shift_list_id
 )
 SELECT entry_id, assigned_chem_shift_list_id, entity_assembly_id, entity_id, comp_index_id, comp_id, atom_id, value,
-       ? AS source, rc_sequence,
+       source, source = ? AS is_default, rc_sequence,
        CASE WHEN ph_known THEN rc_ph ELSE rc_sequence END
            + CASE WHEN temperature_known THEN temperature_correction ELSE 0 END AS rc_value,
        value - rc_value AS delta, temperature_known AS temperature_corrected, ph_known AS ph_corrected,
        neighbors_standard
 FROM valued
-ORDER BY entry_id, assigned_chem_shift_list_id, entity_assembly_id, comp_index_id, atom_id"""
+ORDER BY entry_id, assigned_chem_shift_list_id, entity_assembly_id, comp_index_id, atom_id, source"""
 
 SHIFT_STATISTICS_SQL = """
 CREATE TABLE shift_statistics AS
@@ -494,10 +723,13 @@ def run(context) -> None:
     _create(con, 'shift_pair_atoms', [dict(zip(('comp_id', 'kind', 'atom1', 'atom2'), p)) for p in PAIR_ATOMS])
     rc_atoms = "WHERE atom_id IN ('CA', 'CB', 'C', 'N', 'H', 'HA', 'HA2', 'HA3') AND comp_id IN (%s)" \
                % ', '.join("'%s'" % c for c in RC_ORDER)
-    con.execute(SHIFT_RANDOM_COIL_SQL.format(atoms=ATOMS_SQL.format(where=rc_atoms)), [SOURCE, SOURCE, SOURCE])
+    standard = ', '.join("'%s'" % c for c in RC_ORDER)
+    con.execute(SHIFT_RANDOM_COIL_SQL.format(atoms=ATOMS_SQL.format(where=rc_atoms), standard=standard),
+                [DEFAULT_SOURCE])
     con.execute(SHIFT_STATISTICS_SQL)
     con.execute(SHIFT_PAIRS_SQL)
-    context.info['reference_shifts'] = {'random_coil': CITATION}
+    context.info['reference_shifts'] = {'random_coil': {SOURCE: CITATION, SCHWARZINGER_SOURCE: SCHWARZINGER_CITATION},
+                                        'default_random_coil': DEFAULT_SOURCE}
 
 
 STEP = ReleaseStep(name='reference_shifts', tables=TABLES, run=run, enabled=ENABLED, parameters=PARAMETERS)

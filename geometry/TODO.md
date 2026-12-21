@@ -84,8 +84,9 @@ with E^2 terms (E); Markley 1998 pseudo-atoms (H). Every paper asked for is in h
 - [ ] (K) Redeploy and run the full ingest (K's checklist).
 - [ ] (G) Both S² columns in bond_order: with self-pairs (Lange; default) and without,
       S²' = (N·S² − 1)/(N − 1).
-- [ ] (F) Random-coil sets Schwarzinger 2001 (ja003760i.pdf) and POTENCI (nielsen2018.pdf) beside
-      Kjaergaard & Poulsen, as options in reference_shifts; check every constant against the paper.
+- [x] (F) Random-coil set Schwarzinger 2000/2001 beside Kjaergaard & Poulsen (2026-12-21): every
+      constant checked against the papers; `shift_random_coil` has a row per source (`is_default`).
+- [ ] (F) POTENCI (nielsen2018.pdf) as a third source, after a licence check.
 - [x] (F) Flag doubtful shift referencing (flag, don't exclude): `bmrb_shift_referencing`.
 - [x] (F) Load BMRB's measured order parameters (Order_param loops): `bmrb_order_parameters`.
 - [ ] (F) The API's MCP tools (server/.../mcp/semantics.py) report pH as deposited: bring them in
@@ -512,8 +513,8 @@ a tool per question joining across two databases (decided 2026-12-09).
       published scientific data, cited; the NIDDK copy's terms restrict redistributing its
       software. The publications themselves weren't available to check the numbers against: the
       University of Copenhagen calculator (the authors' own) and the NIDDK copy agree exactly.
-- [ ] More random-coil tables (Schwarzinger 2001, POTENCI) if wanted: the tables carry a `source`
-      column, and `shift_random_coil` would need one row per source or a choice.
+- [x] More random-coil tables: `shift_random_coil` has one row per shift and source, with `is_default`
+      (Kjaergaard & Poulsen). Schwarzinger added 2026-12-21; POTENCI open.
 - [ ] Chemical shift referencing (Chem_shift_reference: DSS/TSP, indirect ratios) per list: the
       user wants doubtful referencing flagged, not excluded (Resume here).
 - [x] pD/pH* sample conditions (2026-12-10): read and converted to the H2O-equivalent pH
@@ -970,14 +971,15 @@ The user's decisions on SCIENCE.md's improvements (2026-12-21), none started yet
       guanidinium pi-acceptors wait on the open choice of their planes (Decisions, (C)).
 - [x] (G) `bond_order.s2_distinct`: S² over pairs of different models, next to `s2` (needs a
       re-ingest: the PIPELINE_VERSION bump at merge).
-- [ ] (F) Random coil: Schwarzinger et al. 2001 as a second source (table and neighbour
-      corrections, checked against the paper); POTENCI after a licence check and reproducing its
-      published examples. Blocked (2026-12-21): the 2001 paper (ja003760i.pdf) has only the
-      neighbour corrections A-D for HA, CA, HN, N and C' (Tables 1-5, images: they need
-      transcribing and checking by eye) relative to Ac-GGGGG-NH2; the random-coil values they
-      correct are in Schwarzinger et al. 2000, J Biomol NMR 18:43-48 (8 M urea, pH 2.3, 20 °C),
-      which isn't in the repo. Eq. 5: delta = delta_rc(R) + A + B + C + D, where B comes from the
-      residue after R, C from the residue before, A and D from i+2 and i-2.
+- [x] (F) Random coil: Schwarzinger et al. as a second source (2026-12-21). Base values from
+      Schwarzinger et al. 2000 (10.1023/A:1008386816521) Table 1, text compared with the rendered
+      page; neighbour corrections A-D for HA, CA, H, N, C from the 2001 paper's Tables 1-5
+      (images, transcribed with the glycine shifts behind them: a test recomputes all 400
+      corrections from the shifts; only Pro's B for CA differs, -2.0 as printed, footnote e).
+      Eq. 5 with all four corrections; no temperature or pH dependence (8 M urea, pH 2.3, 20 °C);
+      Cys reduced and Pro trans as references, Cys "oxidized" and Pro "cis" as extra states;
+      Hβ not loaded (not stereo-specific). A release rebuild, no re-ingest.
+- [ ] (F) POTENCI after a licence check and reproducing its published examples.
 - [x] (F) Referencing: PANAV's offsets per shift list and chain in a new release step,
       `bmrb_shift_referencing` (its own table rather than columns of `bmrb_shift_lists`, which
       another step owns). PANAV run by the geometry image itself (the jar copied into

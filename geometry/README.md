@@ -214,8 +214,10 @@ PDB entry or not), each shift list's conditions (`bmrb_shift_lists`: pH, tempera
 ionic strength, field strengths) and the protein sequences
 (`bmrb_sequences`), so a shift joins to any geometry in one query: `bmrb_shifts_mapped` (a view)
 adds the PDB residue key to each shift. Reference tables are built from them: random-coil shifts
-with neighbour, temperature and pH corrections (Kjaergaard & Poulsen 2011; `random_coil_shifts`,
-`random_coil_corrections`, and `shift_random_coil` with every backbone shift's secondary shift),
+with neighbour, temperature and pH corrections (Kjaergaard & Poulsen 2011, the default; and
+Schwarzinger et al. 2000/2001, 8 M urea; `random_coil_shifts`, `random_coil_corrections`, and
+`shift_random_coil` with every backbone shift's secondary shift, one row per source: filter on
+`is_default` or `source`),
 `shift_statistics` (by residue, atom and DSSP class of the mapped residue) and `shift_pairs`
 (geminal protons, methyl groups and ring sides side by side with their ambiguity codes). Without
 the configuration these tables are empty, and `release.json` says why.
@@ -631,7 +633,13 @@ hydrogens standing in for Reduce's.
   its neighbours). Cys values are for reduced cysteine (the Cβ of a disulfide-bonded Cys is
   roughly 10 ppm downfield of it, so every oxidised Cys has a large `delta`), Pro is trans, and non-standard neighbours contribute
   nothing (`neighbors_standard`). The constants were copied from the authors' calculator, not
-  checked against the papers. *(planned: Schwarzinger 2001 and POTENCI as alternatives)*
+  checked against the papers.
+- The second source, Schwarzinger et al. (Ac-GGXGG-NH2 in 8 M urea, pH 2.3, 20 °C; neighbour
+  corrections for HA, CA, H, N and C, none for CB), has no temperature or pH dependence: its
+  `rc_value` is the same at every condition, and denaturant and acid pH shift some values (Asp,
+  Glu and His are protonated). It has oxidised-Cys and cis-Pro values in `random_coil_shifts`
+  (states "oxidized", "cis"), which `shift_random_coil` doesn't choose by itself. *(planned:
+  POTENCI)*
 - `bmrb_shift_lists.ph` is an H₂O-equivalent estimate. The Krężel & Bal relation was derived for
   pKa values, and is used here to convert a sample's pH* reading; a "pH" in a ≥ 90 % D₂O sample is
   *assumed* to be an uncorrected reading (`ph_scale_assumed`), and a "pD" is assumed to be reading

@@ -363,4 +363,6 @@ def test_reference_tables(release):
                         "WHERE entry_id = '201' ORDER BY 1, 2").fetchall()
     assert pairs == [(2, 'HE21', pytest.approx(0.7), 2), (4, 'HB2', pytest.approx(0.21), 2), (4, 'HD1', 0.0, 3),
                      (45, 'HD1', pytest.approx(0.8), 1)]
-    assert con.execute("SELECT count(*) FROM shift_random_coil WHERE entry_id = '206'").fetchone() == (2,)
+    # One row per shift and random-coil source
+    assert con.execute("SELECT count(*), count(*) FILTER (WHERE is_default) FROM shift_random_coil "
+                       "WHERE entry_id = '206'").fetchone() == (4, 2)
