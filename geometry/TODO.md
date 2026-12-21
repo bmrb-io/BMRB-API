@@ -243,8 +243,8 @@ rows per residue (1UBQ 4.1, 4HHB 5.2, 8PAY 5.4), so roughly 5×10^8 rows for the
 - [ ] Ligand aromatic rings for X-H...π and cation-π (needs ring perception from the CCD).
 - [ ] Salt bridges with ligands (phosphates, carboxylates): needs ligand charges; today ligand
       polar atoms appear only as H-bond partners.
-- [ ] The MCP/`/beta` tool descriptions (J) should list the three tables and the both-sides
-      listing (`mirror`).
+- [x] The MCP/`/beta` tool descriptions (J) should list the three tables and the both-sides
+      listing (`mirror`). (Done: `query_structure_geometry`'s description.)
 
 How it works (`stages/interactions.py`): each polymer chain and non-polymer subchain is a
 `Block` (asymmetric unit frame, heavy atoms, typed donor/acceptor, attached H, antecedents for
@@ -987,7 +987,7 @@ descriptions current as other workstreams add tables (below).
       query_structure_geometry SQL.
 - [x] Mention `release_info` (key/value: tool versions, parameters, counts, sets) in the
       `query_structure_geometry` description, so agents can find what a release holds.
-- [ ] Pre-existing test noise, not from J: `test_structure_tools.TestStatistics.
+- [x] (Fixed 2026-12-11, 190c042: the mock gives a fresh body per call.) Pre-existing test noise, not from J: `test_structure_tools.TestStatistics.
       test_bmrb_set_follows_exact_links_by_default` reuses one mocked response dict for two calls
       (the tool pops keys from it), so the second call logs a CRITICAL KeyError; the test still
       passes. Fix by answering each request with a fresh copy (as `TestBetaEndpoints.answer` does).
