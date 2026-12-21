@@ -1233,6 +1233,18 @@ private socket and port also avoids colliding with other agents' pg-tmp on /tmp:
       ensemble (2N13) ran for minutes and may have exhausted the user's machine (60 GB): don't run it
       on whole ensembles without a memory limit. Not worth switching on this evidence; try the current
       release, with a memory limit, before deciding.
+      reduce2 2026.11 (conda-forge cctbx-base, with rdkit for ligands; geostd and the CCD per
+      component as chem_data, which the package lacks; 2026-12-21): the wheel's problems are gone. All
+      nine test entries ran; every bonded N got one H on the bisector (H...C 2.00-2.14 Å), named as
+      fix_linked_nitrogens names them (H, HZ1, HD21); 1UBQ 629 H with the same names as Reduce's 629
+      (4HHB, 3M5Q, 5U5O: all but ~10 names the same; the rest His tautomers, a few OH and N-terminal
+      H), positions the same (median 0.03 Å) except methyl and NH3+ rotations. 2N13 with all 20
+      models: 41 s, 1.1 GB peak (so the earlier crash was more likely the 2025.11 wheel). Costs:
+      1-11 s per model-1 entry against Reduce's 0.05-0.3 s (about 30-100x), a conda environment
+      (~750 MB with rdkit) and 1.7 GB of chem_data in the image, and a different output to parse
+      (flips are not USER MOD records). Decision (user, pending): keep Reduce 4.17 with
+      fix_linked_nitrogens; reduce2 is now a real option if its other gains (ligand hydrogens from
+      the CCD, active development) become wanted.
       Done (2026-12-21, PIPELINE_VERSION 5): `hydrogens.fix_linked_nitrogens` runs after Reduce. An N
       of an amino acid bonded to a carbon of another residue or of a ligand/glycan (as interactions.py
       finds covalent bonds: covalent radii + `chemistry.COVALENT_TOLERANCE`; a chain's own peptide
