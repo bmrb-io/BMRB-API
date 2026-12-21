@@ -92,7 +92,8 @@ with E^2 terms (E); Markley 1998 pseudo-atoms (H). Every paper asked for is in h
       step with bmrb_shift_lists.ph? Ask the user.
 - [ ] (C) C-H…π by Brandl et al. 2001 (Decisions, (C)): open choices on the amide, carboxylate and
       guanidinium planes, and whether occupancy/B filter or are columns.
-- [ ] (B+C) Every assembly that lists the chain, tagged with assembly_id (now: the first assembly).
+- [-] (B+C) Every assembly that lists the chain, tagged with assembly_id: not done, by the user's
+      decision of 2026-12-21 (keep the first assembly, documented).
 - [ ] (E) Formal charges for metals, ligands and modified residues from the CCD; water only with
       its hydrogens.
 - [x] (E) Ligand and nucleic-acid rings (MOLMOL's model = Case 1995; nucleic-acid intensities
@@ -948,7 +949,7 @@ Found by running the questions against the live release (20261211T131128Z), 2026
 
 The user's decisions on SCIENCE.md's improvements (2026-12-21), none started yet:
 
-- [ ] (E) Assemblies: keep the first assembly; document it (no code change).
+- [x] (E) Assemblies: keep the first assembly; documented (README Methods, SCIENCE §4).
 - [x] (E) Ring currents from DNA/RNA bases (Case 1995 Table 3, Haigh-Mallion column, checked
       against the page 2026-12-21) and from ligand rings perceived from coordinates (flat, every
       substituent in plane, conjugated bond lengths; heme pyrroles included), intensity by size

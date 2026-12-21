@@ -428,7 +428,10 @@ aggregates, the ppm of the views) are returned as they are.
   `reboxitory/stages/calibrations.py`.
 - **Biological assembly.** Each chain's context is the first assembly in the file that contains
   it, built from the mmCIF operators, or the asymmetric unit if none does or the assembly has
-  more than 2 million atoms. Contacts are stored for each N–H in its chain's reference copy
+  more than 2 million atoms (`chains.assembly_id` says which; the user's decision, 2026-12-21:
+  one assembly per chain, not every assembly). Where the first assembly isn't the functional
+  one (4INS: a monomer, so its zinc site is split), contacts and exposure across the missing
+  partners are absent. Contacts are stored for each N–H in its chain's reference copy
   against rings in every copy. `interchain` marks rings in another chain or symmetry copy, and
   `ring_operator` says which copy.
 - **Solvent accessibility:** FreeSASA (Lee & Richards), 1.4 Å probe, ProtOr radii, heavy atoms.

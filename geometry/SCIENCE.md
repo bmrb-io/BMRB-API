@@ -136,7 +136,8 @@ to be explained by what is there, and `delta_el` is dominated by distant unscree
 site is incomplete), assemblies over 2 M atoms fall back to the asymmetric unit, only the first
 alternate conformation is used, and lattice neighbours are never there.
 
-**Recommend.** Every assembly, tagged (decided). Add `altloc` and `occupancy` of the atoms used
+**Decided (user, 2026-12-21).** Keep the first assembly and document it (README, Methods); not
+every assembly. **Recommend.** Add `altloc` and `occupancy` of the atoms used
 as columns on `residues`/`groups`/`interactions` and a `has_altlocs` flag, so users can drop
 disordered residues (Brandl's rule of occupancy 1 and B < 80 Å² then becomes a `WHERE`). Add a
 per-residue `lattice_contact` flag (any atom of a symmetry mate within 4 Å, from the unit cell)
