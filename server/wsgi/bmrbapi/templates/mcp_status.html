@@ -59,6 +59,13 @@
         code { font-family: var(--mono); font-size: 0.9em; background: var(--surface-2); padding: 2px 6px;
                border-radius: 4px; overflow-wrap: anywhere; }
 
+        .masthead { display: flex; align-items: center; gap: 18px; }
+        /* The logo has a white background: a white tile, which also holds up in dark mode */
+        .logo { flex: none; width: 76px; height: 76px; border-radius: 16px; background: #fff;
+                border: 1px solid var(--border); }
+        .masthead h1 { margin-bottom: 0; }
+        .masthead + .lead { margin-top: 18px; }
+
         .eyebrow { color: var(--muted); font-size: 13px; letter-spacing: .06em; text-transform: uppercase;
                    font-weight: 600; }
         h1 { margin: 6px 0 14px; font-size: 32px; line-height: 1.2; letter-spacing: -0.01em; }
@@ -102,6 +109,7 @@
         @media (max-width: 560px) {
             .wrap { padding-top: 24px; }
             h1 { font-size: 26px; }
+            .logo { width: 60px; height: 60px; border-radius: 13px; }
             .changes li { grid-template-columns: 1fr; gap: 0; }
         }
     </style>
@@ -109,8 +117,14 @@
 <body>
 <div class="wrap">
 
-    <div class="eyebrow">BMRB · Model Context Protocol</div>
-    <h1>BMRB MCP server</h1>
+    <div class="masthead">
+        <img class="logo" src="../static/bmrb-mcp-icon-128.png"
+             srcset="../static/bmrb-mcp-icon-128.png 1x, ../static/bmrb-mcp-icon-512.png 2x" alt="BMRB MCP logo">
+        <div>
+            <div class="eyebrow">BMRB · Model Context Protocol</div>
+            <h1>BMRB MCP server</h1>
+        </div>
+    </div>
     <p class="lead">{{ progress.summary }}</p>
 
     <div class="state">
