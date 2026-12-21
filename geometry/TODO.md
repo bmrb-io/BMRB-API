@@ -91,8 +91,9 @@ with E^2 terms (E); Markley 1998 pseudo-atoms (H). Every paper asked for is in h
       protein-nmr"; the README asks for a citation of Nielsen & Mulder 2018); numpy/scipy only.
 - [x] (F) Flag doubtful shift referencing (flag, don't exclude): `bmrb_shift_referencing`.
 - [x] (F) Load BMRB's measured order parameters (Order_param loops): `bmrb_order_parameters`.
-- [ ] (F) The API's MCP tools (server/.../mcp/semantics.py) report pH as deposited: bring them in
-      step with bmrb_shift_lists.ph? Ask the user.
+- [x] (F) The API's MCP tools report pH as the H2O equivalent too, by the same rule
+      (semantics.shift_list_ph_sql; user, 2026-12-21), with ph_deposited and ph_scale beside it;
+      test_ph.py checks the constants against PH_CONVERSIONS here.
 - [x] (C) C-H…π by Brandl et al. 2001 (Decisions, (C)), 2026-12-21: `ch_pi` for the amide,
       carboxylate and guanidinium planes (conjugated atoms: this project's choice, the paper
       names none), `h_offset` for every X-H...pi row. Occupancy/B: neither filter nor column yet

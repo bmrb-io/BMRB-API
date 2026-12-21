@@ -45,6 +45,9 @@ groups; 3: aromatic atoms on opposite sides of a symmetric ring (such as TYR HD1
 a residue; 5: between residues; 6: between molecules; 9: ambiguous, kind not specified.
 - Temperatures are in kelvin. Spectrometer field strength is given as the 1H frequency in MHz. \
 A shift list can come from several experiments, recorded at different field strengths.
+- pH is the H2O equivalent in every tool: readings in D2O (pH*, or pH in an all-D2O sample) and \
+pD values are converted; ph_deposited and ph_scale give the value as deposited and what it was \
+read as.
 - Every result includes provenance (data snapshot, tables, filters, counting unit). Keep it with \
 any numbers you report, so the analysis can be reproduced.
 
@@ -74,8 +77,8 @@ side-chain groups with their exposure and nearest neighbours, chi angles and rot
 protonation states; for every proton, ring-current factors, the electric field along its bond \
 and calibrations that turn them into ppm; NMR ensembles (per-residue spread, order parameters of \
 the models, NMR vs. X-ray RMSDs); deposited NMR restraints measured in every model. The same \
-database holds BMRB's protein shifts with their conditions (pH converted to its H2O equivalent, \
-unlike the other tools, which give it as deposited), PANAV's referencing offsets per list, \
+database holds BMRB's protein shifts with their conditions (pH as the H2O equivalent, as in the \
+other tools), PANAV's referencing offsets per list, \
 measured order parameters, random-coil values, the Random Coil Index, and a residue-level map from BMRB entities to PDB chains (bmrb_shifts_mapped), so a question \
 joining shifts to structure is one query. Call query_structure_geometry without sql for every \
 table and column.

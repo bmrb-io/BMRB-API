@@ -15,7 +15,8 @@ TABLES = {
                         'Atom_type', 'Val', 'Val_err', 'Ambiguity_code', 'Assigned_chem_shift_list_ID'],
     'Assigned_chem_shift_list': ['Entry_ID', 'ID', 'Sample_condition_list_ID'],
     'Sample_condition_variable': ['Entry_ID', 'Sample_condition_list_ID', 'Type', 'Val', 'Val_units'],
-    'Chem_shift_experiment': ['Entry_ID', 'Assigned_chem_shift_list_ID', 'Experiment_ID', 'Sample_state'],
+    'Chem_shift_experiment': ['Entry_ID', 'Assigned_chem_shift_list_ID', 'Experiment_ID', 'Sample_state', 'Sample_ID'],
+    'Sample': ['Entry_ID', 'ID', 'Solvent_system'],
     'Experiment': ['Entry_ID', 'ID', 'Name', 'NMR_spectrometer_ID'],
     'NMR_spectrometer': ['Entry_ID', 'ID', 'Field_strength', 'Manufacturer', 'Model'],
 }
@@ -38,9 +39,11 @@ ROWS = {
     ],
     # Entry 102 links no experiments to its shift list
     'Chem_shift_experiment': [
-        ('101', '1', '1', 'isotropic'), ('101', '1', '2', 'isotropic'),
-        ('103', '1', '1', 'isotropic'), ('103', '2', '1', 'isotropic'),
+        ('101', '1', '1', 'isotropic', '1'), ('101', '1', '2', 'isotropic', '1'),
+        ('103', '1', '1', 'isotropic', '1'), ('103', '2', '1', 'isotropic', '1'),
     ],
+    # In H2O: the pH is used as deposited (the pH conversion is tested in test_ph.py)
+    'Sample': [('101', '1', '90% H2O/10% D2O'), ('103', '1', '95% H2O/5% D2O')],
     'Experiment': [
         ('101', '1', '2D 1H-15N HSQC', '1'), ('101', '2', '3D HNCO', '2'),
         ('103', '1', '2D 1H-15N HSQC', '1'),
@@ -91,6 +94,7 @@ class ShiftToolTests(FixtureTestCase):
 
         first = lists[('101', 1)]
         self.assertEqual((first['ph'], first['temperature_k'], first['temperature_raw']), (7.0, 298.15, '25 C'))
+        self.assertEqual((first['ph_deposited'], first['ph_scale'], first['ph_conversion']), (7.0, 'pH', 'as deposited'))
         # 600 MHz, and 18.8 T converted to the 1H frequency
         self.assertEqual(first['field_strengths_mhz'], [600, 800])
         self.assertEqual((first['field_strength_source'], first['experiment_count']), ('shift list experiments', 2))

@@ -8,7 +8,7 @@ from bmrbapi.mcp import tool
 from bmrbapi.mcp.database import read_only_cursor
 from bmrbapi.mcp.provenance import provenance
 from bmrbapi.mcp.semantics import shift_list_conditions_sql
-from bmrbapi.mcp.tools.common import ENTRY_IDS
+from bmrbapi.mcp.tools.common import ENTRY_IDS, PH_NOTE
 from bmrbapi.views.sql.db_links import PDB_LINKS
 
 logger = logging.getLogger(__name__)
@@ -418,7 +418,8 @@ WITH lists AS ({conditions}),
                   FROM web.chem_shifts
                  WHERE database = 'macromolecules' AND "Atom_chem_shift.Entry_ID" = ANY(%(entries)s)
                  GROUP BY 1, 2)
-SELECT l.entry_id, l.list_id, l.ph, l.temperature_k, l.field_strengths_mhz, coalesce(c.shifts, 0) AS shifts
+SELECT l.entry_id, l.list_id, l.ph, l.ph_deposited, l.ph_scale, l.temperature_k, l.field_strengths_mhz,
+       coalesce(c.shifts, 0) AS shifts
 FROM lists AS l LEFT JOIN counts AS c USING (entry_id, list_id)
 ORDER BY l.entry_id, web.convert_to_numeric(l.list_id)""".format(
                 conditions=shift_list_conditions_sql('"Entry_ID" = ANY(%(entries)s)')), {'entries': entries})
@@ -448,7 +449,7 @@ ORDER BY l.entry_id, web.convert_to_numeric(l.list_id)""".format(
         result['provenance'] = provenance(
             cur, 'find_related_entries', arguments,
             ['Entry', 'Entity'] + (['Assigned_chem_shift_list', 'Sample_condition_variable', 'Chem_shift_experiment',
-                                    'Experiment', 'NMR_spectrometer', 'web.chem_shifts']
+                                    'Experiment', 'NMR_spectrometer', 'Sample', 'web.chem_shifts']
                                    if arguments['include_conditions'] else [])
             + (['web.uniprot_mappings'] if 'same_uniprot' in methods else []),
             counting_unit='one record per related entity; an entry can appear once for each of its entities',
@@ -458,5 +459,6 @@ ORDER BY l.entry_id, web.convert_to_numeric(l.list_id)""".format(
                    'polymer type.',
                    'Starting from an entry, the other entities of that same entry are not reported as related.',
                    'shift_lists gives each entry\'s assigned chemical shift lists with their conditions and the '
-                   'number of shifts in each.'] + notes)
+                   'number of shifts in each.']
+            + ([PH_NOTE] if arguments['include_conditions'] else []) + notes)
     return result

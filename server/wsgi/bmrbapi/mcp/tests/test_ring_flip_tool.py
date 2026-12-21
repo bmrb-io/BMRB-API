@@ -15,6 +15,9 @@ TABLES = {
                         'Atom_type', 'Val', 'Val_err', 'Ambiguity_code', 'Assigned_chem_shift_list_ID'],
     'Assigned_chem_shift_list': ['Entry_ID', 'ID', 'Sample_condition_list_ID'],
     'Sample_condition_variable': ['Entry_ID', 'Sample_condition_list_ID', 'Type', 'Val', 'Val_units'],
+    # Read for the pH conversion (none here, so the pH is as deposited)
+    'Chem_shift_experiment': ['Entry_ID', 'Assigned_chem_shift_list_ID', 'Experiment_ID', 'Sample_state', 'Sample_ID'],
+    'Sample': ['Entry_ID', 'ID', 'Solvent_system'],
 }
 
 

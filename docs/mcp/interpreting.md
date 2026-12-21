@@ -26,9 +26,14 @@ which rules and data it used.
 
 **Conditions**
 : Normalised from free text. Temperatures are in K (°C converted; ranges and unrecognised units are
-  null; values under 150 K are flagged, not corrected). pH is the deposited number, without a
-  correction for D₂O: the structure geometry table `bmrb_shift_lists` gives an H₂O-equivalent pH
-  instead, so the two can differ by a few tenths for the same list. A sample condition list with several
+  null; values under 150 K are flagged, not corrected). pH is the H₂O equivalent in every tool, and
+  `ph_range` and pH groups use it. A pH-meter reading in D₂O (pH*: labelled so, or labelled pH in a
+  shift list whose samples are all at least 90 % D₂O) is converted by Krężel & Bal (2004),
+  pH = 0.929 pH* + 0.42; a pD is first taken back to its pH*, pD − 0.40 (Glasoe & Long 1960). The
+  value as deposited is beside it (`ph_deposited`), with what it was read as (`ph_scale`: pH, pH* or
+  pD); `get_experimental_conditions` also gives the deposited type and units and whether the scale
+  was assumed from the solvent. The correction is at most about half a pH unit. The structure
+  geometry table `bmrb_shift_lists` applies the same rule. A sample condition list with several
   pH or temperature values repeats its shifts in `get_shift_records`. Field strengths are parsed to ¹H
   MHz; a shift list that links no experiments is given every spectrometer of its entry
   (`field_strength_source` says so).

@@ -61,6 +61,9 @@ TOOLS = [
 ]
 
 CHANGES = [
+    ('2026-12-21', 'pH is the H2O equivalent in every tool, as it already was in query_structure_geometry: '
+                   'readings in D2O (pH*) and pD values are converted, and the value as deposited is given beside '
+                   'it. pH* and pD values were left out before.'),
     ('2026-12-21', 'New in query_structure_geometry: measured order parameters (S²) from BMRB entries; two more '
                    'random-coil references (Schwarzinger et al. and POTENCI, which is computed for each shift '
                    'list at its own temperature, pH and ionic strength); ring currents of DNA and RNA bases and '

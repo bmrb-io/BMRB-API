@@ -8,7 +8,8 @@ Field strengths aren't in it, so they are joined in separately (semantics.shift_
 """
 
 from bmrbapi.exceptions import RequestException
-from bmrbapi.mcp.semantics import IMPLAUSIBLE_TEMPERATURE_K, shift_list_fields_sql
+from bmrbapi.mcp.semantics import (D2O_ONLY_PERCENT, GLASOE_LONG, IMPLAUSIBLE_TEMPERATURE_K, KREZEL_BAL,
+                                   shift_list_fields_sql, shift_list_ph_sql)
 
 # Macromolecule entries only, for now: the metabolomics archive is a separate schema
 ENTRY_IDS = {
@@ -45,7 +46,8 @@ FILTER_PROPERTIES = {
                    'minItems': 1, 'description': 'Keep only these elements.'},
     'ambiguity_codes': AMBIGUITY_CODES,
     'shift_range_ppm': range_schema('Keep only shifts in this range, in ppm.'),
-    'ph_range': range_schema('Keep only shift lists measured at a pH in this range.'),
+    'ph_range': range_schema('Keep only shift lists measured at a pH in this range: the H2O-equivalent pH, with '
+                             'pH* and pD values converted (see the notes).'),
     'temperature_range_k': range_schema(
         'Keep only shift lists measured at a temperature in this range, in K (temperatures deposited in °C '
         'are converted).'),
@@ -111,9 +113,18 @@ DUPLICATE_POLICY = ('Duplicate records of the same atom in the same shift list a
                     'values agree. Atoms with conflicting values in the same shift list are left out, and '
                     'counted under %s.')
 
+PH_NOTE = ('pH is the H2O equivalent, which ph_range filters and pH groups use: as deposited for a pH; a pH-meter '
+           'reading in D2O (pH*: labelled so, or labelled pH in a shift list whose samples are all at least %d %% '
+           'D2O) is converted by Krezel & Bal 2004, pH = %s pH* + %s; a pD is first taken back to its pH*, pD %s '
+           '(Glasoe & Long 1960). ph_deposited is the number as deposited and ph_scale what it was read as '
+           '(pH, pH* or pD); query_structure_geometry\'s bmrb_shift_lists applies the same rule.'
+           % (D2O_ONLY_PERCENT, KREZEL_BAL['slope'], KREZEL_BAL['intercept'], GLASOE_LONG['intercept']))
+
 SHIFT_TABLES = ['Atom_chem_shift', 'Assigned_chem_shift_list', 'Sample_condition_variable']
 FIELD_TABLES = ['Chem_shift_experiment', 'Experiment', 'NMR_spectrometer']
-CONDITION_TABLES = ['Assigned_chem_shift_list', 'Sample_condition_variable'] + FIELD_TABLES
+# What the pH conversion reads, beyond the sample conditions: the samples' solvents
+PH_TABLES = ['Chem_shift_experiment', 'Sample']
+CONDITION_TABLES = ['Assigned_chem_shift_list', 'Sample_condition_variable'] + FIELD_TABLES + ['Sample']
 
 
 def column(name: str, alias: str = 'cs') -> str:
@@ -122,13 +133,17 @@ def column(name: str, alias: str = 'cs') -> str:
     return '%s."Atom_chem_shift.%s"' % (alias, name)
 
 
-PH = 'cs."Sample_conditions.pH"'
+# The H2O-equivalent pH of a shift list, from shift_list_ph_sql AS p (ph_cte), joined with PH_ON
+PH = 'p.ph'
 TEMPERATURE = 'cs."Sample_conditions.Temperature_K"'
 TEMPERATURE_FLAG = ("CASE WHEN {t} < {limit} THEN 'recorded in K but below {limit} K; probably °C' END"
                     .format(t=TEMPERATURE, limit=IMPLAUSIBLE_TEMPERATURE_K))
 
 # Joins web.chem_shifts AS cs to the field strengths of its shift list (shift_list_fields_sql AS f)
 FIELDS_ON = 'f.entry_id = {entry} AND f.list_id = {list}::text'.format(
+    entry=column('Entry_ID'), list=column('Assigned_chem_shift_list_ID'))
+# ... and to its pH (shift_list_ph_sql AS p)
+PH_ON = 'p.entry_id = {entry} AND p.list_id = {list}::text'.format(
     entry=column('Entry_ID'), list=column('Assigned_chem_shift_list_ID'))
 
 
@@ -155,7 +170,8 @@ def atom_name_condition(sql_column: str, atom_names: list[str], params: dict, ke
 
 
 def shift_filters(arguments: dict, params: dict, atom_names: list[str] = None) -> list[str]:
-    """ SQL conditions on web.chem_shifts AS cs, for every filter except field strength. """
+    """ SQL conditions on web.chem_shifts AS cs, for every filter except field strength. A pH range is
+    a condition on the shift list's pH (p, ph_cte), which the caller joins with PH_ON. """
 
     conditions = ["cs.database = 'macromolecules'"]
     if 'entry_ids' in arguments:
@@ -209,13 +225,22 @@ def fields_cte(arguments: dict, params: dict) -> str:
     return shift_list_fields_sql()
 
 
+def ph_cte(arguments: dict, params: dict) -> str:
+    """ The pH per shift list (shift_list_ph_sql), limited to the requested entries when there are any. """
+
+    if 'entry_ids' in arguments:
+        params['entry_ids'] = arguments['entry_ids']
+        return shift_list_ph_sql('"Entry_ID" = ANY(%(entry_ids)s)')
+    return shift_list_ph_sql()
+
+
 def describe_filters(arguments: dict) -> list[str]:
     """ The filters in words, for the provenance notes. """
 
     words = []
     labels = {'entry_ids': 'Entry_ID', 'residue_types': 'Comp_ID', 'atom_names': 'Atom_ID',
               'atom_types': 'Atom_type', 'ambiguity_codes': 'Ambiguity_code', 'shift_range_ppm': 'shift (ppm)',
-              'ph_range': 'pH', 'temperature_range_k': 'temperature (K)',
+              'ph_range': 'pH (H2O equivalent)', 'temperature_range_k': 'temperature (K)',
               'field_strength_range_mhz': 'field strength (MHz)'}
     for key, label in labels.items():
         if key not in arguments:

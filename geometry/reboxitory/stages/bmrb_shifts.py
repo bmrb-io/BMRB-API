@@ -19,7 +19,9 @@ type or its unit), or labelled pH in a sample whose solvent is all D2O (at least
 (2004): pH = 0.929 pH* + 0.42 (PH_CONVERSIONS, checked against the paper's abstract, PMID
 14659645). A value labelled pD (in its type or unit) is taken back to the pH-meter reading it was
 made from, pH* = pD - 0.40 (Glasoe & Long 1960, checked against the paper), and converted the same
-way. The value, its labels and the solvents are kept beside it.
+way. The value, its labels and the solvents are kept beside it. The API's tools apply the same rule
+(semantics.shift_list_ph_sql, user 2026-12-21: pH converted everywhere): keep the two in step; the
+API's test_ph.py checks that the constants agree.
 
 Measured order parameters (user, 2026-12-21): Order_param with its list's units and sample
 conditions, as deposited, for protein entities, in bmrb_order_parameters; `vector` names the

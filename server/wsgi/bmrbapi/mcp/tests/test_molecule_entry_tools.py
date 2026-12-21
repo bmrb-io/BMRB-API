@@ -49,7 +49,8 @@ TABLES = {
                         'Atom_type', 'Val', 'Val_err', 'Ambiguity_code', 'Assigned_chem_shift_list_ID'],
     'Assigned_chem_shift_list': ['Entry_ID', 'ID', 'Sample_condition_list_ID'],
     'Sample_condition_variable': ['Entry_ID', 'Sample_condition_list_ID', 'Type', 'Val', 'Val_units'],
-    'Chem_shift_experiment': ['Entry_ID', 'Assigned_chem_shift_list_ID', 'Experiment_ID', 'Sample_state'],
+    'Chem_shift_experiment': ['Entry_ID', 'Assigned_chem_shift_list_ID', 'Experiment_ID', 'Sample_state', 'Sample_ID'],
+    'Sample': ['Entry_ID', 'ID', 'Solvent_system'],
     'Experiment': ['Entry_ID', 'ID', 'Name', 'NMR_spectrometer_ID'],
     'NMR_spectrometer': ['Entry_ID', 'ID', 'Field_strength', 'Manufacturer', 'Model'],
 }
@@ -92,7 +93,7 @@ ROWS = {
     'Assigned_chem_shift_list': [('201', '1', '1'), ('202', '1', '1')],
     'Sample_condition_variable': [('201', '1', 'pH', '7.0', 'pH'), ('201', '1', 'temperature', '298', 'K'),
                                   ('202', '1', 'pH', '4.0', 'pH'), ('202', '1', 'temperature', '25', 'C')],
-    'Chem_shift_experiment': [('201', '1', '1', 'isotropic')],
+    'Chem_shift_experiment': [('201', '1', '1', 'isotropic', '1')],
     'Experiment': [('201', '1', '2D 1H-15N HSQC', '1')],
     'NMR_spectrometer': [('201', '1', '600', 'Bruker', 'Avance'), ('202', '1', '800', 'Varian', 'Inova'),
                          ('204', '1', '500', 'Bruker', 'DRX')],
@@ -237,7 +238,8 @@ class MoleculeAndEntryToolTests(FixtureTestCase):
         self.assertEqual({e: r['matches'] for e, r in related.items()},
                          {'202': ['identical_sequence'], '203': ['same_uniprot']})
         self.assertEqual(related['203']['mutation'], 'L8A')
-        self.assertEqual(related['202']['shift_lists'], [{'ph': 4.0, 'temperature_k': 298.15, 'field_strengths_mhz': [800],
+        self.assertEqual(related['202']['shift_lists'], [{'ph': 4.0, 'ph_deposited': 4.0, 'ph_scale': 'pH',
+                                                          'temperature_k': 298.15, 'field_strengths_mhz': [800],
                                                           'shifts': 1, 'assigned_chem_shift_list_id': 1}])
         self.assertEqual(result['query'][0]['shift_lists'][0]['field_strengths_mhz'], [600])
         self.assertIn('Sequence similarity search is not available on this server.', result['notes'])

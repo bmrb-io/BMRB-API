@@ -6,11 +6,11 @@ from bmrbapi.exceptions import RequestException
 from bmrbapi.mcp import tool
 from bmrbapi.mcp.database import prefer_hash_joins, read_only_cursor
 from bmrbapi.mcp.provenance import provenance
-from bmrbapi.mcp.semantics import field_strength_mhz, shift_list_conditions_sql
+from bmrbapi.mcp.semantics import PH_COLUMNS, field_strength_mhz, shift_list_conditions_sql
 from bmrbapi.mcp.tools.common import (CONDITION_TABLES, DUPLICATE_POLICY, ENTRY_IDS, FIELD_TABLES, FIELDS_ON,
-                                      FILTER_PROPERTIES, PH, SHIFT_TABLES, TEMPERATURE, TEMPERATURE_BIN_PROPERTIES,
-                                      TEMPERATURE_FLAG, column, describe_filters, field_filters, fields_cte,
-                                      needs_field_filter, shift_filters, temperature_bin_note,
+                                      FILTER_PROPERTIES, PH, PH_NOTE, PH_ON, PH_TABLES, SHIFT_TABLES, TEMPERATURE,
+                                      TEMPERATURE_BIN_PROPERTIES, TEMPERATURE_FLAG, column, describe_filters, field_filters, fields_cte,
+                                      needs_field_filter, ph_cte, shift_filters, temperature_bin_note,
                                       temperature_bin_columns)
 
 SHIFT_LIST_KEY = {
@@ -22,12 +22,12 @@ SHIFT_LIST_KEY = {
     'additionalProperties': False,
 }
 
-CONDITION_COLUMNS = ('ph', 'temperature_k', 'temperature_raw', 'temperature_flag', 'pressure_raw',
+CONDITION_COLUMNS = PH_COLUMNS + ('temperature_k', 'temperature_raw', 'temperature_flag', 'pressure_raw',
                      'ionic_strength_raw', 'field_strengths_mhz', 'field_strengths_raw', 'field_strength_source',
                      'experiment_count')
 
-VIEW_NOTE = ('Read through web.chem_shifts, the BMRB API\'s view of Atom_chem_shift joined to the pH and '
-             'temperature of each shift list, which merges identical duplicate rows.')
+VIEW_NOTE = ('Read through web.chem_shifts, the BMRB API\'s view of Atom_chem_shift joined to the temperature '
+             'of each shift list, which merges identical duplicate rows.')
 TEMPERATURE_NOTE = ('Temperatures are in K; those deposited in °C are converted. Temperatures recorded in K but '
                     'below 150 K are flagged as probably °C, and not changed.')
 
@@ -52,7 +52,8 @@ def _as_int(value):
     name='get_experimental_conditions',
     title='Experimental conditions of shift lists',
     description=(
-        'Returns the conditions each assigned chemical shift list was measured under: pH, temperature '
+        'Returns the conditions each assigned chemical shift list was measured under: pH (the H2O equivalent, '
+        'with the value as deposited and the scale it was read as: pH, pH* or pD), temperature '
         '(converted to K), pressure, ionic strength, and the field strengths (1H frequency, MHz) of the '
         'experiments behind it. Give either entry_ids (every shift list in those entries) or shift_lists '
         '(specific lists, as returned by get_shift_records). A shift list often comes from several '
@@ -135,6 +136,7 @@ ORDER BY cse."Entry_ID", cse."Assigned_chem_shift_list_ID", web.convert_to_numer
             counting_unit='one row per assigned chemical shift list',
             notes=['Temperatures given in °C are converted to K; values recorded in K but below 150 K are '
                    'flagged as probably °C and not changed.',
+                   PH_NOTE,
                    'Field strengths are the 1H frequency in MHz, parsed from free text; text naming several '
                    'fields, or 0 (unknown), gives no value.',
                    'field_strength_source says whether field strengths come from the experiments linked to '
@@ -177,25 +179,35 @@ def get_shift_records(arguments: dict) -> dict:
     where = shift_filters(arguments, params)
     field_filter = needs_field_filter(arguments)
     with_fields = arguments['include_conditions'] or field_filter
+    ph_filter = 'ph_range' in arguments
+    with_ph = arguments['include_conditions'] or ph_filter
 
-    cte, filter_join, output_join, columns = '', '', '', ''
+    ctes, filter_joins, output_joins, columns = [], [], [], ''
     if with_fields:
-        cte = 'WITH f AS (%s)\n' % fields_cte(arguments, params)
+        ctes.append('f AS (%s)' % fields_cte(arguments, params))
+    if with_ph:
+        ctes.append('p AS (%s)' % ph_cte(arguments, params))
     if field_filter:
         where += field_filters(arguments, params)
-        filter_join = 'JOIN f ON ' + FIELDS_ON
+        filter_joins.append('JOIN f ON ' + FIELDS_ON)
     elif arguments['include_conditions']:
-        output_join = 'LEFT JOIN f ON ' + FIELDS_ON
+        output_joins.append('LEFT JOIN f ON ' + FIELDS_ON)
+    if ph_filter:
+        filter_joins.append('JOIN p ON ' + PH_ON)
+    elif arguments['include_conditions']:
+        output_joins.append('LEFT JOIN p ON ' + PH_ON)
     if arguments['include_conditions']:
-        columns = (', {ph} AS ph, {temperature} AS temperature_k, {flag} AS temperature_flag, '
-                   'f.field_strengths_mhz, f.field_strength_source').format(ph=PH, temperature=TEMPERATURE,
-                                                                             flag=TEMPERATURE_FLAG)
+        columns = (', {ph} AS ph, p.ph_deposited, p.ph_scale, {temperature} AS temperature_k, '
+                   '{flag} AS temperature_flag, f.field_strengths_mhz, f.field_strength_source'
+                   ).format(ph=PH, temperature=TEMPERATURE, flag=TEMPERATURE_FLAG)
+    cte = 'WITH %s\n' % ',\n'.join(ctes) if ctes else ''
+    filter_join, output_join = ' '.join(filter_joins), ' '.join(output_joins)
 
     # The counts only join the field strengths when they filter on them
     counted = 'FROM web.chem_shifts AS cs %s WHERE %s' % (filter_join, ' AND '.join(where))
     entry, shift_list = column('Entry_ID'), column('Assigned_chem_shift_list_ID')
     with read_only_cursor() as cur:
-        if field_filter:
+        if field_filter or ph_filter:
             prefer_hash_joins(cur)
         cur.execute(cte + 'SELECT count(*) AS records, count(DISTINCT {e}) AS entries, '
                           'count(DISTINCT ({e}, {l})) AS shift_lists {counted}'
@@ -237,9 +249,11 @@ LIMIT %(limit)s OFFSET %(offset)s""".format(
             'next_offset': returned_through if returned_through < summary['records'] else None,
         }
         result['provenance'] = provenance(
-            cur, 'get_shift_records', arguments, SHIFT_TABLES + (FIELD_TABLES if with_fields else []),
+            cur, 'get_shift_records', arguments,
+            list(dict.fromkeys(SHIFT_TABLES + (FIELD_TABLES if with_fields else []) + (PH_TABLES if with_ph else []))),
             counting_unit='one record per chemical shift row (identical duplicate rows are merged)',
-            notes=describe_filters(arguments) + [VIEW_NOTE, TEMPERATURE_NOTE])
+            notes=describe_filters(arguments) + [VIEW_NOTE, TEMPERATURE_NOTE]
+            + ([PH_NOTE] if arguments['include_conditions'] or 'ph_range' in arguments else []))
     return result
 
 
@@ -264,14 +278,20 @@ GROUPS = {
 }
 
 
-def _atoms_cte(arguments: dict, params: dict, atom_names: list) -> str:
-    """ One row per atom per shift list, with duplicate records merged and conflicts marked. """
+def _atoms_cte(arguments: dict, params: dict, atom_names: list, with_ph: bool) -> str:
+    """ One row per atom per shift list, with duplicate records merged and conflicts marked. With
+    with_ph, the pH of the shift list (p, ph_cte, which the caller adds) comes along; else it is null. """
 
     where = shift_filters(arguments, params, atom_names=atom_names)
-    join = ''
+    joins = []
     if needs_field_filter(arguments):
         where += field_filters(arguments, params)
-        join = 'JOIN f ON ' + FIELDS_ON
+        joins.append('JOIN f ON ' + FIELDS_ON)
+    if 'ph_range' in arguments:
+        joins.append('JOIN p ON ' + PH_ON)
+    elif with_ph:
+        joins.append('LEFT JOIN p ON ' + PH_ON)
+    join = ' '.join(joins)
     return """
 SELECT {entry} AS entry_id, {entity} AS entity_id, {assembly} AS entity_assembly_id,
        {comp_index} AS comp_index_id, {comp} AS comp_id, {atom} AS atom_id, {shift_list} AS list_id,
@@ -283,7 +303,7 @@ GROUP BY 1, 2, 3, 4, 5, 6, 7""".format(
         entry=column('Entry_ID'), entity=column('Entity_ID'), assembly=column('Entity_assembly_ID'),
         comp_index=column('Comp_index_ID'), comp=column('Comp_ID'), atom=column('Atom_ID'),
         shift_list=column('Assigned_chem_shift_list_ID'), value=column('Val'), ambiguity=column('Ambiguity_code'),
-        ph=PH, temperature=TEMPERATURE, join=join, where=' AND '.join(where))
+        ph=PH if with_ph else 'NULL::numeric', temperature=TEMPERATURE, join=join, where=' AND '.join(where))
 
 
 def _round(expression: str, digits: int = 4) -> str:
@@ -306,7 +326,7 @@ def _round(expression: str, digits: int = 4) -> str:
         'Each atom counts once per shift list: duplicate records with the same value are merged, and atoms '
         'with conflicting values are left out and counted. Temperatures are grouped in bins of '
         'temperature_bin_k (default 5 K) starting at temperature_bin_origin_k (default 0 °C), so 10 K bins '
-        'are 0-10 °C, 10-20 °C and so on; pH in bins of ph_bin, and field strengths to the nearest 10 MHz; '
+        'are 0-10 °C, 10-20 °C and so on; pH (the H2O equivalent) in bins of ph_bin, and field strengths to the nearest 10 MHz; '
         'a shift list recorded at several fields is grouped under the set of fields.'),
     input_schema={
         'type': 'object',
@@ -358,10 +378,13 @@ def aggregate_shifts(arguments: dict) -> dict:
 
     field_filter = needs_field_filter(arguments)
     field_group = 'field_strength' in group_by
+    with_ph = 'ph' in group_by or 'ph_range' in arguments
     ctes = []
     if field_filter or field_group:
         ctes.append('f AS (%s)' % fields_cte(arguments, params))
-    ctes.append('atoms AS MATERIALIZED (%s)' % _atoms_cte(arguments, params, atom_names))
+    if with_ph:
+        ctes.append('p AS (%s)' % ph_cte(arguments, params))
+    ctes.append('atoms AS MATERIALIZED (%s)' % _atoms_cte(arguments, params, atom_names, with_ph))
     field_join = ('LEFT JOIN f AS fg ON fg.entry_id = k.entry_id AND fg.list_id = k.list_id::text'
                   if field_group else '')
 
@@ -440,7 +463,7 @@ GROUP BY {grouping}""".format(
         size_column = 'atoms'
 
     with read_only_cursor() as cur:
-        if field_filter:
+        if field_filter or 'ph_range' in arguments:
             prefer_hash_joins(cur)
         cur.execute('WITH ' + ',\n'.join(ctes) + query, params)
         rows = cur.fetchall()
@@ -485,6 +508,8 @@ GROUP BY {grouping}""".format(
                       'by_ambiguity_code counts atoms by their ambiguity code; "none" means no code was given.']
         if 'temperature' in group_by or 'temperature_range_k' in arguments:
             notes.append(TEMPERATURE_NOTE)
+        if 'ph' in group_by or 'ph_range' in arguments:
+            notes.append(PH_NOTE)
         if 'temperature' in group_by:
             notes.append(temperature_bin_note(arguments))
         if any(group in ('ph', 'field_strength') for group in group_by):
@@ -496,7 +521,8 @@ GROUP BY {grouping}""".format(
             'total_groups': total_groups,
             'truncated': total_groups > len(results),
             'provenance': provenance(cur, 'aggregate_shifts', arguments,
-                                     SHIFT_TABLES + (FIELD_TABLES if field_filter or field_group else []),
+                                     list(dict.fromkeys(SHIFT_TABLES + (FIELD_TABLES if field_filter or field_group
+                                                                        else []) + (PH_TABLES if with_ph else []))),
                                      counting_unit=counting_unit, notes=notes),
         }
     return result

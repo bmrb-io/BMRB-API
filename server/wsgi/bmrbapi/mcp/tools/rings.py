@@ -4,7 +4,8 @@ as parameters.
 Reads web.aromatic_ring_pairs (built by dbloader's webapi.sql): one row per Phe/Tyr ring, per
 assigned shift list, per side pair (delta: HD1/HD2 and CD1/CD2; epsilon: HE1/HE2 and CE1/CE2),
 with both values as deposited, their ambiguity codes, how many of the two were reported, and the
-shift list's pH and temperature. The view decides nothing; every criterion is applied here.
+shift list's pH (as deposited) and temperature. The view decides nothing; every criterion is applied
+here. pH is taken from shift_list_ph_sql instead, as the H2O equivalent, as in the other tools.
 """
 
 import psycopg
@@ -13,8 +14,9 @@ from bmrbapi.exceptions import RequestException
 from bmrbapi.mcp import tool
 from bmrbapi.mcp.database import read_only_cursor
 from bmrbapi.mcp.provenance import provenance
-from bmrbapi.mcp.tools.common import (ENTRY_IDS, TEMPERATURE_BIN_PROPERTIES, check_range, range_schema,
-                                       temperature_bin_columns, temperature_bin_note)
+from bmrbapi.mcp.semantics import shift_list_ph_sql
+from bmrbapi.mcp.tools.common import (ENTRY_IDS, PH_NOTE, PH_TABLES, TEMPERATURE_BIN_PROPERTIES, check_range,
+                                       range_schema, temperature_bin_columns, temperature_bin_note)
 
 TABLES = ['Atom_chem_shift', 'Assigned_chem_shift_list', 'Sample_condition_variable']
 CATEGORIES = ('slow', 'fast', 'one_value_only', 'not_reported', 'conflicting', 'not_measured')
@@ -92,7 +94,8 @@ DESCRIPTION = (
                                             '(default), or count them as fast (one averaged signal).'},
             'entry_ids': ENTRY_IDS,
             'temperature_range_k': range_schema('Only shift lists measured in this temperature range, in K.'),
-            'ph_range': range_schema('Only shift lists measured in this pH range.'),
+            'ph_range': range_schema('Only shift lists measured in this pH range (the H2O equivalent, with pH* and '
+                                     'pD values converted).'),
             'group_by': {'type': 'array', 'uniqueItems': True, 'maxItems': 3, 'default': ['residue_type'],
                          'items': {'type': 'string', 'enum': list(GROUPS)}},
             'temperature_split_k': {'type': 'number', 'minimum': 0, 'maximum': 1000, 'default': 288.15,
@@ -122,7 +125,15 @@ def aromatic_ring_flip_stats(arguments: dict) -> dict:
     if 'entry_ids' in arguments:
         params['entry_ids'] = arguments['entry_ids']
         where.append('p.entry_id = ANY(%(entry_ids)s)')
-    for name, sql_column in (('temperature_range_k', 'p.temperature_k'), ('ph_range', 'p.ph')):
+    # The pH: the shift list's H2O equivalent (lp), not the view's deposited value (p.ph)
+    with_ph = 'ph' in arguments['group_by'] or 'ph_range' in arguments or arguments['include_rings']
+    ph_join = ''
+    ph_columns = 'NULL::numeric AS list_ph, NULL::numeric AS list_ph_deposited, NULL::text AS list_ph_scale'
+    if with_ph:
+        ph_join = ('LEFT JOIN (%s) AS lp ON lp.entry_id = p.entry_id AND lp.list_id = p.assigned_chem_shift_list_id::text'
+                   % shift_list_ph_sql('"Entry_ID" = ANY(%(entry_ids)s)' if 'entry_ids' in arguments else 'TRUE'))
+        ph_columns = 'lp.ph AS list_ph, lp.ph_deposited AS list_ph_deposited, lp.ph_scale AS list_ph_scale'
+    for name, sql_column in (('temperature_range_k', 'p.temperature_k'), ('ph_range', 'lp.ph')):
         if name in arguments:
             check_range(arguments, name)
             params[name + '_min'], params[name + '_max'] = arguments[name]
@@ -139,8 +150,8 @@ def aromatic_ring_flip_stats(arguments: dict) -> dict:
     slow = 'r.n_split > 0' if arguments['require'] == 'any' else 'r.n_equal = 0'
     ctes = """
 WITH chosen AS (
-    SELECT p.*, CASE WHEN {accept1} THEN p.val1 END AS v1, CASE WHEN {accept2} THEN p.val2 END AS v2
-    FROM web.aromatic_ring_pairs AS p
+    SELECT p.*, CASE WHEN {accept1} THEN p.val1 END AS v1, CASE WHEN {accept2} THEN p.val2 END AS v2, {ph_columns}
+    FROM web.aromatic_ring_pairs AS p {ph_join}
     WHERE {where}
 ),
 classified AS (
@@ -156,7 +167,8 @@ classified AS (
 ),
 rings AS (
     SELECT entry_id, assigned_chem_shift_list_id, entity_assembly_id, entity_id, comp_index_id, comp_id,
-           min(ph) AS ph, min(temperature_k) AS temperature_k,
+           min(list_ph) AS ph, min(list_ph_deposited) AS ph_deposited, min(list_ph_scale) AS ph_scale,
+           min(temperature_k) AS temperature_k,
            count(*) FILTER (WHERE pair_state = 'split') AS n_split,
            count(*) FILTER (WHERE pair_state = 'equal') AS n_equal,
            count(*) FILTER (WHERE pair_state = 'one_value') AS n_one_value,
@@ -180,7 +192,8 @@ categorized AS (
            r.n_conflicting = 0 AND r.n_split + r.n_equal = 0 AND r.n_one_value > 0 AS single_value
     FROM rings AS r
 )""".format(accept1=accepted('p.ambiguity_code1'), accept2=accepted('p.ambiguity_code2'),
-            where=' AND '.join(where), slow=slow)
+            where=' AND '.join(where), slow=slow, ph_columns=ph_columns,
+            ph_join=ph_join.replace('{', '{{').replace('}', '}}'))
 
     keys = [key for g in arguments['group_by']
             for key in (temperature_bin_columns('r.temperature_k', arguments) if g == 'temperature' else GROUPS[g])]
@@ -210,7 +223,7 @@ categorized AS (
             params['rings_limit'] = arguments['rings_limit']
             cur.execute(ctes + """
 SELECT r.entry_id, r.assigned_chem_shift_list_id, r.entity_assembly_id, r.entity_id, r.comp_index_id, r.comp_id,
-       r.temperature_k, r.ph, r.category, r.pairs
+       r.temperature_k, r.ph, r.ph_deposited, r.ph_scale, r.category, r.pairs
 FROM categorized AS r
 WHERE r.category = ANY(%(ring_categories)s)
 ORDER BY length(r.entry_id), r.entry_id, r.assigned_chem_shift_list_id, r.entity_assembly_id, r.comp_index_id
@@ -220,7 +233,7 @@ LIMIT %(rings_limit)s""", params)
                 sum(totals[c] for c in arguments['ring_categories']) > arguments['rings_limit']
 
         result['provenance'] = provenance(
-            cur, 'aromatic_ring_flip_stats', arguments, TABLES,
+            cur, 'aromatic_ring_flip_stats', arguments, TABLES + (PH_TABLES if with_ph else []),
             counting_unit='one Phe/Tyr ring (entry_id, entity_assembly_id, comp_index_id) per assigned chemical '
                           'shift list',
             notes=_notes(arguments))
@@ -256,7 +269,7 @@ def _notes(arguments: dict) -> list[str]:
               'C': '13C more than %s ppm' % arguments['min_difference_c_ppm']}
     notes = [
         'Read through web.aromatic_ring_pairs, the BMRB API\'s table of the two sides of each Phe/Tyr ring per '
-        'shift list, with the shift list\'s pH and temperature (temperatures given in °C are converted to K).',
+        'shift list, with the shift list\'s temperature (temperatures given in °C are converted to K).',
         'A pair is split when its two values differ by %s; slow = %s chosen pair (%s; %s) is split.' % (
             ' or '.join(nuclei[n] for n in arguments['nuclei']),
             'any' if arguments['require'] == 'any' else 'every two-valued',
@@ -273,6 +286,8 @@ def _notes(arguments: dict) -> list[str]:
         notes.append('Only values with ambiguity code %s%s were used.' % (
             ', '.join(str(c) for c in arguments['ambiguity_codes']),
             ' or none' if arguments['include_missing_ambiguity_code'] else ''))
+    if 'ph' in arguments['group_by'] or 'ph_range' in arguments or arguments['include_rings']:
+        notes.append(PH_NOTE)
     if 'temperature' in arguments['group_by']:
         notes.append(temperature_bin_note(arguments))
     if 'temperature_split' in arguments['group_by']:
