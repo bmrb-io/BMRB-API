@@ -127,6 +127,26 @@ def test_random_coil_without_neighbours_or_flagged_temperature(con):
     assert row == (pytest.approx(RC_ARRAYS['ca_av'][15]), False, False)
 
 
+def test_neighbours_are_those_of_the_shift_s_own_entity():
+    """ Two entities of one entry, their shifts without an Entity_assembly_ID, and the same residue
+    number in both: each gets the neighbour corrections of its own sequence, once. """
+
+    con = duckdb.connect()
+    sequences = {'1': 'GAG', '2': 'PAP'}
+    _table(con, 'bmrb_shifts', [dict(_shift('300', 1, 2, 'ALA', 'CA', 52.0, assembly=None), entity_id=entity)
+                                for entity in sequences])
+    _table(con, 'bmrb_sequences', [{'entry_id': '300', 'entity_id': entity, 'comp_index_id': i,
+                                    'comp_id': ONE_TO_THREE[c], 'entity_length': 3}
+                                   for entity, sequence in sequences.items() for i, c in enumerate(sequence, 1)])
+    _table(con, 'bmrb_shift_lists', [{'entry_id': '300', 'assigned_chem_shift_list_id': 1}])
+    for name in ('bmrb_entity_map', 'bmrb_residue_map', 'chains', 'residues'):
+        _table(con, name, [])
+    reference_shifts.run(ReleaseContext(con=con, settings=None, results={}, bmrb=None, building=None))
+    found = dict(con.execute("SELECT entity_id, rc_sequence FROM shift_random_coil WHERE entry_id = '300'").fetchall())
+    for entity, sequence in sequences.items():
+        assert found[entity] == pytest.approx(calculator(sequence, 5.0, 7.0)[1]['CA'], abs=1e-9), entity
+
+
 def test_random_coil_tables(con):
     assert con.execute("SELECT count(*) FROM random_coil_shifts WHERE state = 'reference'").fetchone()[0] \
         == 20 * 6 - 3  # no Gly CB, Pro N, Pro H

@@ -29,6 +29,8 @@ def prepare_data_dir(ccd: Path, libcifpp_share: Path, data_dir: Path) -> Path:
     if libcifpp_share.is_dir():
         for dictionary in libcifpp_share.glob('*.dic'):
             link = data_dir / dictionary.name
+            if link.is_symlink() and not link.exists():
+                link.unlink()  # left dangling by an image whose libcifpp moved
             if not link.exists():
                 link.symlink_to(dictionary)
 

@@ -10,7 +10,7 @@ from pydantic import BaseModel, Field
 from starlette.exceptions import HTTPException as StarletteHTTPException
 
 from reboxitory import PIPELINE_VERSION, __version__
-from reboxitory.api.db import Busy, Database, NoRelease, QueryError, check_select
+from reboxitory.api.db import Busy, Database, NoRelease, QueryError, check_select, tables_read
 from reboxitory.api.stats import ExposureRequest, NhPiRequest, exposure, nh_pi
 from reboxitory.bmrb import MATCH_TYPES
 from reboxitory.config import Settings
@@ -19,8 +19,10 @@ from reboxitory.schema import TABLES, column_names, describe
 
 DESCRIPTION = """\
 Geometric surveys of the PDB. Structures are processed once into tables (residues with secondary
-structure and solvent exposure, aromatic rings, N-H donors with built hydrogens, and donor-ring
-contacts with every distance and angle measured), so questions become queries over those tables.
+structure and solvent exposure, aromatic rings, N-H donors with hydrogens from Reduce, donor-ring
+contacts with every distance and angle measured, and many more: interactions, side chains, per-proton
+shift terms, NMR ensembles and restraints, BMRB's chemical shifts), so questions become queries over
+those tables.
 
 Start with `GET /v1/status` (what the current release holds) and `GET /v1/tables` (every column,
 explained). The `/v1/stats/...` endpoints answer common questions with tunable criteria;
@@ -128,7 +130,8 @@ def sql(request: SqlRequest):
     max_rows = min(request.max_rows or settings.max_rows, settings.max_rows)
     result = database.query(request.sql, max_rows=max_rows)
     return {'columns': result.columns, 'rows': result.rows, 'row_count': len(result.rows),
-            'truncated': result.truncated, 'elapsed_ms': result.elapsed_ms, 'release': _release_block()}
+            'truncated': result.truncated, 'elapsed_ms': result.elapsed_ms,
+            'tables': tables_read(release.connection, request.sql), 'release': _release_block()}
 
 
 @app.post('/v1/stats/nh-pi', summary='Count N-H...pi (aromatic ring) hydrogen bonds')
@@ -181,20 +184,29 @@ def entry(pdb_id: str,
                   'WHERE s.pdb_id = c.pdb_id AND s.auth_asym_id = c.auth_asym_id) AS sets '
                   'FROM chains AS c WHERE pdb_id = ?%s ORDER BY label_asym_id' % chain_filter,
                   [pdb_id] + chain_params)}
+    truncated = []
+
+    def rows(table, sql, params):
+        found = database.query(sql, params, max_rows=100000)
+        if found.truncated:
+            truncated.append(table)
+        return [dict(zip(found.columns, row)) for row in found.rows]
+
     for table in ENTRY_TABLES:
         if table not in include:
             continue
         if table == 'contacts':
             contact_chain = '' if chain is None else ' AND donor_auth_asym_id = ?'
-            result[table] = database.records(
+            result[table] = rows(table,
                 'SELECT * FROM contacts WHERE pdb_id = ? AND d_hm <= ?%s ORDER BY donor_label_asym_id, '
-                'donor_label_seq_id, h_atom, d_hm' % contact_chain, [pdb_id, max_h_centroid] + chain_params,
-                max_rows=100000)
+                'donor_label_seq_id, h_atom, d_hm' % contact_chain, [pdb_id, max_h_centroid] + chain_params)
         else:
             by_chain = chain is not None and 'auth_asym_id' in column_names(table)
-            result[table] = database.records('SELECT * FROM %s WHERE pdb_id = ?%s ORDER BY %s'
-                                             % (table, chain_filter if by_chain else '', _entry_order(table)),
-                                             [pdb_id] + (chain_params if by_chain else []), max_rows=100000)
+            result[table] = rows(table, 'SELECT * FROM %s WHERE pdb_id = ?%s ORDER BY %s'
+                                 % (table, chain_filter if by_chain else '', _entry_order(table)),
+                                 [pdb_id] + (chain_params if by_chain else []))
+    # Tables cut at 100,000 rows (the per-model tables of a large ensemble): use /v1/sql for the rest
+    result['truncated'] = truncated
     result['release'] = _release_block()
     return result
 

@@ -35,6 +35,10 @@ def _ingest(args, settings: Settings) -> int:
             print('--ids takes NAME=FILE_OR_URL, such as nmr=nmr_pdb_ids.txt', file=sys.stderr)
             return 2
         set_name, source = spec.split('=', 1)
+        if not set_name or '/' in set_name or set_name.startswith('.'):
+            print('--ids: "%s" is not a usable set name (it is also used as a file name).' % set_name,
+                  file=sys.stderr)
+            return 2
         if set_name == BMRB_SET and bmrb_source:
             print('The "%s" set is made from the BMRB links; give the --ids set another name.' % BMRB_SET,
                   file=sys.stderr)

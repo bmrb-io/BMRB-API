@@ -255,7 +255,17 @@ def _run_pool(jobs: list, workers: int, report, function=None) -> tuple[list, li
     with concurrent.futures.ProcessPoolExecutor(max_workers=workers, max_tasks_per_child=200) as pool:
         while True:
             for job in itertools.islice(queue, max(0, 2 * workers - len(in_flight))):
-                in_flight[pool.submit(function, job)] = job
+                try:
+                    in_flight[pool.submit(function, job)] = job
+                except concurrent.futures.process.BrokenProcessPool:
+                    # A worker died since the last wait: report what did finish, the rest are suspects
+                    suspects = [job]
+                    for future, submitted in in_flight.items():
+                        if future.done() and future.exception() is None:
+                            report(future.result())
+                        else:
+                            suspects.append(submitted)
+                    return suspects, list(queue)
             if not in_flight:
                 return [], []
             done, _ = concurrent.futures.wait(in_flight, return_when=concurrent.futures.FIRST_COMPLETED)
@@ -411,7 +421,9 @@ SELECT * FROM (
   SELECT s.set_name, s.pdb_id, c.auth_asym_id, s.source, s.length, s.method, s.resolution, s.r_factor, s.r_free
     FROM sets_arrow AS s JOIN chains AS c ON c.pdb_id = s.pdb_id
    WHERE s.auth_asym_id IS NULL
-)%s""" % _order_by('chain_sets'))
+)
+-- One row per chain and set, however often a list names it (the statistics join on this key)
+QUALIFY row_number() OVER (PARTITION BY set_name, pdb_id, auth_asym_id ORDER BY source, length) = 1%s""" % _order_by('chain_sets'))
         con.unregister('sets_arrow')
         _bmrb_tables(con, bmrb)
 

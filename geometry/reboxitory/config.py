@@ -38,7 +38,8 @@ class Settings:
     # Reduce, which adds the hydrogens, and its het dictionary (empty: the one it was built with)
     reduce: str = field(default_factory=lambda: os.environ.get('REBOXITORY_REDUCE', 'reduce'))
     reduce_het_dict: str = field(default_factory=lambda: os.environ.get('REBOXITORY_REDUCE_HET_DICT', ''))
-    # Seconds Reduce may take for one entry (all its models); an entry it doesn't finish is an error
+    # Seconds Reduce may take for one entry (all its models); an entry it doesn't finish gets its
+    #  hydrogens placed without Reduce (entries.hydrogens = 'built')
     reduce_timeout: float = field(default_factory=lambda: float(os.environ.get('REBOXITORY_REDUCE_TIMEOUT', '900')))
     # The dictionaries that ship with libcifpp (mmcif_pdbx.dic and friends)
     libcifpp_share: Path = field(default_factory=lambda: Path(os.environ.get('LIBCIFPP_SHARE', '/usr/share/libcifpp')))

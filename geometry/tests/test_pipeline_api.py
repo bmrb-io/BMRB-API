@@ -220,3 +220,35 @@ def test_reduce(release, client):
     rows = client.post('/v1/sql', json={'sql': "SELECT max(abs(sqrt((hx-nx)^2 + (hy-ny)^2 + (hz-nz)^2) - 1.01)) "
                                                "FROM donors WHERE donor_kind = 'backbone'"}).json()['rows']
     assert rows[0][0] < 0.05
+
+
+def test_json_values_round_only_single_precision():
+    """ FLOAT columns lose their noise digits; doubles (shifts, sums, ppm from the views) keep theirs. """
+
+    import struct
+
+    from reboxitory.api.db import json_value
+
+    single = struct.unpack('f', struct.pack('f', 2.041))[0]
+    assert single != 2.041 and json_value(single) == 2.041
+    assert json_value(1234567.89) == 1234567.89
+    # Exactly a float32 value too, but more than six digits: not rounded
+    assert json_value(1234567.0) == 1234567.0
+    assert json_value(16777216.0) == 16777216.0
+    assert json_value(struct.unpack('f', struct.pack('f', 0.1))[0]) == 0.1
+    assert json_value(176.52734) == 176.52734
+    assert json_value(1e300) == 1e300
+    assert json_value(float('nan')) is None
+
+
+def test_tables_read_by_a_query():
+    """ The tables and views a query names, for the provenance of its result. """
+
+    import duckdb
+
+    from reboxitory.api.db import tables_read
+
+    con = duckdb.connect()
+    assert tables_read(con, 'WITH x AS (SELECT * FROM rings) SELECT * FROM x, main.donors, not_ours '
+                            'WHERE EXISTS (SELECT 1 FROM entries)') == ['donors', 'entries', 'rings']
+    assert tables_read(con, 'SELECT FROM WHERE') == []

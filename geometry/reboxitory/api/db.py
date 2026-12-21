@@ -10,6 +10,7 @@ import datetime
 import decimal
 import json
 import math
+import struct
 import threading
 import time
 from dataclasses import dataclass
@@ -19,6 +20,7 @@ from typing import Any, Optional
 import duckdb
 
 from reboxitory.config import Settings
+from reboxitory.schema import TABLES
 
 RELOAD_CHECK_SECONDS = 5.0
 
@@ -43,12 +45,36 @@ class QueryResult:
     elapsed_ms: int
 
 
+_FLOAT32 = struct.Struct('f')
+
+
+def _is_float32(value: float) -> bool:
+    """ Whether a double is exactly a single-precision value, as every value of a FLOAT column is. """
+
+    try:
+        return _FLOAT32.unpack(_FLOAT32.pack(value))[0] == value
+    except OverflowError:
+        return False
+
+
+def _shortest_float32(value: float) -> float:
+    """ The shortest decimal that is the same float32: 2.0410001 (float32 2.041) gives 2.041. """
+
+    for digits in range(6, 10):
+        shorter = float('%.*g' % (digits, value))
+        if _FLOAT32.pack(shorter) == _FLOAT32.pack(value):
+            return shorter
+    return value
+
+
 def json_value(value: Any) -> Any:
     if isinstance(value, float):
         if math.isnan(value) or math.isinf(value):
             return None
-        # Float32 columns come back as doubles with noise digits (2.0410001)
-        return float('%.6g' % value)
+        # Float32 columns come back as doubles with noise digits (2.0410001): those are given as the shortest
+        #  decimal with the same float32 value. Any other double (shifts, aggregates, the views' ppm) is
+        #  already its shortest form; one that happens to be a float32 value too (1234567.0) is unchanged.
+        return _shortest_float32(value) if _is_float32(value) else value
     if isinstance(value, decimal.Decimal):
         return json_value(float(value))
     if isinstance(value, (datetime.datetime, datetime.date)):
@@ -135,6 +161,16 @@ class Database:
     def records(self, sql: str, params: Optional[list] = None, max_rows: Optional[int] = None) -> list[dict]:
         result = self.query(sql, params, max_rows)
         return [dict(zip(result.columns, row)) for row in result.rows]
+
+
+def tables_read(connection: duckdb.DuckDBPyConnection, sql: str) -> list:
+    """ The release's tables and views a query names, for the provenance of its result. """
+
+    try:
+        names = connection.get_table_names(sql)
+    except (duckdb.Error, AttributeError):
+        return []
+    return sorted(name for name in names if name in TABLES or name == 'release_info')
 
 
 def check_select(connection: duckdb.DuckDBPyConnection, sql: str) -> None:

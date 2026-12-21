@@ -83,7 +83,9 @@ def read_source(source: str) -> tuple[str, str]:
     """ The text of a file or URL, and a name for it. Nothing is written. """
 
     if source.startswith(('http://', 'https://')):
-        return _fetch(source), source
+        # The name is used as a file name (the release keeps a copy of every set list): the URL's last part
+        name = re.sub(r'[^A-Za-z0-9._-]', '_', source.split('?', 1)[0].rstrip('/').rsplit('/', 1)[-1])
+        return _fetch(source), name or 'ids'
     path = Path(source)
     return path.read_text(), path.name
 
@@ -113,6 +115,7 @@ def latest_pisces_url(pattern: str = DEFAULT_PISCES_PATTERN) -> str:
 def _download(url: str, target: Path) -> None:
     """ Writes url to target, atomically. The only place the ingest writes a download. """
 
+    handle = None
     try:
         target.parent.mkdir(parents=True, exist_ok=True)
         with tempfile.NamedTemporaryFile('w', dir=target.parent, prefix='.download-', delete=False) as handle:
@@ -120,6 +123,11 @@ def _download(url: str, target: Path) -> None:
     except PermissionError as error:
         raise PermissionError('Cannot write the PISCES list to %s (%s). Make REBOXITORY_PISCES_DIR writable.'
                               % (target.parent, error.strerror))
+    except BaseException:
+        # A download that failed part-way leaves nothing behind
+        if handle is not None and os.path.exists(handle.name):
+            os.unlink(handle.name)
+        raise
     # Temporary files are created readable by their owner only
     os.chmod(handle.name, 0o644)
     os.replace(handle.name, target)

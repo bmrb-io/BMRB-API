@@ -78,11 +78,12 @@ TABLES = {
     },
     'rci_lists': {
         'description': 'One row per BMRB protein shift list and copy of the entity that has backbone shifts: '
-                       'whether RCI ran on it (rci_residues has its results).',
+                       'whether RCI ran on it (rci_residues has its results). Shifts without an '
+                       'Entity_assembly_ID are not given to RCI, so a list with only such shifts has no row.',
         'order': 'entry_id, assigned_chem_shift_list_id, entity_assembly_id',
         'columns': _KEY + [
             ('status', S, '"ok", or why there are no results ("failed: ..." with RCI\'s last error line, '
-                          '"no output", "timeout").'),
+                          '"no output", "timeout", "no standard residues").'),
             ('n_residues', I, 'Residues of the entity given to RCI (standard ones).'),
             ('n_shifts', I, 'Shifts given to RCI.'),
             ('n_results', I, 'Residues RCI gave values for.'),
@@ -170,7 +171,7 @@ def _jobs(con) -> list:
     shifts = con.execute("""
 SELECT entry_id, assigned_chem_shift_list_id, entity_assembly_id, entity_id, comp_index_id, comp_id, atom_id, value
   FROM bmrb_shifts
- WHERE atom_id IN (%s) AND entity_assembly_id IS NOT NULL
+ WHERE atom_id IN (%s) AND entity_assembly_id IS NOT NULL AND comp_id IS NOT NULL
  ORDER BY entry_id, assigned_chem_shift_list_id, entity_assembly_id, comp_index_id, atom_id""" % atoms).fetchall()
     groups = {}
     for entry_id, list_id, assembly, entity_id, index, comp, atom, value in shifts:

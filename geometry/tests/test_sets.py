@@ -76,3 +76,14 @@ def test_parsing():
     assert [(c.pdb_id, c.auth_asym_id, c.resolution) for c in chains] == [('1UBQ', 'A', 1.8), ('7AF2', 'AAA', 0.79)]
     ids = parse_id_list('1d3z\n2K39 B  # comment\n\n# only a comment\n1UBQ_A\n', 'ids', 'bmrb')
     assert [(c.pdb_id, c.auth_asym_id) for c in ids] == [('1D3Z', None), ('2K39', 'B'), ('1UBQ', 'A')]
+
+
+def test_a_url_source_is_named_by_its_last_part(monkeypatch):
+    """ The name becomes a file name in the release's sets directory, so it can't hold a slash. """
+
+    from reboxitory import sets
+
+    monkeypatch.setattr(sets, '_fetch', lambda url: '1UBQ\n')
+    text, name = sets.read_source('https://example.org/lists/nmr ids.txt?download=1')
+    assert (text, name) == ('1UBQ\n', 'nmr_ids.txt')
+    assert sets.read_source('https://example.org/')[1] == 'example.org'

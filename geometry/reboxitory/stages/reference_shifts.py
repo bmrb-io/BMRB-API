@@ -379,7 +379,7 @@ shifts AS (
   FROM atoms AS a WHERE NOT a.conflicting
 ),
 neighbors AS (
-  SELECT s.entry_id, s.assigned_chem_shift_list_id, s.entity_assembly_id, s.comp_index_id, s.atom_id,
+  SELECT s.entry_id, s.assigned_chem_shift_list_id, s.entity_assembly_id, s.entity_id, s.comp_index_id, s.atom_id,
          sum(coalesce(c.correction, 0)) AS correction,
          bool_and(n.comp_id IS NULL OR c.correction IS NOT NULL) AS neighbors_standard
   FROM shifts AS s
@@ -402,8 +402,8 @@ valued AS (
   JOIN random_coil_shifts AS r ON r.source = ? AND r.comp_id = s.comp_id AND r.atom_id = s.rc_atom
    AND r.state = 'reference'
   JOIN neighbors AS nb ON nb.entry_id = s.entry_id AND nb.assigned_chem_shift_list_id = s.assigned_chem_shift_list_id
-   AND nb.entity_assembly_id IS NOT DISTINCT FROM s.entity_assembly_id AND nb.comp_index_id = s.comp_index_id
-   AND nb.atom_id = s.atom_id
+   AND nb.entity_assembly_id IS NOT DISTINCT FROM s.entity_assembly_id AND nb.entity_id = s.entity_id
+   AND nb.comp_index_id = s.comp_index_id AND nb.atom_id = s.atom_id
   LEFT JOIN random_coil_shifts AS p ON p.source = r.source AND p.comp_id = s.comp_id AND p.atom_id = s.rc_atom
    AND p.state = 'protonated'
   LEFT JOIN random_coil_shifts AS d ON d.source = r.source AND d.comp_id = s.comp_id AND d.atom_id = s.rc_atom
