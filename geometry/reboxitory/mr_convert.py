@@ -10,7 +10,9 @@ it, this module:
   1. finds the entries with an original file and neither an nmr_data nor an nmr_restraints_v2 file,
      or only one without restraints in it (restraints.has_restraints);
   2. runs the parser; if nothing comes out of an AMBER file, once more with the stray text between
-     its &rst blocks commented out (comment_stray_text);
+     its &rst blocks commented out (comment_stray_text). The parser's result can depend on the order of
+     Python's sets, which is random by default: it runs with a fixed seed, and with others if more of the
+     file is lost than kept (SEEDS);
   3. corrects one atom name (correct_atom_names), and drops the restraints that aren't data
      (drop_chirality);
   4. checks the result against the deposited models. The parser can put restraints on the wrong
@@ -48,7 +50,7 @@ import pynmrstar
 from reboxitory.archive import Archive, normalize_pdb_id
 from reboxitory.config import Settings
 from reboxitory.ingest import run_jobs
-from reboxitory.stages import restraints
+from reboxitory.stages import mr_conversions, restraints
 
 logger = logging.getLogger(__name__)
 
@@ -79,6 +81,10 @@ PARAMETERS = {
     'min_torsion_fit': 0.9,
     'min_torsion_fit_confirmed': 0.7,
 }
+# PYTHONHASHSEED for the parser. The first is for every file; the others are tried if more restraints were
+#  lost than kept, and the best result is used. 2B6G: 2,134 restraints with most seeds, 35 with one in
+#  five. Not in PARAMETERS: files converted before this are done again only if they lost that much
+SEEDS = (0, 1, 2)
 # Å: longer than any bond in a polymer (S-S: 2.05), shorter than between two heavy atoms bonded to the
 #  same one (2.2 and more)
 MAX_BOND = 2.15
@@ -302,15 +308,19 @@ def keep_groups(entry: pynmrstar.Entry, groups: list, members: dict) -> pynmrsta
 # One entry
 # ------------------------------------------------------------------------------------------------------------
 
-def _run_worker(python: str, work: Path, components: Path, name: str, timeout: float) -> dict:
+def _run_worker(python: str, work: Path, components: Path, name: str, timeout: float, seed: int = SEEDS[0]) -> dict:
     """ Runs mr_worker.py; {'ok', 'error', 'seconds'}. Kills it and whatever it started at the timeout. """
 
     for file_name in ('out.str', 'log.json', 'worker.json'):
         (work / file_name).unlink(missing_ok=True)
     started = time.time()
+    # As isolated as with -I, which would ignore the seed too
+    environment = {key: value for key, value in os.environ.items() if not key.startswith('PYTHON')}
+    environment['PYTHONHASHSEED'] = str(seed)
     with open(work / 'worker.log', 'ab') as log:
-        process = subprocess.Popen([python, '-I', str(WORKER), str(work), str(components), name], cwd=work,
-                                   stdin=subprocess.DEVNULL, stdout=log, stderr=log, start_new_session=True)
+        process = subprocess.Popen([python, '-sP', str(WORKER), str(work), str(components), name], cwd=work,
+                                   env=environment, stdin=subprocess.DEVNULL, stdout=log, stderr=log,
+                                   start_new_session=True)
         try:
             code = process.wait(timeout)
         except subprocess.TimeoutExpired:
@@ -357,9 +367,8 @@ def _measure(pdb_id: str, star: str, work: Path, structure: gemmi.Structure) -> 
     return restraints.restraint_rows(pdb_id, path, structure)
 
 
-def convert_entry(pdb_id: str, mr_file: Path, cif_file: Path, python: str, components: Path, scratch: Path,
-                  timeout: float, keep_work: Optional[Path] = None) -> tuple[dict, Optional[str]]:
-    """ (record, NMR-STAR text or None) for one entry. """
+def _convert_once(pdb_id: str, mr_file: Path, cif_file: Path, python: str, components: Path, scratch: Path,
+                  timeout: float, keep_work: Optional[Path], seed: int) -> tuple[dict, Optional[str]]:
 
     name, started = pdb_id.lower(), time.time()
     record = _new_record(pdb_id)
@@ -375,8 +384,8 @@ def convert_entry(pdb_id: str, mr_file: Path, cif_file: Path, python: str, compo
             if content is None:
                 break
             (work / (name + '.mr')).write_text(content, encoding='utf-8')
-            result = _run_worker(python, work, components, name, timeout)
-            record['attempts'].append(dict(result, changed=changed))
+            result = _run_worker(python, work, components, name, timeout, seed)
+            record['attempts'].append(dict(result, changed=changed, seed=seed))
             record['problems'] = _problems(work)
             if (work / 'out.str').exists():
                 entry = pynmrstar.Entry.from_string((work / 'out.str').read_text(encoding='utf-8'))
@@ -412,6 +421,41 @@ def convert_entry(pdb_id: str, mr_file: Path, cif_file: Path, python: str, compo
     finally:
         shutil.rmtree(work, ignore_errors=True)
     record['seconds'] = round(time.time() - started, 1)
+    return record, star
+
+
+def _kept_and_lost(record: dict) -> tuple[int, int]:
+    """ Restraints kept, and those left out or not placed (by the parser's messages, so not exactly). """
+
+    kept = sum(group['n_restraints'] for group in record['groups'] if group['kept'])
+    left_out = sum(group['n_restraints'] for group in record['groups'] if not group['kept'])
+    return kept, left_out + sum(record['problems']['counts'].get(kind, 0) for kind in mr_conversions.NOT_PLACED)
+
+
+def _mostly_lost(record: dict) -> bool:
+    """ Whether other seeds are worth trying. Not after a failure: a time limit would be waited for again. """
+
+    kept, lost = _kept_and_lost(record)
+    return record['status'] != 'failed' and lost > kept
+
+
+def convert_entry(pdb_id: str, mr_file: Path, cif_file: Path, python: str, components: Path, scratch: Path,
+                  timeout: float, keep_work: Optional[Path] = None) -> tuple[dict, Optional[str]]:
+    """ (record, NMR-STAR text or None) for one entry: the best result of the SEEDS that were tried. """
+
+    best, tried = None, []
+    for seed in SEEDS:
+        keep = keep_work / ('seed%d' % seed) if keep_work and tried else keep_work
+        record, star = _convert_once(pdb_id, mr_file, cif_file, python, components, scratch, timeout, keep, seed)
+        kept, lost = _kept_and_lost(record)
+        tried.append({'seed': seed, 'status': record['status'], 'kept': kept, 'lost': lost,
+                      'seconds': record['seconds']})
+        if best is None or (kept, -lost) > best[0]:
+            best = (kept, -lost), record, star
+        if len(tried) == 1 and not _mostly_lost(record):
+            break
+    _, record, star = best
+    record.update(seeds=tried, seconds=round(sum(one['seconds'] for one in tried), 1))
     return record, star
 
 
@@ -603,7 +647,9 @@ def convert_all(settings: Settings, pdb_ids: Optional[list] = None, force: bool 
                 record = json.loads(record_file.read_text())
             except ValueError:
                 record = {}
-            if record.get('key') == key and (converted.exists() or record['status'] not in ('converted', 'partly')):
+            # Without seeds: converted before there were SEEDS
+            if (record.get('key') == key and ('seeds' in record or not _mostly_lost(record))
+                    and (converted.exists() or record['status'] not in ('converted', 'partly'))):
                 records.append(record)
                 continue
         jobs.append((pdb_id, mr_file, cif_file, settings.mr_python, components, scratch, settings.mr_timeout,

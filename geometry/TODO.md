@@ -66,7 +66,7 @@ Principles:
 | H | NMR restraints | `geometry-h-restraints` | done, merged (untested on the server mirror); torsion angles and RDCs added on `geometry` |
 | I | Deposited protonation states | `geometry-di-sidechains` | done, merged (untested with Reduce) |
 | J | MCP and `/beta` REST endpoints, documentation | `geometry-j-beta-api` | done, merged |
-| L | Nucleic acids, protein-RNA complexes | `v2` | done (2026-12-23), in release 20261223T193218Z; run `convert-mr` and the ingest once more, for the entries whose wwPDB file has no restraints |
+| L | Nucleic acids, protein-RNA complexes | `v2` | done (2026-12-23), in release 20261223T193218Z; run `convert-mr` and the ingest once more, for 83 files whose result may depend on the hash seed |
 | K | Integration, deployment, first full ingest | `geometry` | all merged, PIPELINE_VERSION 5 (hydrogens on bonded N, 2026-12-21: every entry is reprocessed at the next ingest); first `--all` run superseded by later changes (restraints 185c55e, proton_terms' E^2 column and Markley pseudo-atoms after it); next: redeploy and run it again (every entry reprocessed) |
 
 ### Resume here (2026-12-10)
@@ -1290,7 +1290,27 @@ private socket and port also avoids colliding with other agents' pg-tmp on /tmp:
 ## L. Nucleic acids, protein-RNA complexes
 
 **Status:** done on `v2` (2026-12-23), but for the open boxes below. The full ingest and the first run of
-`convert-mr` are in release 20261223T193218Z.
+`convert-mr` are in release 20261223T193218Z, the second in 20261223T214538Z.
+
+### Resume here, L (2026-12-23)
+
+The code is done and tested, and release 20261223T214538Z is live and checked. What is left, in order:
+
+1. On the server: pull the commit that added `SEEDS` (`mr_convert.py`), then from `server/`:
+
+   ```sh
+   docker compose build geometry geometry-ingest geometry-convert-mr
+   docker compose run --rm geometry-convert-mr   # 83 files, up to three times each
+   docker compose run --rm geometry-ingest       # only the entries whose converted file changed
+   ```
+
+   No records need deleting. The Docker images were not built with this change here.
+2. Check it: `mr_conversions` should have 2B6G as "converted" with 2,134 restraints (it had 35). Release
+   20261223T214538Z had 670 converted, 85 partly, 16 rejected, 324 none, 4 failed (1TBA, 2P80, 4A52, 7F7N).
+   If other entries gained restraints, correct "It seems rare" in MR_CONVERSION.md ("The result can vary").
+3. Update the tool list in the docs, now that `compare_shifts` is deployed: `docs/update_mcp_tools.py`, and
+   an entry for it in `docs/mcp/tools.md`.
+4. The open boxes below, first the questions and reports for the parser's author.
 
 From a review of a session in which an agent couldn't answer three questions about protein-RNA complexes
 through the MCP server, and downloaded files instead: base stacking in every NMR model, shift
@@ -1331,9 +1351,10 @@ perturbations on binding, and the restraints that are protein-RNA hydrogen bonds
       (wattos) has a converted block for one (2MKK).
 - [x] First run of `convert-mr` on the server (2026-12-23): 636 entries gained restraints. Results in
       MR_CONVERSION.md.
-- [ ] Second run: at least 246 entries were passed over because wwPDB has a file for them, though with no
-      restraints in it (fixed after the first run; about half of a sample gave restraints). Delete the record of 5OEO
-      (`mr-converted/oe/5oeo.json`) first: it failed by a mistake of ours, and failures are not tried again.
+- [x] Second run (2026-12-23, release 20261223T214538Z), for the 244 entries that wwPDB has a file for, though
+      with no restraints in it: 118 of them gained restraints, and 5OEO.
+- [ ] Third run, of 83 files: the parser's result can depend on Python's hash seed, and 2B6G came out with 35
+      restraints instead of 2,134. The seed is fixed now, and others are tried when most of a file is lost.
 - [ ] Ask the parser's author whether wwPDB is about to release these files, and report the problems in
       MR_CONVERSION.md, first RNA `H2''`.
 - [ ] `torsion_restraints` from wwPDB's own `nmr_data` files have AMBER's automatic chirality restraints

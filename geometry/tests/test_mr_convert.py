@@ -320,6 +320,43 @@ def test_attempts(settings, text, status, message, attempts):
     assert mr_convert.output_paths(settings, '1L2Y')[0].exists() == (status == 'converted')
 
 
+def test_seeds(settings):
+    """ The parser's result can depend on the hash seed: others are tried if most of the file is lost. """
+
+    [record] = mr_convert.convert_all(settings)
+    assert [one['seed'] for one in record['seeds']] == [0]
+    _write_mr(settings, 'unlucky\n')
+    [record] = mr_convert.convert_all(settings)
+    assert record['status'] == 'converted' and record['attempts'][0]['seed'] == 1
+    assert [(one['seed'], one['status'], one['kept']) for one in record['seeds']] == [
+        (0, 'rejected', 0), (1, 'converted', 169), (2, 'rejected', 0)]
+    assert mr_convert.output_paths(settings, '1L2Y')[0].exists()
+    # All the same: the first stays
+    _write_mr(settings, 'wrong\n')
+    [record] = mr_convert.convert_all(settings)
+    assert record['status'] == 'rejected' and record['attempts'][0]['seed'] == 0 and len(record['seeds']) == 3
+    assert mr_convert.convert_all(settings) == [record]
+
+
+def test_records_without_seeds(settings):
+    """ Files converted before there were seeds are done again if most was lost, and only then. """
+
+    for text, again in (('restraints\n', False), ('unlucky\n', True), ('crash\n', False)):
+        _write_mr(settings, text)
+        mr_convert.convert_all(settings)
+        record_file = mr_convert.output_paths(settings, '1L2Y')[1]
+        record = json.loads(record_file.read_text())
+        del record['seeds']
+        if again:
+            record.update(status='partly', groups=[dict(record['groups'][0], n_restraints=35, kept=True),
+                                                   dict(record['groups'][0], n_restraints=46, kept=False)])
+        record_file.write_text(json.dumps(record))
+        [new] = mr_convert.convert_all(settings)
+        assert ('seeds' in new) == again
+        if again:
+            assert new['status'] == 'converted' and mr_convert.counts(new)['distance'] == 169
+
+
 def test_problems(tmp_path):
     """ The parser's report: items are records, or now and then only a text (1PJF, 5OEO). """
 

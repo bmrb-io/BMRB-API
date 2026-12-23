@@ -82,8 +82,8 @@ TABLES = {
 }
 
 # Kinds of problem in the parser's report that mean a restraint is missing or an atom wasn't found
-_NOT_PLACED = ('unsupported_mr_data', 'atom_not_found', 'hydrogen_not_instantiated', 'sequence_mismatch',
-               'insufficient_mr_data', 'inconsistent_mr_data')
+NOT_PLACED = ('unsupported_mr_data', 'atom_not_found', 'hydrogen_not_instantiated', 'sequence_mismatch',
+              'insufficient_mr_data', 'inconsistent_mr_data')
 
 
 def rows(records: list) -> dict:
@@ -96,7 +96,7 @@ def rows(records: list) -> dict:
             'pdb_id': record['pdb_id'], 'status': record['status'], 'message': record['message'],
             'n_restraints': count(True), 'n_left_out': count(False),
             'n_chirality': record['n_chirality'],
-            'n_not_placed': sum(problems['counts'].get(kind, 0) for kind in _NOT_PLACED),
+            'n_not_placed': sum(problems['counts'].get(kind, 0) for kind in NOT_PLACED),
             'corrections': ['%s (%d)' % item for item in sorted(record['corrections'].items())],
             'text_changed': bool(groups) and bool(record['attempts'][-1]['changed']),
             'problems': problems['examples'], 'parser_version': record['key']['parser_version'],

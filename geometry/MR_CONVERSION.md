@@ -34,6 +34,8 @@ updated. Written 2026-12-23, for `wwpdb.utils.nmr` 0.54.2.
    (`REBOXITORY_MR_PYTHON`), with a time limit.
 2. If nothing comes out of an AMBER file, it runs once more with the stray text commented out
    (`comment_stray_text`).
+   The hash seed is fixed, and if more of the file is lost (left out, or not placed) than kept, two
+   more are tried and the best result is used (`SEEDS`; below, "The result can vary").
 3. One wrong atom name is corrected (`correct_atom_names`), and AMBER's chirality restraints
    are dropped from the torsion angles (`drop_chirality`).
 4. The restraints are compared with the deposited models, per list and set of chains, and groups
@@ -55,6 +57,14 @@ file it `replaces`, and `restraints.sources` uses ours only as long as wwPDB's i
 244 of the 246 have an original file. In a sample of 49 (every fifth), 28 gave restraints, 26 of them
 distances (1TBA was stopped after 7 minutes); most of the others have no restraints in the original either, only a table of atom names, or are
 in formats of the 1990s (1TUS: DSPACE).
+
+**The result can vary.** The parser's guesses about chains can depend on the order of Python's sets, which
+is random in each process unless `PYTHONHASHSEED` is set. 2B6G gives 2,134 restraints with eight of ten seeds, and
+35 with the other two: the protein's restraints are then looked for in the RNA. The first two
+runs on the server had random seeds, and 2B6G came out wrong. It seems rare: of about 100 entries converted twice or
+more, no other one varied. Records from before there were seeds have no `seeds`; those that lost more
+than they kept are converted again (83 in release 20261223T214538Z), the others are left as they are. We haven't found the place in the parser. `guessCompIdFromAtomId`
+(`mr/ParserListenerUtil.py`), which returns a set as a list, is one candidate.
 
 The parser's own verdict is not used. It reports success for wrong conversions (2MGZ, 7T1N) and
 failure for good ones (2B6G, 5X3Z, 6MCE).
@@ -141,6 +151,13 @@ entries. Not done.
 **"failed".** 5OEO was our mistake (some items of the parser's report are plain texts; fixed 2026-12-23,
 and it gives 1,976 distances). 4A52 crashes the parser. 7F7N takes more than the 30 minutes allowed.
 
+### The second run (2026-12-23, release 20261223T214538Z)
+
+The 244 entries whose wwPDB file has no restraints, and 5OEO. 118 of the 244 gained restraints, so 755
+entries have converted ones now: 739 with distances (867,366 restraints), 488 torsion angles, 46 RDCs. Of the others 121 are "none",
+3 rejected, 2 failed: 1TBA (more than 30 minutes) and 2P80 (a crash). Only 607 of the 138,238
+distances were left out. The 49 of the sample came out as they had here, but for 2B6G (above, "The result can vary").
+
 ## Known problems of the parser, and what we do about them
 
 Check each when the parser is updated; one that is fixed lets us remove something.
@@ -154,7 +171,9 @@ Check each when the parser is updated; one that is fixed lets us remove somethin
 | Setup files pasted in with the restraints: CYANA's (2IHX), HADDOCK's (2MKN) | 2IHX, 2MKN | not converted | nothing |
 | Ambiguous docking restraints get every combination of atoms, up to 15,000 rows for one | 2KH9 | kept as they are | nothing |
 | Crashes: "The list must have the same number of elements as the number of tags" | 4A52 | recorded | nothing |
-| Doesn't finish in 30 minutes | 7F7N | stopped, recorded | nothing |
+| Crashes: `FileExistsError` for a `...-ignored` link, when it splits a file with X-PLOR scripts in it | 2P80 | recorded | delete its record |
+| Doesn't finish in 30 minutes | 7F7N, 1TBA | stopped, recorded | nothing |
+| The result depends on the hash seed | 2B6G | `SEEDS` | one seed is enough |
 | Some restraints can't be placed | most; 14 % of 2MFC's distances | counted (`n_not_placed`) | nothing |
 
 As far as we know, none of these had been reported to the author when this was written. The first is the clearest to report.
