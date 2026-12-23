@@ -1303,7 +1303,12 @@ perturbations on binding, and the restraints that are protein-RNA hydrogen bonds
       the restraint tables; the tables about protein chains stay protein-only. Reduce runs on them as on
       the others (untested here), for the restraints of entries deposited without hydrogens. Skipped still:
       no protein or nucleic acid, and Cα-only or phosphorus-only traces.
-- [ ] `compare_shifts` (MCP): two entries' shifts, free and bound, aligned by sequence.
+- [x] `compare_shifts` (MCP, `tools/compare.py`): one molecule's shifts in two entries, free and bound,
+      aligned by sequence, protein or nucleic acid; csp with and without the median offset; warnings for an
+      offset, copied values, other conditions, referencing. Checked on real entries: 19777/19776 (an offset
+      of dN -0.63, dH +0.107 ppm between the lists), 17272/17273 (the "bound" H and N are all copies of the
+      free ones) and HIV TAR RNA, 30788/17408. Only 22 of 99 protein-RNA complex entries have another entry
+      with an identical protein sequence, so most complexes have no free form to compare with.
 - [ ] BMRB's RNA and DNA shifts, mapped to PDB residues.
 - [ ] Descriptions: finding protein-RNA hydrogen bond restraints without relying on the list's label.
 - [-] Original `.mr` files: deferred by the user (2026-12-23). What else was looked at for the 48 of 97
@@ -1346,6 +1351,7 @@ branch (none of it deployed yet, and nothing yet run with Reduce or at full scal
 | 18 | His protonation vs shifts; consistent across models; metal sites | B + C + I + F | yes |
 | 19 | Bases stacked on side chains or other bases, in how many NMR models | L | yes (`base_stacking`; next ingest) |
 | 20 | Protein-RNA hydrogen bonds in the models (and base pairs, RNA-only structures included) | L | yes (`nucleic_hbonds`; next ingest) |
+| 21 | Shift perturbations on complex formation | `compare_shifts` | yes, where the free form is in BMRB |
 | R | Ring flips in slow exchange explained by ring currents? | `ring_protons` + E (calibrations) + F | yes (`proton_shift_terms`, three calibrations) |
 
 ## Decisions

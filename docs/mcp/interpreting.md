@@ -65,6 +65,13 @@ which rules and data it used.
   recorded as 30 °C (303.15 K) fall in the same bin. Each group gives its edges as
   `temperature_k_from`/`temperature_k_to` and `temperature_c_from`/`temperature_c_to`.
 
+**Differences between two entries** (`compare_shifts`)
+: Differences are the compared entry minus the reference. Two entries of the same molecule often differ by a
+  constant for each nucleus (referencing, pH, temperature): `warnings` says when they seem to, and
+  `csp_offset_removed` is the combined difference without it. A "bound" entry can also hold the free form's
+  values unchanged, which `warnings` points out. A difference shows that the surroundings of an atom changed,
+  not that it touches the partner.
+
 **Sequence relations** (`find_related_entries`, the `blast` links of `get_pdb_links`)
 : These are by sequence similarity: a related entry or structure can be a mutant, a fragment, a
   complex or another state of the protein.

@@ -94,6 +94,8 @@ Where to start:
 get_entity_sequences gives its molecules.
 - The same protein under different conditions: find_related_entries, which also lists each \
 entry's shift lists with their conditions.
+- What changes in the shifts of a molecule on binding, on mutation or with the conditions: \
+compare_shifts, once find_related_entries has found the two entries.
 - Statistics over the archive: aggregate_shifts. Individual shifts: get_shift_records.
 - Phe/Tyr ring flips (slow exchange: the two sides of a ring with different shifts), with the \
 criteria as parameters: aromatic_ring_flip_stats.
