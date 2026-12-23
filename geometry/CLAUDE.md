@@ -11,3 +11,6 @@ your workstream's Status line, record decisions and surprises there.
   the HTTP calls in `../server/wsgi/bmrbapi/utils/reboxitory.py` and the compose file.
 - Literature constants go in tables with citations, checked against the source; never from memory.
 - Don't bump `PIPELINE_VERSION` on a workstream branch; it is bumped when merging.
+- Original restraint files (`reboxitory convert-mr`) and their parser, `wwpdb.utils.nmr`: read
+  `MR_CONVERSION.md` before changing or upgrading either, and keep it and `reboxitory/data/mr_baseline.json`
+  current.

@@ -1,6 +1,7 @@
 """ Settings, from environment variables (as docker compose sets them). """
 
 import os
+import sys
 from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Optional
@@ -19,6 +20,16 @@ class Settings:
     #  restraints.
     nmr_data: str = field(default_factory=lambda: os.environ.get('REBOXITORY_NMR_DATA', ''))
     nmr_restraints_v2: str = field(default_factory=lambda: os.environ.get('REBOXITORY_NMR_RESTRAINTS_V2', ''))
+    # The archive's original restraint files (<id>.mr.gz), which "reboxitory convert-mr" reads (mr_convert.py).
+    #  Empty: divided/nmr_restraints, beside the divided mmCIF directory
+    nmr_restraints: str = field(default_factory=lambda: os.environ.get('REBOXITORY_NMR_RESTRAINTS', ''))
+    # Where it puts the converted files, for the ingest to find. Default: <data_dir>/mr-converted
+    mr_converted: Optional[Path] = field(default_factory=lambda: Path(os.environ['REBOXITORY_MR_CONVERTED'])
+                                         if os.environ.get('REBOXITORY_MR_CONVERTED') else None)
+    # A Python with wwpdb.utils.nmr (requirements-mr.txt); it can be an environment of its own
+    mr_python: str = field(default_factory=lambda: os.environ.get('REBOXITORY_MR_PYTHON', '') or sys.executable)
+    # Seconds it may take for one file
+    mr_timeout: float = field(default_factory=lambda: float(os.environ.get('REBOXITORY_MR_TIMEOUT', '1800')))
     # Where PISCES lists are downloaded to: the only place the ingest writes anything it downloads.
     #  Default: <data_dir>/pisces
     pisces_dir: Optional[Path] = field(default_factory=lambda: Path(os.environ['REBOXITORY_PISCES_DIR'])
@@ -57,6 +68,10 @@ class Settings:
     def __post_init__(self):
         if self.pisces_dir is None:
             self.pisces_dir = self.data_dir / 'pisces'
+        if self.mr_converted is None:
+            self.mr_converted = self.data_dir / 'mr-converted'
+        # A relative path would be taken as relative to the archive, as those of the archive's directories are
+        self.mr_converted = Path(self.mr_converted).absolute()
 
     @property
     def releases_dir(self) -> Path:

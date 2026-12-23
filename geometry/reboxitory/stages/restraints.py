@@ -4,8 +4,8 @@ distances) with their distances, torsion-angle restraints with their dihedral an
 outside the allowed range each model is, and residual dipolar couplings (RDCs) with the direction
 and length of the coupled atoms' vector. TODO.md: H.
 
-Where they come from (two directories of the wwPDB archive, divided like mmCIF; see TODO.md H for
-what is in each and how many entries have them):
+Where they come from (two directories of the wwPDB archive, divided like mmCIF, and one of our own;
+see TODO.md H for what is in each and how many entries have them):
 
   nmr_data/<mid>/<id>_nmr-data.str.gz         wwPDB's current NMR data files (NMR-STAR 3), for every
                                                new deposition and a remediated part of the older ones.
@@ -13,9 +13,14 @@ what is in each and how many entries have them):
   nmr_restraints_v2/<mid>/<id>_mr.str.gz       the older remediated restraint files (NMR Restraints
                                                Grid pipeline; Doreleijers et al. (2009) J Biomol NMR
                                                45:389), for entries up to about 2020.
+  mr_converted/<mid>/<id>_mr-converted.str.gz  for about 980 entries with neither, what "reboxitory
+                                               convert-mr" (mr_convert.py) made of the original file
+                                               in the depositor's program's format, if it was run:
+                                               not curated, and only what the models satisfy.
 
 Settings.nmr_data and Settings.nmr_restraints_v2 (REBOXITORY_NMR_DATA, REBOXITORY_NMR_RESTRAINTS_V2)
-point at them; by default they are beside the divided mmCIF directory. Each entry reads one file,
+point at the archive's; by default they are beside the divided mmCIF directory. Settings.mr_converted
+is <data_dir>/mr-converted. Each entry reads one file,
 the first found, and that file joins the entry's work cache key (EntryStage.sources).
 
 Mapping. Both formats name residues by entity assembly and Comp_index_ID; the assembly saveframe's
@@ -40,9 +45,7 @@ Anything else the residue doesn't have is left unmapped (atom null).
 A torsion-angle restraint needs four definite atoms: an atom name that stands for several (a
 pseudo-atom) leaves it unmapped. Distance and RDC rows are expanded, one row per atom pair.
 
-Not read: the other kinds of list these files can hold (J couplings, chemical shift anisotropy, ...),
-and the original restraint files in each program's own format (nmr_restraints/<id>.mr.gz), which
-about 980 NMR entries have and nothing else (TODO.md H: too much work for what they add).
+Not read: the other kinds of list these files can hold (J couplings, chemical shift anisotropy, ...).
 
 Distances and angles are of the deposited coordinates, hydrogens as deposited, first alternate
 conformation, every model: the restraints were refined against those, and they don't depend on Reduce. An entry
@@ -76,6 +79,9 @@ LF = pa.list_(pa.float32())
 SOURCES = (
     ('nmr_data', 'nmr_data', '%s_nmr-data.str.gz', 'nmr_data'),
     ('nmr_restraints_v2', 'nmr_restraints_v2', '%s_mr.str.gz', 'nmr_restraints_v2'),
+    # Not the archive's: made from its original files by "reboxitory convert-mr" (mr_convert.py), which
+    #  only does the entries without the two above
+    ('mr_converted', 'mr_converted', '%s_mr-converted.str.gz', 'mr_converted'),
 )
 
 
@@ -127,7 +133,8 @@ TABLES = {
         'order': 'pdb_id, list_id, restraint_id, member_id',
         'columns': [
             ('pdb_id', S, 'PDB ID.'),
-            ('source', S, 'The file the restraint comes from: "nmr_data" or "nmr_restraints_v2".'),
+            ('source', S, 'The file the restraint comes from: "nmr_data" or "nmr_restraints_v2" (wwPDB\'s '
+                          'conversions), or "mr_converted" (ours, of the original file: see mr_conversions).'),
             ('list_id', I, 'The restraint list, within the entry (its ID in the file; restraint_lists describes it).'),
             ('restraint_id', I, 'The restraint, within its list (its ID in the file).'),
             ('member_id', I, 'The atom pair as the file lists it, from 1 within the restraint. One file row expanded '
@@ -167,11 +174,16 @@ TABLES = {
             'allowed range (0 inside it; the shorter way round to the nearer bound). The lists are null if an atom '
             'is not mapped (an atom name standing for several atoms, a pseudo-atom, leaves the row unmapped); '
             'violations is null without both bounds. Atom columns as in distance_restraints, for atoms 1 to 4 in '
-            'the order the dihedral is defined.'),
+            'the order the dihedral is defined. Not every row is a torsion or a measurement: nmr_data files made from '
+            'AMBER input also list its automatic chirality restraints (four atoms around one centre, such as N, C, HA, '
+            'CB), sometimes with wrong ranges (4BS2), and they can be more than half of an entry\'s rows. To leave them '
+            'out: WHERE NOT (p3_atom_id LIKE \'H%\' OR (p4_atom_id LIKE \'H%\' AND p1_atom_id NOT LIKE \'H%\')). '
+            'mr_converted files have none.'),
         'order': 'pdb_id, list_id, restraint_id, member_id',
         'columns': [
             ('pdb_id', S, 'PDB ID.'),
-            ('source', S, 'The file the restraint comes from: "nmr_data" or "nmr_restraints_v2".'),
+            ('source', S, 'The file the restraint comes from: "nmr_data" or "nmr_restraints_v2" (wwPDB\'s '
+                          'conversions), or "mr_converted" (ours, of the original file: see mr_conversions).'),
             ('list_id', I, 'The torsion-angle restraint list, within the entry (restraint_lists, kind "torsion").'),
             ('restraint_id', I, 'The restraint, within its list (its ID in the file).'),
             ('member_id', I, 'The row within the restraint, from 1: one per alternative range.'),
@@ -212,7 +224,8 @@ TABLES = {
         'order': 'pdb_id, list_id, restraint_id, member_id',
         'columns': [
             ('pdb_id', S, 'PDB ID.'),
-            ('source', S, 'The file the restraint comes from: "nmr_data" or "nmr_restraints_v2".'),
+            ('source', S, 'The file the restraint comes from: "nmr_data" or "nmr_restraints_v2" (wwPDB\'s '
+                          'conversions), or "mr_converted" (ours, of the original file: see mr_conversions).'),
             ('list_id', I, 'The RDC restraint list, within the entry (restraint_lists, kind "rdc").'),
             ('restraint_id', I, 'The restraint, within its list (its ID in the file).'),
             ('member_id', I, 'The atom pair as the file lists it, from 1 within the restraint. One file row expanded '
@@ -246,7 +259,8 @@ TABLES = {
         'order': 'pdb_id, kind, list_id',
         'columns': [
             ('pdb_id', S, 'PDB ID.'),
-            ('source', S, '"nmr_data" or "nmr_restraints_v2".'),
+            ('source', S, '"nmr_data" or "nmr_restraints_v2" (wwPDB\'s conversions), or "mr_converted" (ours, of the '
+                          'original file, without the restraints the models don\'t satisfy: see mr_conversions).'),
             ('coordinates', S, '"deposited" or "reduce", as in distance_restraints.'),
             ('file', S, 'The restraint file, relative to its directory, such as "l2/1l2y_nmr-data.str.gz".'),
             ('kind', S, '"distance", "torsion" or "rdc": the table the list\'s rows are in.'),
@@ -271,7 +285,9 @@ TABLES = {
     },
 }
 
-PARAMETERS = {'sources': [label for _, _, _, label in SOURCES], 'pseudo_atoms': 'expanded by hydrogen names (M, Q, QQ) and Markley 1998 Table 1',
+# "sources" stays as it was before mr_converted was added: these are part of every entry's work cache key,
+#  and adding a source changes nothing for the entries that don't have a file there
+PARAMETERS = {'sources': ['nmr_data', 'nmr_restraints_v2'], 'pseudo_atoms': 'expanded by hydrogen names (M, Q, QQ) and Markley 1998 Table 1',
               'kinds': ['distance', 'torsion', 'rdc']}
 
 
@@ -295,11 +311,21 @@ def restraint_dirs(archive) -> list[tuple[Path, str, str]]:
     return found
 
 
-def sources(archive, pdb_id: str) -> list[Path]:
-    """ The entry's restraint file: the first of nmr_data and nmr_restraints_v2 that has one. """
+def original_dir(archive) -> Path:
+    """ The archive's directory of original restraint files, which mr_convert.py converts. """
+
+    configured = archive.settings.nmr_restraints
+    return archive.root / configured if configured else archive.mmcif_dir.parent / 'nmr_restraints'
+
+
+def sources(archive, pdb_id: str, converted: bool = True) -> list[Path]:
+    """ The entry's restraint file: the first of nmr_data, nmr_restraints_v2 and (unless converted is
+    False) mr_converted that has one. """
 
     lower = pdb_id.lower()
-    for directory, pattern, _ in restraint_dirs(archive):
+    for directory, pattern, label in restraint_dirs(archive):
+        if label == 'mr_converted' and not converted:
+            continue
         path = directory / lower[1:3] / (pattern % lower)
         if path.is_file():
             return [path]
@@ -307,7 +333,10 @@ def sources(archive, pdb_id: str) -> list[Path]:
 
 
 def source_label(path: Path) -> str:
-    return 'nmr_data' if path.name.endswith('_nmr-data.str.gz') else 'nmr_restraints_v2'
+    for _, _, pattern, label in SOURCES:
+        if path.name.endswith(pattern.replace('%s', '')):
+            return label
+    return 'nmr_restraints_v2'
 
 
 # ------------------------------------------------------------------------------------------------------------

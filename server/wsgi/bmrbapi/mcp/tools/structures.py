@@ -419,7 +419,8 @@ def register() -> None:
             '- NMR restraints, measured in every model: `distance_restraints`, `torsion_restraints`, '
             '`rdc_restraints`, `restraint_lists`. One restraint can have several rows, to be combined. '
             'Hydrogen bond restraints are best found by their atoms, not the list\'s label: see the description of '
-            '`distance_restraints`.\n\n'
+            '`distance_restraints`. Where source is "mr_converted", they were converted automatically and only '
+            'those that fit the models were kept: `mr_conversions`.\n\n'
             'Stored cutoffs are loose: apply your own criteria in WHERE, and state them. `release_info` (key, value) '
             'says how the release was built.'),
         input_schema={

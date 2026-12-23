@@ -98,6 +98,20 @@ about 0.5 GB (about 9,900 entries). Without them, the restraint tables are empty
 `REBOXITORY_NMR_DATA` and `REBOXITORY_NMR_RESTRAINTS_V2` point elsewhere if they are not beside
 `divided/mmCIF` (an absolute path, or one relative to `PDB_ARCHIVE`).
 
+About 980 NMR entries have neither, only the file their authors deposited, in their program's own
+format. To have those restraints too, mirror `nmr_restraints` the same way (about 11,500 files), and
+convert the files before the ingest:
+
+```sh
+docker compose run --rm geometry-convert-mr  # reboxitory convert-mr, in an image of its own
+docker compose run --rm geometry-ingest
+```
+
+The results go to `data/mr-converted/`. The first run has all of them to do, most in under a minute
+each but some in several, `GEOMETRY_MR_WORKERS` (8) at a time with about 1 GB of memory each; after that only new and
+changed files are done. The ingest then processes the entries with a new file again, and no others.
+How it works, what comes out wrong and how to update the parser: [MR_CONVERSION.md](MR_CONVERSION.md).
+
 Settings have two names. The package reads `REBOXITORY_*` environment variables (used in this
 README; `reboxitory/config.py` lists them all). Under compose, set the `GEOMETRY_*` variable of the
 same name in `server/.env` instead (`GEOMETRY_REDUCE_TIMEOUT`, `GEOMETRY_NMR_DATA`,
@@ -279,8 +293,11 @@ deposited.
 entry that has a restraint file in the archive: wwPDB's NMR data file (`nmr_data/<mid>/<id>_nmr-data.str.gz`, NMR-STAR; every
 deposition since about 2020 and part of the older ones) or else the older remediated restraint
 file (`nmr_restraints_v2/<mid>/<id>_mr.str.gz`; entries up to about 2020). Of the 14,971 NMR
-entries (December 2026), about 11,300 have one or the other; the original restraint files
-(`nmr_restraints/*.mr.gz`, in each program's own format) are not read. One row is an atom pair: an
+entries (December 2026), about 11,300 have one or the other. For about 980 more there is only the
+original file, in the depositor's program's format, which `reboxitory convert-mr` converts
+(`source` = `mr_converted`; [MR_CONVERSION.md](MR_CONVERSION.md)): automatically, with the parser
+behind wwPDB's OneDep, and keeping only the restraints that the deposited models satisfy.
+`mr_conversions` has a row for each file tried, and `mr_conversion_groups` the check. One row is an atom pair: an
 ambiguous restraint has several rows, alternatives that a query combines as it chooses (an r⁻⁶
 sum, the minimum). Atoms are mapped by the files' `label_asym_id`/`label_seq_id` and atom names;
 the older files' pseudo-atoms (methyls `MG`, `MD1`, ...; `QD`, `QE` of Phe/Tyr) are expanded into
@@ -699,7 +716,13 @@ hydrogens standing in for Reduce's.
   earlier rounds, restraints given zero weight). The `nmr_restraints_v2` files were made against
   the coordinates of 2008–2020, and rows whose atoms no longer match are left unmapped
   (`restraint_lists.n_unmapped`).
-- About a quarter of NMR entries have no readable restraint file, and they are not a random
+- `torsion_restraints` from wwPDB's own files (`nmr_data`) include AMBER's automatic chirality restraints
+  where the depositor used AMBER, which are not measurements and can be more than half of an entry's
+  rows; the table's description has the condition that leaves them out.
+- Restraints with `source` = `mr_converted` are selected by their fit to the models, so don't use them to
+  ask how well models satisfy their restraints, and some are missing (`mr_conversions.n_left_out`,
+  `n_not_placed`). Without the conversion step, those entries have no restraints.
+- About a quarter of NMR entries have no restraint file converted by wwPDB, and they are not a random
   quarter (older entries, original-format files only), so archive-wide restraint statistics are
   biased towards newer depositions.
 - For entries deposited without hydrogens, distances are to Reduce's hydrogens (`coordinates` =

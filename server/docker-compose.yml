@@ -125,6 +125,38 @@ services:
     #  than the socket directory
     network_mode: host
 
+  # Converts the original restraint files (.mr) of the NMR entries that have no other, for the next ingest
+  #  (../geometry/MR_CONVERSION.md). Only new and changed files are converted. Run it before the ingest:
+  #    docker compose run --rm geometry-convert-mr
+  geometry-convert-mr:
+    build:
+      context: ../geometry
+      target: mr-converter
+    image: bmrb-geometry-mr
+    profiles: ["ingest"]
+    user: "${GEOMETRY_UID:-17473}:${GEOMETRY_GID:-10144}"
+    command: ["reboxitory", "convert-mr"]
+    environment:
+      # Not GEOMETRY_WORKERS: each file takes about 1 GB of memory
+      REBOXITORY_WORKERS: "${GEOMETRY_MR_WORKERS:-8}"
+      REBOXITORY_MR_TIMEOUT: "${GEOMETRY_MR_TIMEOUT:-1800}"
+      REBOXITORY_CCD: "${GEOMETRY_CCD:-}"
+      REBOXITORY_NMR_DATA: "${GEOMETRY_NMR_DATA:-}"
+      REBOXITORY_NMR_RESTRAINTS_V2: "${GEOMETRY_NMR_RESTRAINTS_V2:-}"
+      REBOXITORY_NMR_RESTRAINTS: "${GEOMETRY_NMR_RESTRAINTS:-}"
+    volumes:
+      - type: bind
+        source: "${GEOMETRY_DATA_DIR:-/GEOMETRY_DATA_DIR-is-not-set-in-server-env}"
+        target: /data
+        bind:
+          create_host_path: false
+      - type: bind
+        source: "${PDB_ARCHIVE:-/PDB_ARCHIVE-is-not-set-in-server-env}"
+        target: /archive
+        read_only: true
+        bind:
+          create_host_path: false
+
 networks:
   bmrbapi_network:
     name: webapi_network

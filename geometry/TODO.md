@@ -66,7 +66,7 @@ Principles:
 | H | NMR restraints | `geometry-h-restraints` | done, merged (untested on the server mirror); torsion angles and RDCs added on `geometry` |
 | I | Deposited protonation states | `geometry-di-sidechains` | done, merged (untested with Reduce) |
 | J | MCP and `/beta` REST endpoints, documentation | `geometry-j-beta-api` | done, merged |
-| L | Nucleic acids, protein-RNA complexes | `v2` | done (2026-12-23), next full ingest needed; `.mr` files deferred |
+| L | Nucleic acids, protein-RNA complexes | `v2` | done (2026-12-23), next full ingest needed; `convert-mr` needs its first run on the server |
 | K | Integration, deployment, first full ingest | `geometry` | all merged, PIPELINE_VERSION 5 (hydrogens on bonded N, 2026-12-21: every entry is reprocessed at the next ingest); first `--all` run superseded by later changes (restraints 185c55e, proton_terms' E^2 column and Markley pseudo-atoms after it); next: redeploy and run it again (every entry reprocessed) |
 
 ### Resume here (2026-12-10)
@@ -669,8 +669,8 @@ generally (violations, NOEs consistent with a proton's surroundings).
       time and memory of the largest entries (2MES).
 - [x] Torsion-angle restraints and RDCs from the same files (2026-12-10, user: include what the
       files carry unless it costs much). Details under Decisions below.
-- Not done, by decision (user, 2026-12-10): the ~980 NMR entries with only an original `.mr` file
-  (each program's own format). Too much work for what they add. Other kinds of list in the
+- The ~980 NMR entries with only an original `.mr` file (each program's own format) were left out at first
+  (user, 2026-12-10); since 2026-12-23 `reboxitory convert-mr` converts them (L, MR_CONVERSION.md). Other kinds of list in the
   NMR-STAR files (J couplings, CSA, ...) are not read either; none were seen in the 39 files whose
   saveframe categories were surveyed.
 - [ ] First run on the server: counts of `torsion_restraints` and `rdc_restraints`, and lists whose
@@ -685,7 +685,7 @@ Three directories under `pub/pdb/data/structures/divided/`, each divided like mm
 |---|---|---|---|
 | `nmr_data/` | `<id>_nmr-data.str.gz`, `<id>_nmr-data.nef.gz` | 4,706 | wwPDB's current "NMR data" files: NMR-STAR 3 with shifts and restraints (and NEF). Every new deposition (all 8xxx/9xxx NMR entries) plus a remediated subset of older ones (2,253 2xxx). 338 MB of `.str.gz`. |
 | `nmr_restraints_v2/` | `<id>_mr.str.gz` | 9,856 | The older remediated restraints (NMR Restraints Grid pipeline: Wattos/FormatConverter/CCPN; Doreleijers et al. 2009, J Biomol NMR 45:389, cited in the file header). Entries up to about 2020 (only 3 entries 8xxx/9xxx). 494 MB. |
-| `nmr_restraints/` | `<id>.mr.gz` (plus copies of the `nmr_data` files) | 11,505 | The original deposited restraint files, in each program's own format (XPLOR/CNS, CYANA, AMBER, ...). Not parsed here. |
+| `nmr_restraints/` | `<id>.mr.gz` (plus copies of the `nmr_data` files) | 11,505 | The original deposited restraint files, in each program's own format (XPLOR/CNS, CYANA, AMBER, ...). Read by `convert-mr` only (L). |
 
 Coverage: RCSB search gives 14,971 NMR entries (14,785 solution + 197 solid-state, 2026-12-09).
 Of those, 4,704 (31 %) have `nmr_data`; 11,286 (75 %) have `nmr_data` or `nmr_restraints_v2`
@@ -741,7 +741,8 @@ Of those, 4,704 (31 %) have `nmr_data`; 11,286 (75 %) have `nmr_data` or `nmr_re
 ### Decisions
 
 - Source preference per entry: `nmr_data` if present, else `nmr_restraints_v2`; one file per
-  entry, which is the entry's `EntryStage.sources`. Original `.mr` files are not parsed.
+  entry, which is the entry's `EntryStage.sources`. Since 2026-12-23 a third, `mr_converted`: our
+  conversions of the original `.mr` files, made only for entries with neither (L).
   The user decided (2026-12-10) that the server's mirror includes both directories.
 - Mapping: `_Entity_assembly.Asym_ID` = label_asym_id, `Comp_index_ID` = label_seq_id (verified on
   36 entries, both formats; 2l21's Comp_index 22 is auth 1906). A residue is mapped only if the
@@ -1287,7 +1288,8 @@ private socket and port also avoids colliding with other agents' pg-tmp on /tmp:
 
 ## L. Nucleic acids, protein-RNA complexes
 
-**Status:** done on `v2` (2026-12-23), but for what is deferred below. `stages/nucleic.py` and `stages/nucleic_shifts.py` are enabled
+**Status:** done on `v2` (2026-12-23), but for the open boxes below. `convert-mr` (original `.mr` files) has
+run on 54 test files, not yet on the server. `stages/nucleic.py` and `stages/nucleic_shifts.py` are enabled
 and tested; they need the next full ingest (due anyway for PIPELINE_VERSION 5) before their tables are in a
 release.
 
@@ -1320,35 +1322,23 @@ perturbations on binding, and the restraints that are protein-RNA hydrogen bonds
       find hydrogen bond restraints by their atoms instead of the list's label (README, NMR restraints).
       Checked on release 20261221T181429Z: about 240 protein-RNA/DNA ones in some 30 structures. Ambiguous docking
       restraints (2MRU, 7ACS, 6TPH, 2C06, 2MNA) look the same row by row, so the rule is over whole restraints.
-- [-] Original `.mr` files: deferred by the user (2026-12-23). What else was looked at for the 48 of 97
-      NMR protein-RNA structures (with an exact BMRB link) that have no distance lists: wwPDB validation
-      reports have no restraint section for any of them; BMRB's FTP copies have none; the NMR Restraints
-      Grid (wattos, `block_set` as CSV and then `block_text`) has parsed distance blocks for 4 (2MKI, 2MKK,
-      2B6G, 2IHX) and converted ones for 1 (2MKK), with the authors' names and numbers only.
-      Where to start when it is taken up (user, 2026-12-23): github.com/yokochi47/bmrb-extract, a
-      conversion service. The parsers themselves are in `wwpdb.utils.nmr` (PyPI 0.54.2, Apache 2.0;
-      github.com/yokochi47/py-wwpdb_utils_nmr, and wwPDB's copy): `mr/*MRReader.py` for AMBER, ARIA, CHARMM,
-      CNS, CYANA, XPLOR and more, ANTLR grammars. The 48 are 27 AMBER, 8 XPLOR/CNS, at least 7 CYANA, 2
-      with no restraints in the file (2L5D, 4B8T) and 4 with no file.
-      Tried 2026-12-23, `wwpdb.utils.nmr` 0.54.2 on Python 3.14 (the wheel has the compiled parsers), workflow
-      `nmr-cs-mr-merge` with the whole `.mr` as file type `nm-res-mr`, `remediation` and
-      `permit_missing_cs_file`: it splits the file, maps atoms to the mmCIF and writes NMR-STAR that
-      `restraints.restraint_rows` reads unchanged. 3 to 355 s per entry, most under a minute.
-      - Against the independent conversions in nmr_restraints_v2 (1A1T, 2KG0, 2LEC, 5MPG, 1L1M, 2KH9): 98 to
-        100 % of their atom pairs found. AMBER upper bounds are r3; the older files of 2KG0 and 2LEC have r4,
-        0.5 Å more.
-      - Of the 44 files: 26 good as they are (95 % or more of the restraints satisfied in the models), 3 more
-        (2MB0, 2MKI, 2MF0) once text outside the `&rst` blocks is commented out; 2MF0 only in part. 7ZEW and
-        7ZEX: good within the protein, wrong or missing between protein and RNA. 5 converted wrongly: 7T1N, 7T1O, 7T1P
-        (the authors' H2'' is H2', read as HO2'), 2MGZ and 7QDE (residues on the wrong chain or number).
-        3 not converted (2IHX, 2MKN, 7ZAP); 5 without distance restraints (2L5D, 4B8T, 5J0M, 5J1O, 5J2W).
-      - About 275 protein-RNA hydrogen bond restraints in 18 of the good ones.
-      - A wrong conversion can report success, and a good one failure: judge each list by its fit to the
-        models. Restraints it can't place are listed in its JSON report (14 % of the distances of 2MFC).
-      Suggested: a separate conversion step that writes `.str.gz` files, read as a third source after nmr_data
-      and nmr_restraints_v2, each list with its fit, and lists with a poor fit left out or flagged. First ask
-      its author whether wwPDB is about to release these: its changelog (2026-10-16) has
-      `permit_missing_cs_file` for "NMR data remediation Phase 3".
+- [x] Original `.mr` files (user, 2026-12-23): `reboxitory convert-mr` (`mr_convert.py`, `mr_worker.py`),
+      with `wwpdb.utils.nmr`, the parser behind github.com/yokochi47/bmrb-extract. A third source for
+      `stages/restraints.py`, after `nmr_data` and `nmr_restraints_v2`, and two tables about the
+      conversion (`stages/mr_conversions.py`). Tests, results, the parser's known problems and how to
+      update it: **MR_CONVERSION.md**. What else was looked at for the 48 of 97 NMR protein-RNA
+      structures (with an exact BMRB link) that have no distance lists: wwPDB validation reports have
+      no restraint section for any of them; BMRB's FTP copies have none; the NMR Restraints Grid
+      (wattos) has a converted block for one (2MKK).
+- [ ] First run of `convert-mr` on the server: needs `divided/nmr_restraints` in the mirror and the
+      `bmrb-geometry-mr` image (not built here: no Docker; the pinned packages were installed and run on
+      Python 3.12 and 3.14). Then check what MR_CONVERSION.md lists under "Open questions".
+- [ ] Ask the parser's author whether wwPDB is about to release these files, and report the problems in
+      MR_CONVERSION.md, first RNA `H2''`.
+- [ ] `torsion_restraints` from wwPDB's own `nmr_data` files have AMBER's automatic chirality restraints
+      among them (2M8D 259 of 351, 6SNJ 454 of 779, 4BS2 510 of 686). Only described for now, with the
+      condition that leaves them out: dropping or marking them in the stage has every entry
+      processed again, so do it with the next change that does.
 - [ ] Ligands and water in `base_stacking` and `nucleic_hbonds` (riboswitches): not included.
 
 ## The questions
@@ -1395,7 +1385,7 @@ branch (none of it deployed yet, and nothing yet run with Reduce or at full scal
 - 2026-12-09: Question 9 is redirected to the RCSB's structure motif search.
 - 2026-12-10 (user): Include what the archive's files carry unless it costs much, to allow broad
   queries: torsion-angle and RDC restraints are added. The original-format `.mr` files (~980
-  entries with nothing else) are not processed.
+  entries with nothing else) are not processed (changed 2026-12-23, below).
 - 2026-12-10 (user), answers to the open science questions (two rounds the same day).
   - (E) Field coefficients: use Buckingham 1960 and Musher 1962 (J. Chem. Phys. 37:34, "estimates
     for k1 and k2"). Read and stored 2026-12-10 (Open questions (E)).
@@ -1464,6 +1454,13 @@ branch (none of it deployed yet, and nothing yet run with Reduce or at full scal
 - 2026-12-23 (user): RNA-only structures are to be included; parsing the original `.mr` files stays
   deferred. (L) Nucleic acid chains get tables of their own rather than rows in `chains`, `entities`
   and `interactions`, whose counts and descriptions are about protein chains.
+- 2026-12-23 (user), later the same day: build the conversion of the original `.mr` files, with notes
+  that allow following up when bmrb-extract (its parser, `wwpdb.utils.nmr`) is updated: MR_CONVERSION.md.
+- 2026-12-23 (L): It is a step of its own (`convert-mr`) with an image of its own, because the parser
+  is heavy, slow and can fail; the ingest only reads its files. What the models don't satisfy is left
+  out rather than flagged in the restraint tables, as it is mostly on the wrong residues, and
+  `mr_conversion_groups` says what was left out. `restraints.PARAMETERS` keeps its old list of
+  sources, so that adding this one doesn't have every entry processed again.
 - 2026-12-23 (L): The nucleic acid tables use the deposited heavy atoms in every model, not Reduce's
   flipped ones, so that a flip decided model by model doesn't look like a contact that comes and goes.
 

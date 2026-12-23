@@ -283,11 +283,11 @@ def _run_pool(jobs: list, workers: int, report, function=None) -> tuple[list, li
                 return list(in_flight.values()), list(queue)
 
 
-def run_jobs(jobs: list, workers: int, report, function=None) -> None:
+def run_jobs(jobs: list, workers: int, report, function=None, died=_died) -> None:
     """ Runs every job, reporting each entry. A worker process that dies (the kernel kills the largest
     process when memory runs out) breaks the pool and every job in it: those jobs are then run again
     one at a time, so that the one that kills its worker again is reported as an error and the
-    others are processed, and the rest go on in a new pool. """
+    others are processed, and the rest go on in a new pool. died: (job) -> what to report for it. """
 
     pending = list(jobs)
     while pending:
@@ -298,7 +298,7 @@ def run_jobs(jobs: list, workers: int, report, function=None) -> None:
         for job in suspects:
             again, _ = _run_pool([job], 1, report, function)
             if again:
-                report(_died(job))
+                report(died(job))
 
 
 def _error_kind(error: str) -> str:

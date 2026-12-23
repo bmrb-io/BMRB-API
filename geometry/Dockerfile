@@ -13,7 +13,7 @@ RUN mkdir -p /src /build \
  && cmake --install /build \
  && /opt/reduce/bin/reduce -Version 2>&1 | head -1
 
-FROM python:3.12-slim-trixie
+FROM python:3.12-slim-trixie AS service
 
 # mkdssp (DSSP 4.4) and the mmCIF dictionaries it reads. The Chemical Component Dictionary it also
 #  needs comes from the mounted wwPDB archive at ingest time.
@@ -58,3 +58,17 @@ EXPOSE 8100
 HEALTHCHECK --interval=30s --timeout=5s --start-period=20s \
   CMD python -c "import urllib.request; urllib.request.urlopen('http://localhost:8100/health', timeout=4)"
 CMD ["reboxitory", "serve", "--port", "8100"]
+
+# With the parser of original restraint files, for "reboxitory convert-mr" (MR_CONVERSION.md): about 300 MB
+#  that only that job needs, so an image of its own (docker build --target mr-converter)
+FROM service AS mr-converter
+COPY requirements-mr.txt ./
+RUN python -m venv /opt/mr \
+ && /opt/mr/bin/pip install --no-cache-dir -r requirements-mr.txt \
+ && /opt/mr/bin/python -I "$(python -c 'from reboxitory.mr_convert import WORKER; print(WORKER)')" --version
+ENV REBOXITORY_MR_PYTHON=/opt/mr/bin/python
+HEALTHCHECK NONE
+CMD ["reboxitory", "convert-mr"]
+
+# The image built when no target is named
+FROM service
