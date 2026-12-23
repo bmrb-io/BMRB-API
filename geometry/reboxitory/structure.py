@@ -1,7 +1,8 @@
 """ Processing one PDB entry into rows of the tables in schema.py.
 
-What is used: the first alternate conformation of each residue, and the polymer chains (ligands
-and water are left out of the core tables, but kept in EntryData.hetero for the stages). Hydrogens
+What is used: the first alternate conformation of each residue, and the polymer chains, of entries
+with protein or nucleic acid. The core tables are about the protein chains; stages/nucleic.py has the
+nucleic acids. Ligands and water are left out, but kept in EntryFile.hetero for the stages. Hydrogens
 in the file are dropped (which ones there were is kept in EntryData.deposited_hydrogens); Reduce
 adds hydrogens to every model (hydrogens.py), or without it N-H and aromatic C-H hydrogens are
 placed on the heavy atoms. The core tables are for model 1, except ring_protons, which has every
@@ -51,32 +52,37 @@ PROTEIN = (gemmi.PolymerType.PeptideL, gemmi.PolymerType.PeptideD)
 NUCLEIC = (gemmi.PolymerType.Rna, gemmi.PolymerType.Dna, gemmi.PolymerType.DnaRnaHybrid)
 
 
-class NoProteinChains(ValueError):
-    """ The entry has no protein chains (only nucleic acids, for example), or only Cα traces:
-    there is nothing to process, and it is skipped rather than failed. """
+class NothingToProcess(ValueError):
+    """ The entry has no protein or nucleic acid chains (only a polysaccharide, for example), or only
+    backbone traces: there is nothing to process, and it is skipped rather than failed. """
 
-    def __init__(self, message: str = 'No protein chains'):
+    def __init__(self, message: str = 'No protein or nucleic acid chains'):
         super().__init__(message)
 
 
-def _protein_spans(structure: gemmi.Structure):
+def _polymer_spans(structure: gemmi.Structure, types: tuple):
     for chain in structure[0]:
         for span in chain.subchains():
             entity = structure.get_entity_of(span)
-            if entity is not None and entity.entity_type == gemmi.EntityType.Polymer and entity.polymer_type in PROTEIN:
+            if entity is not None and entity.entity_type == gemmi.EntityType.Polymer and entity.polymer_type in types:
                 yield span
 
 
-def has_protein(structure: gemmi.Structure) -> bool:
-    return any(True for _ in _protein_spans(structure))
+def check_chains(structure: gemmi.Structure) -> None:
+    """ Raises NothingToProcess unless there are protein chains, or nucleic acid chains, with more than a
+    backbone trace: Cα-only (protein) or phosphorus-only (nucleic acid) models, from low-resolution EM,
+    early X-ray and NMR, give Reduce and every measurement nothing to work on. """
 
-
-def has_backbone(structure: gemmi.Structure) -> bool:
-    """ Whether any protein residue has more than its Cα: Cα-only models (backbone traces from
-    low-resolution EM, early X-ray and NMR) give Reduce and every measurement nothing to work on. """
-
-    return any(residue.find_atom('N', '*') and residue.find_atom('C', '*')
-               for span in _protein_spans(structure) for residue in span)
+    protein = list(_polymer_spans(structure, PROTEIN))
+    if protein:
+        if not any(residue.find_atom('N', '*') and residue.find_atom('C', '*') for span in protein for residue in span):
+            raise NothingToProcess('Only Cα atoms in the protein chains (a backbone trace)')
+        return
+    nucleic = list(_polymer_spans(structure, NUCLEIC))
+    if not nucleic:
+        raise NothingToProcess()
+    if not any(residue.find_atom("C1'", '*') for span in nucleic for residue in span):
+        raise NothingToProcess('Only phosphorus atoms in the nucleic acid chains (a backbone trace)')
 
 
 @dataclass
@@ -565,14 +571,12 @@ def process_entry(pdb_id: str, path: Path, mkdssp: Optional[str], dssp_data_dir:
                   reduce: Optional[ReduceSettings] = None, sources: Optional[dict] = None) -> dict:
     """ All the rows for one entry: {'entry': {...}, 'chains': [...], 'residues': [...], ...}.
     With reduce, Reduce adds the hydrogens (an entry it fails on is an error); without, they are
-    placed on the heavy atoms. """
+    placed on the heavy atoms. An entry with nucleic acid chains and no protein has no rows in the
+    tables about protein chains, only in those of the stages that look at everything. """
 
     entry_file = read_entry_file(path)
     structure, meta = entry_file.structure, dict(entry_file.meta)
-    if not has_protein(structure):
-        raise NoProteinChains()
-    if not has_backbone(structure):
-        raise NoProteinChains('Only Cα atoms in the protein chains (a backbone trace)')
+    check_chains(structure)
     flips, built = {}, reduce is None
     if reduce is not None:
         flips = add_reduce_hydrogens(structure, reduce.reduce, reduce.het_dict, reduce.timeout,
@@ -581,11 +585,9 @@ def process_entry(pdb_id: str, path: Path, mkdssp: Optional[str], dssp_data_dir:
     chains = collect_chains(structure, 0, entry_file.hetero)
     polymer = {chain.subchain: chain for chain in chains}
     protein_chains = [chain for chain in chains if chain.is_protein]
-    if not protein_chains:
-        raise NoProteinChains()
 
     dssp, dssp_ok = {}, False
-    if mkdssp:
+    if mkdssp and protein_chains:
         try:
             dssp = run_dssp(_dssp_structure(structure, {c.subchain for c in protein_chains}), mkdssp, dssp_data_dir)
             dssp_ok = True
@@ -672,7 +674,8 @@ def process_entry(pdb_id: str, path: Path, mkdssp: Optional[str], dssp_data_dir:
         rows.update({table: stage_rows[table] for table in stage.tables})
 
     entry = dict(pdb_id=pdb_id, status='ok', error=meta.pop('dssp_error', None), dssp_ok=dssp_ok,
-                 n_protein_chains=len(protein_chains), hydrogens='built' if built else 'reduce',
+                 n_protein_chains=len(protein_chains), n_nucleic_chains=sum(c.is_nucleic for c in chains),
+                 hydrogens='built' if built else 'reduce',
                  n_models_used=len(structure), **meta)
     return {'entry': entry, **rows}
 

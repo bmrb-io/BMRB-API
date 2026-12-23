@@ -1,6 +1,7 @@
 """ Nucleic acids (stages/nucleic.py): the first five models of 2ERR (the Fox-1 RRM with UGCAUGU) for
 what stacks on and hydrogen bonds to the bases in each model, 1AAY (Zif268 with DNA) for base pairs
-and a known protein-DNA contact. """
+and a known protein-DNA contact; and entries without protein: 2KOC (the cUUCGg hairpin, five models)
+and 1EHZ (yeast tRNA-Phe, X-ray, with modified nucleotides and metal ions). """
 
 import collections
 import functools
@@ -135,3 +136,52 @@ def test_modified_nucleotides():
     assert [name for name, _ in nucleic.nucleotide_rings(residue)] == ['PYR']
     residue.atoms['C6'] = residue.atoms['C6'] + np.array([0, 0, 0.7])
     assert nucleic.nucleotide_rings(residue) == []
+
+
+def test_rna_hairpin_without_protein():
+    """ 2KOC: the stem's five Watson-Crick pairs, and the loop's U6-G9 pair (U O2 with G N1 and N2), in every model. """
+
+    result = entry('2KOC')
+    assert (result['entry']['status'], result['entry']['n_protein_chains'], result['entry']['n_nucleic_chains'],
+            result['entry']['n_models_used']) == ('ok', 0, 1, 5)
+    assert all(result[table] == [] for table in ('chains', 'entities', 'residues', 'rings', 'donors', 'contacts',
+                                                 'ring_protons'))
+    seen = models(hbonds('2KOC', b_kind='nucleic', a_part='base', b_part='base'), 'a_auth_seq_id', 'a_atom',
+                  'b_auth_seq_id', 'b_atom')
+    for g, c in ((1, 14), (2, 13), (10, 5), (12, 3)):
+        assert seen[(g, 'N1', c, 'N3')] == 5, (g, c)
+    assert seen[(11, 'N3', 4, 'N1')] == 5  # U-A
+    assert seen[(9, 'N1', 6, 'O2')] == 5
+
+
+def test_trna():
+    """ 1EHZ: the modified nucleotides keep their parents' letters and rings (dihydrouridine has no aromatic
+    ring), and the other stages take an entry without protein. """
+
+    path = DATA / 'nucleic' / '1EHZ.cif.gz'
+    result = structure.process_entry('1EHZ', path, None, None)
+    chain, = result['nucleic_chains']
+    assert chain['length'] == chain['n_residues'] == 76 and 'PSU' in chain['comp_ids']
+    rings = {(r['a_comp_id'], r['a_ring']) for r in result['base_stacking']}
+    assert ('PSU', 'URA') in rings and ('2MG', 'GUA6') in rings
+    assert not any(comp_id == 'H2U' for comp_id, _ in rings)
+    assert any(r['a_comp_id'] == '2MG' and r['ambiguity'] == 'by_element' for r in result['nucleic_hbonds'])
+    # Metals near RNA are in the RNA's assembly
+    assert {r['assembly_id'] for r in result['metal_coordination']} == {'1'}
+    assert result['interactions'] == []
+
+
+def test_phosphate_traces_are_skipped(tmp_path):
+    import gemmi
+
+    st = gemmi.read_structure(str(DATA / 'nucleic' / '2KOC.cif.gz'))
+    for model in st:
+        for chain in model:
+            for residue in chain:
+                for i in reversed(range(len(residue))):
+                    if residue[i].name != 'P':
+                        del residue[i]
+    path = tmp_path / 'trace.cif'
+    st.make_mmcif_document().write_file(str(path))
+    with pytest.raises(structure.NothingToProcess, match='Only phosphorus'):
+        structure.process_entry('2KOC', path, None, None)

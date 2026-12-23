@@ -23,8 +23,8 @@ TABLES = {
         'description': 'One row per PDB entry that was processed, whether or not it succeeded.',
         'columns': [
             ('pdb_id', S, 'PDB ID.'),
-            ('status', S, '"ok"; "error" (see error); or "skipped": no protein chains (only nucleic acids, say), '
-                          'nothing to process. Entries not "ok" have no rows in the other tables.'),
+            ('status', S, '"ok"; "error" (see error); or "skipped": no protein or nucleic acid chains, or only a '
+                          'backbone trace, so nothing to process. Entries not "ok" have no rows in the other tables.'),
             ('error', S, 'Why processing failed, or why the entry was skipped. For "ok" entries, what went '
                          'partly wrong: DSSP failed, or the entry was too large for Reduce, so its hydrogens were '
                          'placed without it (hydrogens "built").'),
@@ -36,8 +36,11 @@ TABLES = {
             ('n_models_used', I, 'Models processed: ring_protons and proton_terms have every one; the other tables model 1.'),
             ('hydrogens', S, '"reduce" (Reduce -NUClear -FLIP added them, and flipped Asn/Gln/His where it chose to) or '
                              '"built" (N-H and aromatic C-H placed on the heavy atoms; nothing flipped).'),
-            ('n_protein_chains', I, 'Protein polymer chains in the asymmetric unit.'),
-            ('dssp_ok', B, 'Whether DSSP ran; when false, residues.dssp is null for the entry.'),
+            ('n_protein_chains', I, 'Protein polymer chains in the asymmetric unit. 0 for an entry with nucleic acid '
+                                    'only: it has no rows in the tables about protein chains.'),
+            ('n_nucleic_chains', I, 'RNA and DNA chains in the asymmetric unit (nucleic_chains).'),
+            ('dssp_ok', B, 'Whether DSSP ran; when false, residues.dssp is null for the entry (without protein, '
+                           'it is not run).'),
             ('source_file', S, 'The mmCIF file, relative to the archive root.'),
             ('source_mtime', TS, 'Modification time of that file when it was read.'),
             ('processed_at', TS, 'When the entry was processed.'),

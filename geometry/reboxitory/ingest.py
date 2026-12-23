@@ -93,9 +93,9 @@ def _write_entry(work: Path, result: dict, meta: dict) -> None:
 
 def _process(job: tuple) -> dict:
     """ Runs in a worker process. Never raises: failures come back as entries with status "error",
-    and entries without protein chains (nothing to process) as "skipped". """
+    and entries without protein or nucleic acid chains (nothing to process) as "skipped". """
 
-    from reboxitory.structure import NoProteinChains, ReduceSettings, process_entry
+    from reboxitory.structure import NothingToProcess, ReduceSettings, process_entry
 
     pdb_id, source, relative, work, mkdssp, dssp_dir, reduce, key = job[:8]
     # The stages' own source files, {stage name: [path, ...]}, passed on only if there are any
@@ -114,7 +114,7 @@ def _process(job: tuple) -> dict:
                                    **sources)
             entry = result['entry']
             entry['error'] = '; '.join(filter(None, ['Hydrogens placed without Reduce: %s' % error, entry.get('error')]))
-    except NoProteinChains as error:
+    except NothingToProcess as error:
         result = {table: [] for table in ENTRY_TABLES}
         entry = {'pdb_id': pdb_id, 'status': 'skipped', 'error': str(error)}
     except Exception as error:  # A bad file must not stop the ingest
@@ -132,7 +132,7 @@ def _cached(work: Path, key: dict) -> Optional[dict]:
         entry = json.loads((work / 'entry.json').read_text())
     except (OSError, ValueError):
         return None
-    # Failures are tried again; an entry without protein chains won't have any until its file changes
+    # Failures are tried again; an entry with nothing to process won't have anything until its file changes
     if entry.get('status') in ('ok', 'skipped') and entry.pop('cache_key', None) == key:
         # Without its key, which is large and not needed again: 230,000 of them would take ~0.5 GB
         return entry
@@ -217,13 +217,14 @@ def process_entries(settings: Settings, pdb_ids: list[str], force: bool = False,
             done = counts['done']
             if done % 1000 == 0 or done == len(jobs) or (done % 100 == 0 and len(jobs) < 10000):
                 elapsed = time.time() - started
-                logger.info('Processed %d/%d (%d failed, %d without protein chains), %.0f s elapsed, about %.0f s '
+                logger.info('Processed %d/%d (%d failed, %d skipped), %.0f s elapsed, about %.0f s '
                             'left', done, len(jobs), counts['failed'], counts['skipped'], elapsed,
                             elapsed / done * (len(jobs) - done))
 
         run_jobs(jobs, settings.workers, report)
     summary = collections.Counter(e['status'] for e in results.values())
-    logger.info('%d ok, %d failed, %d skipped (no protein chains)', summary['ok'], summary['error'], summary['skipped'])
+    logger.info('%d ok, %d failed, %d skipped (no protein or nucleic acid chains)', summary['ok'], summary['error'],
+                summary['skipped'])
     if use_reduce:
         built = sum(1 for e in results.values() if e['status'] == 'ok' and e.get('hydrogens') == 'built')
         if built:

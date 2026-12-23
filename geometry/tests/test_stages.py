@@ -89,5 +89,5 @@ def test_calpha_only_models_are_skipped(tmp_path):
                         del residue[i]
     path = tmp_path / 'calpha.cif'
     st.make_mmcif_document().write_file(str(path))
-    with pytest.raises(structure.NoProteinChains, match='Only Cα'):
+    with pytest.raises(structure.NothingToProcess, match='Only Cα'):
         structure.process_entry('1L2Y', path, None, None)

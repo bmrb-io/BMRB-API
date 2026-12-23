@@ -35,17 +35,19 @@ def release(tmp_path_factory):
         target = archive / source.name[1:3].lower() / source.name.lower()
         target.parent.mkdir(parents=True, exist_ok=True)
         shutil.copy(source, target)
-    # An entry with only nucleic acids (Trp-cage relabelled as DNA) is skipped, not failed
-    dna = gzip.open(DATA / '1L2Y.cif.gz', 'rt').read().replace('1L2Y', '8DNA').replace('polypeptide(L)',
-                                                                                     'polydeoxyribonucleotide')
-    (archive / 'dn').mkdir(exist_ok=True)
-    with gzip.open(archive / 'dn' / '8dna.cif.gz', 'wt') as out:
-        out.write(dna)
+    # An entry with neither protein nor nucleic acid (Trp-cage relabelled as another polymer) is skipped, not failed
+    other = gzip.open(DATA / '1L2Y.cif.gz', 'rt').read().replace('1L2Y', '8OTH').replace('polypeptide(L)', 'other')
+    (archive / 'ot').mkdir(exist_ok=True)
+    with gzip.open(archive / 'ot' / '8oth.cif.gz', 'wt') as out:
+        out.write(other)
+    # An entry with RNA only (an NMR tetraloop hairpin) is processed
+    (archive / 'ko').mkdir(exist_ok=True)
+    shutil.copy(DATA / 'nucleic' / '2KOC.cif.gz', archive / 'ko' / '2koc.cif.gz')
     settings = Settings(data_dir=root / 'data', archive=root / 'archive')
     use_dssp = bool(settings.ccd) and mkdssp_version(settings.mkdssp) is not None
     use_reduce = reduce_version(settings.reduce) is not None
 
-    chains = parse_pisces(PISCES, 'test-pisces') + parse_id_list('1L2Y\n9ZZZ  # not in the archive\n8DNA\n', 'ids.txt', 'nmr')
+    chains = parse_pisces(PISCES, 'test-pisces') + parse_id_list('1L2Y\n9ZZZ  # not in the archive\n8OTH\n2KOC\n', 'ids.txt', 'nmr')
     pdb_ids = list(dict.fromkeys(chain.pdb_id for chain in chains))
     results = process_entries(settings, pdb_ids, use_dssp=use_dssp, use_reduce=use_reduce)
     path = build_release(settings, results, chains, {'test-pisces': PISCES}, use_dssp=use_dssp,
@@ -54,9 +56,9 @@ def release(tmp_path_factory):
     # Processing again reuses every processed entry from the work cache, skipped ones too (missing ones
     #  are looked for again)
     again = process_entries(settings, pdb_ids, use_dssp=use_dssp, use_reduce=use_reduce)
-    assert results['8DNA']['status'] == 'skipped' and results['8DNA']['error'] == 'No protein chains'
+    assert results['8OTH']['status'] == 'skipped' and results['8OTH']['error'] == 'No protein or nucleic acid chains'
     processed = [pdb_id for pdb_id, entry in results.items() if entry['status'] in ('ok', 'skipped')]
-    assert len(processed) == 4
+    assert len(processed) == 5
     assert [again[p]['processed_at'] for p in processed] == [results[p]['processed_at'] for p in processed]
     return settings, path, use_dssp
 
@@ -75,7 +77,7 @@ def test_release_contents(release, client):
     _, path, _ = release
     assert (path / 'reboxitory.duckdb').exists() and (path / 'parquet' / 'contacts.parquet').exists()
     status = client.get('/v1/status').json()['release']
-    assert (status['entries_ok'], status['entries_failed'], status['entries_skipped']) == (3, 1, 1)
+    assert (status['entries_ok'], status['entries_failed'], status['entries_skipped']) == (4, 1, 1)
     assert status['sets']['pisces']['chains_processed'] == 2
     # A set of whole entries gets every protein chain of the entry
     assert status['sets']['nmr']['chains_processed'] == 1
@@ -83,7 +85,24 @@ def test_release_contents(release, client):
 
     failed = client.post('/v1/sql', json={'sql': "SELECT pdb_id, status, error FROM entries WHERE status <> 'ok' "
                                                  "ORDER BY pdb_id"}).json()
-    assert failed['rows'] == [['8DNA', 'skipped', 'No protein chains'], ['9ZZZ', 'error', 'Not found in the archive']]
+    assert failed['rows'] == [['8OTH', 'skipped', 'No protein or nucleic acid chains'],
+                              ['9ZZZ', 'error', 'Not found in the archive']]
+
+
+def test_rna_only(client):
+    """ 2KOC (5 models) has RNA and no protein: its rows are in the nucleic acid tables, and the README's query
+    on stacking works. """
+
+    body = client.get('/v1/entries/2KOC').json()
+    assert (body['entry']['status'], body['entry']['n_protein_chains'], body['entry']['n_nucleic_chains']) == ('ok', 0, 1)
+    assert body['chains'] == [] and body['residues'] == []
+    assert [(c['polymer_type'], c['sequence']) for c in body['nucleic_chains']] == [('RNA', 'GGCACUUCGGUGCC')]
+    rows = client.post('/v1/sql', json={'sql': """
+        SELECT a_auth_seq_id, b_auth_seq_id, count(DISTINCT model) AS models, any_value(n_models_used) AS of_models
+        FROM base_stacking JOIN entries USING (pdb_id)
+        WHERE pdb_id = '2KOC' AND NOT mirror AND distance <= 5.0 AND angle <= 30 AND "offset" <= 2.5
+        GROUP BY ALL ORDER BY 1, 2"""}).json()['rows']
+    assert [2, 3, 5, 5] in rows
 
 
 def test_ring_protons(client):

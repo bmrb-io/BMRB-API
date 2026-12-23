@@ -937,7 +937,8 @@ def _metal_contexts(data, blocks: dict, hetero: dict) -> list:
 
     metal_subchains = [s for s in hetero if blocks[s].metal.any()]
     placed, result = set(), []
-    for context in data.contexts:
+    # The nucleic acids' assemblies after the proteins': for metals only they have, and entries without protein
+    for context in data.contexts + data.nucleic_contexts:
         listed = assembly_subchains(data.structure, context.assembly_id)
         mine = [s for s in metal_subchains if s not in placed and (listed is None or s in listed)]
         if not mine:

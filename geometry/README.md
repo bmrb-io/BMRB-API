@@ -155,7 +155,9 @@ reboxitory ingest --all
 reboxitory ingest --limit 50
 ```
 
-With `--all`, entries without protein are recorded as `skipped`. An entry that has left the
+Entries with nucleic acid and no protein are processed too (`n_protein_chains` = 0: they have rows in
+[the nucleic acid tables](#nucleic-acids), `metal_coordination`, `covalent_links` and the restraint
+tables). With `--all`, entries with neither are recorded as `skipped`. An entry that has left the
 archive (obsolete) gets no rows, even if it is still listed in a set: every run looks each entry up
 in the archive again. An entry too large for Reduce (more chains than PDB format can name, or
 longer than `REBOXITORY_REDUCE_TIMEOUT`) gets hydrogens placed without it: `entries.hydrogens` is

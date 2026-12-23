@@ -126,7 +126,7 @@ def main(argv=None) -> int:
     ingest.add_argument('--all', action='store_true',
                         help='Process every entry in the archive (its divided mmCIF directory), as well as the '
                              'sets\' (which are still made: PISCES by default, the BMRB links if given). Entries '
-                             'without protein are recorded as skipped.')
+                             'without protein or nucleic acid are recorded as skipped.')
     ingest.add_argument('--limit', type=int, help='Only the first N entries (for trying things out).')
     ingest.add_argument('--workers', type=int, help='Parallel processes (default: REBOXITORY_WORKERS or all CPUs).')
     ingest.add_argument('--force', action='store_true', help='Process every entry again, ignoring the work cache.')

@@ -1181,7 +1181,7 @@ private socket and port also avoids colliding with other agents' pg-tmp on /tmp:
 - What the first `--all` attempt (started 2026-12-10, stopped for the restraints change) showed.
   The full reprocess settles the first three; nothing needs deleting by hand:
   - Cα-only models (2XYY, 3IYH, 1AAT, 1F6G, 1RH2, 1A1D, 1ABN, …: "Reduce added no hydrogens") failed;
-    `has_backbone` now skips them ("Only Cα atoms …").
+    `check_chains` now skips them ("Only Cα atoms …").
   - A charge on top of a proton (overlapping atoms) gave a NaN field (numpy "invalid value in
     divide" in proton_terms). Now charges closer than `FIELD_MIN_DISTANCE` (0.5 Å) are left out.
     Check after the run that none are left: `SELECT DISTINCT pdb_id FROM proton_terms WHERE NOT
@@ -1297,7 +1297,12 @@ perturbations on binding, and the restraints that are protein-RNA hydrogen bonds
 - [x] `nucleic_chains`, `base_stacking`, `nucleic_hbonds` (every model). Compared with a prototype on
       the raw files of 12 complexes: the same stacks (2ERR: Phe160 on G202 in 30 of 30 models).
       0.2 to 1.2 s per NMR entry.
-- [ ] Entries with nucleic acid and no protein (skipped until now: 811 in release 20261221T181429Z).
+- [x] Entries with nucleic acid and no protein are processed (811 were skipped in release
+      20261221T181429Z): `structure.check_chains`; `entries.n_nucleic_chains`. They have rows in the nucleic
+      acid tables, `metal_coordination` (the metals now in the nucleic acid's assembly), `covalent_links` and
+      the restraint tables; the tables about protein chains stay protein-only. Reduce runs on them as on
+      the others (untested here), for the restraints of entries deposited without hydrogens. Skipped still:
+      no protein or nucleic acid, and Cα-only or phosphorus-only traces.
 - [ ] `compare_shifts` (MCP): two entries' shifts, free and bound, aligned by sequence.
 - [ ] BMRB's RNA and DNA shifts, mapped to PDB residues.
 - [ ] Descriptions: finding protein-RNA hydrogen bond restraints without relying on the list's label.
@@ -1306,6 +1311,12 @@ perturbations on binding, and the restraints that are protein-RNA hydrogen bonds
       reports have no restraint section for any of them; BMRB's FTP copies have none; the NMR Restraints
       Grid (wattos, `block_set` as CSV and then `block_text`) has parsed distance blocks for 4 (2MKI, 2MKK,
       2B6G, 2IHX) and converted ones for 1 (2MKK), with the authors' names and numbers only.
+      Where to start when it is taken up (user, 2026-12-23): github.com/yokochi47/bmrb-extract, a
+      conversion service. The parsers themselves are in `wwpdb.utils.nmr` (PyPI 0.54.2, Apache 2.0;
+      github.com/yokochi47/py-wwpdb_utils_nmr, and wwPDB's copy): `mr/*MRReader.py` for AMBER, ARIA, CHARMM,
+      CNS, CYANA, XPLOR and more, ANTLR grammars. Not tried yet: how it takes an old `.mr` file that holds
+      several formats, and its atom naming against the mmCIF. The 48 are 27 AMBER, 8 XPLOR/CNS, at
+      least 7 CYANA, 2 not identified (2L5D, 4B8T) and 4 with no file.
 - [ ] Ligands and water in `base_stacking` and `nucleic_hbonds` (riboswitches): not included.
 
 ## The questions
@@ -1334,7 +1345,7 @@ branch (none of it deployed yet, and nothing yet run with Reduce or at full scal
 | 17 | Shifts with random-coil, neighbour and secondary-structure effects removed; the rest from ring currents, H-bonds, electrostatics | E + F | yes (random coil, ring currents, C-H field; N-H field needs a coefficient) |
 | 18 | His protonation vs shifts; consistent across models; metal sites | B + C + I + F | yes |
 | 19 | Bases stacked on side chains or other bases, in how many NMR models | L | yes (`base_stacking`; next ingest) |
-| 20 | Protein-RNA hydrogen bonds in the models | L | yes (`nucleic_hbonds`; next ingest) |
+| 20 | Protein-RNA hydrogen bonds in the models (and base pairs, RNA-only structures included) | L | yes (`nucleic_hbonds`; next ingest) |
 | R | Ring flips in slow exchange explained by ring currents? | `ring_protons` + E (calibrations) + F | yes (`proton_shift_terms`, three calibrations) |
 
 ## Decisions

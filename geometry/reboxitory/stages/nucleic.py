@@ -112,6 +112,7 @@ _PER_MODEL = ('To ask in how many models something is there, GROUP BY the two re
 
 TABLES = {
     'nucleic_chains': {
+        'per_entry': True,
         'description': 'One row per RNA or DNA chain with coordinates (model 1). The tables chains and entities have '
                        'the protein chains only. An entry with nucleic acid and no protein is one with '
                        'entries.n_protein_chains = 0.',
