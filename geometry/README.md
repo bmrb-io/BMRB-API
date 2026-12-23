@@ -39,6 +39,8 @@ queries over those tables:
   coordinates of every model; **structure_pairs**: each NMR chain superposed on the best crystal
   or EM structure of its 95 % sequence cluster and on the other NMR structures in it (see
   [Ensembles](#ensembles-and-pairs-of-structures))
+- **nucleic_chains**, **base_stacking** and **nucleic_hbonds**: the RNA and DNA chains, and, in every
+  model, what stacks on their bases and what hydrogen bonds to them (see [Nucleic acids](#nucleic-acids))
 - **distance_restraints**: every atom pair of every distance restraint (NOEs, hydrogen bonds)
   deposited with an NMR entry, mapped to the structure's atoms, with the distance in every model;
   **torsion_restraints** (dihedral restraints, with the angle and its violation in every model) and
@@ -308,6 +310,29 @@ residues by the heavy atoms only (`ambiguity` = `rotor` where Reduce chose the h
 `metal_coordination` lists every atom within 3.5 Å (carbon: 2.4 Å) of every metal atom, so a
 coordination number is a `GROUP BY` at your cutoff. `covalent_links` is the file's `_struct_conn`,
 and `recorded` says whether the file records a bond that geometry found.
+
+### Nucleic acids
+
+`nucleic_chains` lists the RNA and DNA chains with their sequences (`chains` and `entities` are the
+protein ones). `base_stacking` has the planar groups near each base ring, in every model: other bases,
+Phe, Tyr, Trp and His rings, and Arg guanidinium planes, for centroids within 6 Å and an offset of at
+most 4 Å, with the distance, angle, height and offset. `nucleic_hbonds` has the donor-acceptor pairs
+within 4.1 Å between a nucleotide and a protein or nucleic acid residue: base pairs, and protein
+contacts with bases, sugars and phosphates. Both use the deposited heavy atoms and hydrogens placed
+on them, so they are the same with and without Reduce. As elsewhere, a row is a candidate, and the
+definition is a `WHERE` clause. The number of models a contact is in, for the side chains stacked on
+bases in one entry:
+
+```sql
+SELECT b_comp_id, b_auth_seq_id, a_comp_id, a_auth_seq_id, count(DISTINCT model) AS models,
+       any_value(n_models_used) AS of_models
+FROM base_stacking JOIN entries USING (pdb_id)
+WHERE pdb_id = '2ERR' AND b_kind = 'protein' AND distance <= 5.0 AND angle <= 30 AND "offset" <= 2.5
+GROUP BY ALL ORDER BY models DESC
+```
+
+Side a is always the nucleotide. Two nucleotides are listed from both sides (`WHERE NOT mirror`
+counts each pair once). Ligands, ions and water are not included.
 
 ### Side chains, groups and protonation
 

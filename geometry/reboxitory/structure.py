@@ -48,6 +48,7 @@ def _classifier() -> freesasa.Classifier:
 
 
 PROTEIN = (gemmi.PolymerType.PeptideL, gemmi.PolymerType.PeptideD)
+NUCLEIC = (gemmi.PolymerType.Rna, gemmi.PolymerType.Dna, gemmi.PolymerType.DnaRnaHybrid)
 
 
 class NoProteinChains(ValueError):
@@ -131,7 +132,7 @@ class Copy:
 class Context:
     assembly_id: str
     copies: list
-    home: dict = field(default_factory=dict)  # protein subchain -> its reference Copy
+    home: dict = field(default_factory=dict)  # subchain -> its reference Copy (protein; build_contexts' `nucleic`)
 
 
 @dataclass
@@ -146,6 +147,7 @@ class Chain:
     radii: np.ndarray = None
     atom_residue: np.ndarray = None  # index into residues for each atom
     atom_names: list = None  # the name of each of those atoms
+    is_nucleic: bool = False  # RNA, DNA or a hybrid (not protein, and not another polymer such as PNA)
 
 
 @dataclass
@@ -177,6 +179,7 @@ class EntryData:
     protein_chains: list  # [Chain], the protein ones
     contexts: list  # [Context]: assemblies, each protein chain at home in exactly one
     context_of: dict  # protein label_asym_id -> its Context
+    nucleic_contexts: list  # [Context]: the same for the nucleic acid chains
     dssp: dict  # (label_asym_id, label_seq_id) -> DSSP code; empty if DSSP didn't run
     dssp_ok: bool
     # Per heavy atom of each protein chain (aligned with Chain.coords/atom_names/atom_residue), Å²:
@@ -320,7 +323,8 @@ def collect_chains(structure: gemmi.Structure, model: int = 0, hetero: Optional[
             chains.append(Chain(subchain=span.subchain_id(), auth_chain=gemmi_chain.name, entity_id=entity.name,
                                 is_protein=is_protein, residues=residues,
                                 coords=np.array(coords, dtype=float).reshape(-1, 3), radii=np.array(radii, dtype=float),
-                                atom_residue=np.array(owners, dtype=int), atom_names=names))
+                                atom_residue=np.array(owners, dtype=int), atom_names=names,
+                                is_nucleic=entity.polymer_type in NUCLEIC))
     return chains
 
 
@@ -328,12 +332,12 @@ def collect_chains(structure: gemmi.Structure, model: int = 0, hetero: Optional[
 # Assemblies
 # ----------------------------------------------------------------------------------------------------------
 
-def build_contexts(structure: gemmi.Structure, chains: list[Chain]) -> list[Context]:
-    """ The assembly context of every protein chain. A chain is placed in the first assembly that
-    contains it, or in the asymmetric unit if none does. """
+def build_contexts(structure: gemmi.Structure, chains: list[Chain], nucleic: bool = False) -> list[Context]:
+    """ The assembly context of every protein chain (nucleic: of every nucleic acid chain instead). A
+    chain is placed in the first assembly that contains it, or in the asymmetric unit if none does. """
 
     polymer = {chain.subchain: chain for chain in chains}
-    protein = [chain.subchain for chain in chains if chain.is_protein]
+    wanted = [chain.subchain for chain in chains if (chain.is_nucleic if nucleic else chain.is_protein)]
     contexts, placed = [], set()
 
     for assembly in structure.assemblies:
@@ -344,7 +348,7 @@ def build_contexts(structure: gemmi.Structure, chains: list[Chain]) -> list[Cont
                 rotation = np.array(operator.transform.mat.tolist())
                 translation = np.array(operator.transform.vec.tolist())
                 copies.extend(Copy(s, operator.name, rotation, translation) for s in subchains)
-        homes = [s for s in protein if s not in placed and any(c.subchain == s for c in copies)]
+        homes = [s for s in wanted if s not in placed and any(c.subchain == s for c in copies)]
         if not homes:
             continue
         if sum(len(polymer[c.subchain].coords) for c in copies) > MAX_ASSEMBLY_ATOMS:
@@ -357,7 +361,7 @@ def build_contexts(structure: gemmi.Structure, chains: list[Chain]) -> list[Cont
             placed.add(subchain)
         contexts.append(context)
 
-    remaining = [s for s in protein if s not in placed]
+    remaining = [s for s in wanted if s not in placed]
     if remaining:
         identity = [Copy(s, '1', np.eye(3), np.zeros(3)) for s in polymer]
         context = Context('asym', identity)
@@ -656,6 +660,7 @@ def process_entry(pdb_id: str, path: Path, mkdssp: Optional[str], dssp_data_dir:
 
     data = EntryData(pdb_id=pdb_id, file=entry_file, structure=structure, built=built, flips=flips, chains=chains,
                      polymer=polymer, protein_chains=protein_chains, contexts=contexts, context_of=context_of,
+                     nucleic_contexts=build_contexts(structure, chains, nucleic=True),
                      dssp=dssp, dssp_ok=dssp_ok, atom_sasa_chain=atom_sasa_chain,
                      atom_sasa_assembly=atom_sasa_assembly, sources=dict(sources or {}))
     data._models.update({model + 1: c for model, c in enumerate(_ring_models) if c is not None})

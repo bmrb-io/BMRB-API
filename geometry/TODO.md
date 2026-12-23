@@ -66,6 +66,7 @@ Principles:
 | H | NMR restraints | `geometry-h-restraints` | done, merged (untested on the server mirror); torsion angles and RDCs added on `geometry` |
 | I | Deposited protonation states | `geometry-di-sidechains` | done, merged (untested with Reduce) |
 | J | MCP and `/beta` REST endpoints, documentation | `geometry-j-beta-api` | done, merged |
+| L | Nucleic acids, protein-RNA complexes | `v2` | in progress (2026-12-23) |
 | K | Integration, deployment, first full ingest | `geometry` | all merged, PIPELINE_VERSION 5 (hydrogens on bonded N, 2026-12-21: every entry is reprocessed at the next ingest); first `--all` run superseded by later changes (restraints 185c55e, proton_terms' E^2 column and Markley pseudo-atoms after it); next: redeploy and run it again (every entry reprocessed) |
 
 ### Resume here (2026-12-10)
@@ -1284,6 +1285,29 @@ private socket and port also avoids colliding with other agents' pg-tmp on /tmp:
 
 ---
 
+## L. Nucleic acids, protein-RNA complexes
+
+**Status:** in progress on `v2` (2026-12-23). `stages/nucleic.py` is enabled and tested; it needs the
+next full ingest (due anyway for PIPELINE_VERSION 5) before its tables are in a release.
+
+From a review of a session in which an agent couldn't answer three questions about protein-RNA complexes
+through the MCP server, and downloaded files instead: base stacking in every NMR model, shift
+perturbations on binding, and the restraints that are protein-RNA hydrogen bonds.
+
+- [x] `nucleic_chains`, `base_stacking`, `nucleic_hbonds` (every model). Compared with a prototype on
+      the raw files of 12 complexes: the same stacks (2ERR: Phe160 on G202 in 30 of 30 models).
+      0.2 to 1.2 s per NMR entry.
+- [ ] Entries with nucleic acid and no protein (skipped until now: 811 in release 20261221T181429Z).
+- [ ] `compare_shifts` (MCP): two entries' shifts, free and bound, aligned by sequence.
+- [ ] BMRB's RNA and DNA shifts, mapped to PDB residues.
+- [ ] Descriptions: finding protein-RNA hydrogen bond restraints without relying on the list's label.
+- [-] Original `.mr` files: deferred by the user (2026-12-23). What else was looked at for the 48 of 97
+      NMR protein-RNA structures (with an exact BMRB link) that have no distance lists: wwPDB validation
+      reports have no restraint section for any of them; BMRB's FTP copies have none; the NMR Restraints
+      Grid (wattos, `block_set` as CSV and then `block_text`) has parsed distance blocks for 4 (2MKI, 2MKK,
+      2B6G, 2IHX) and converted ones for 1 (2MKK), with the authors' names and numbers only.
+- [ ] Ligands and water in `base_stacking` and `nucleic_hbonds` (riboswitches): not included.
+
 ## The questions
 
 What each needs, by workstream. "Merged?" means answerable with what is merged into the `geometry`
@@ -1309,6 +1333,8 @@ branch (none of it deployed yet, and nothing yet run with Reduce or at full scal
 | 16 | Buried side chains by rotamer; shifts and intra-residue NOEs per rotamer | D + F + H | yes (rotamers in `sidechains`, shifts, intra-residue restraints in `distance_restraints`) |
 | 17 | Shifts with random-coil, neighbour and secondary-structure effects removed; the rest from ring currents, H-bonds, electrostatics | E + F | yes (random coil, ring currents, C-H field; N-H field needs a coefficient) |
 | 18 | His protonation vs shifts; consistent across models; metal sites | B + C + I + F | yes |
+| 19 | Bases stacked on side chains or other bases, in how many NMR models | L | yes (`base_stacking`; next ingest) |
+| 20 | Protein-RNA hydrogen bonds in the models | L | yes (`nucleic_hbonds`; next ingest) |
 | R | Ring flips in slow exchange explained by ring currents? | `ring_protons` + E (calibrations) + F | yes (`proton_shift_terms`, three calibrations) |
 
 ## Decisions
@@ -1390,6 +1416,11 @@ branch (none of it deployed yet, and nothing yet run with Reduce or at full scal
   in this GPL-3 repository with attribution.
 - Earlier (Reboxitory): Reduce adds hydrogens; exact BMRB links by default, author links on
   request; no BLAST links; slow exchange is defined by the caller's parameters.
+- 2026-12-23 (user): RNA-only structures are to be included; parsing the original `.mr` files stays
+  deferred. (L) Nucleic acid chains get tables of their own rather than rows in `chains`, `entities`
+  and `interactions`, whose counts and descriptions are about protein chains.
+- 2026-12-23 (L): The nucleic acid tables use the deposited heavy atoms in every model, not Reduce's
+  flipped ones, so that a flip decided model by model doesn't look like a contact that comes and goes.
 
 ## Open questions
 

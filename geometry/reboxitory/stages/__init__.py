@@ -45,6 +45,7 @@ ENTRY_STAGE_MODULES = (
     'proton_terms',
     'ensembles',
     'restraints',
+    'nucleic',
 )
 RELEASE_STEP_MODULES = (
     'clusters',
