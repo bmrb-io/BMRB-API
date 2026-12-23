@@ -1328,9 +1328,27 @@ perturbations on binding, and the restraints that are protein-RNA hydrogen bonds
       Where to start when it is taken up (user, 2026-12-23): github.com/yokochi47/bmrb-extract, a
       conversion service. The parsers themselves are in `wwpdb.utils.nmr` (PyPI 0.54.2, Apache 2.0;
       github.com/yokochi47/py-wwpdb_utils_nmr, and wwPDB's copy): `mr/*MRReader.py` for AMBER, ARIA, CHARMM,
-      CNS, CYANA, XPLOR and more, ANTLR grammars. Not tried yet: how it takes an old `.mr` file that holds
-      several formats, and its atom naming against the mmCIF. The 48 are 27 AMBER, 8 XPLOR/CNS, at
-      least 7 CYANA, 2 not identified (2L5D, 4B8T) and 4 with no file.
+      CNS, CYANA, XPLOR and more, ANTLR grammars. The 48 are 27 AMBER, 8 XPLOR/CNS, at least 7 CYANA, 2
+      with no restraints in the file (2L5D, 4B8T) and 4 with no file.
+      Tried 2026-12-23, `wwpdb.utils.nmr` 0.54.2 on Python 3.14 (the wheel has the compiled parsers), workflow
+      `nmr-cs-mr-merge` with the whole `.mr` as file type `nm-res-mr`, `remediation` and
+      `permit_missing_cs_file`: it splits the file, maps atoms to the mmCIF and writes NMR-STAR that
+      `restraints.restraint_rows` reads unchanged. 3 to 355 s per entry, most under a minute.
+      - Against the independent conversions in nmr_restraints_v2 (1A1T, 2KG0, 2LEC, 5MPG, 1L1M, 2KH9): 98 to
+        100 % of their atom pairs found. AMBER upper bounds are r3; the older files of 2KG0 and 2LEC have r4,
+        0.5 Å more.
+      - Of the 44 files: 26 good as they are (95 % or more of the restraints satisfied in the models), 3 more
+        (2MB0, 2MKI, 2MF0) once text outside the `&rst` blocks is commented out; 2MF0 only in part. 7ZEW and
+        7ZEX: good within the protein, wrong or missing between protein and RNA. 5 converted wrongly: 7T1N, 7T1O, 7T1P
+        (the authors' H2'' is H2', read as HO2'), 2MGZ and 7QDE (residues on the wrong chain or number).
+        3 not converted (2IHX, 2MKN, 7ZAP); 5 without distance restraints (2L5D, 4B8T, 5J0M, 5J1O, 5J2W).
+      - About 275 protein-RNA hydrogen bond restraints in 18 of the good ones.
+      - A wrong conversion can report success, and a good one failure: judge each list by its fit to the
+        models. Restraints it can't place are listed in its JSON report (14 % of the distances of 2MFC).
+      Suggested: a separate conversion step that writes `.str.gz` files, read as a third source after nmr_data
+      and nmr_restraints_v2, each list with its fit, and lists with a poor fit left out or flagged. First ask
+      its author whether wwPDB is about to release these: its changelog (2026-10-16) has
+      `permit_missing_cs_file` for "NMR data remediation Phase 3".
 - [ ] Ligands and water in `base_stacking` and `nucleic_hbonds` (riboswitches): not included.
 
 ## The questions
