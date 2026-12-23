@@ -2,7 +2,8 @@
 
 About 980 NMR entries of the PDB have no restraint file converted by wwPDB (`nmr_data`,
 `nmr_restraints_v2`), only the file their authors deposited, `nmr_restraints/<mid>/<id>.mr.gz`, in the
-format of whatever programs they used. `reboxitory convert-mr` converts those to NMR-STAR, so that the
+format of whatever programs they used. For at least 250 more, wwPDB has a file, but with no restraints in
+it (below). `reboxitory convert-mr` converts the original files of both to NMR-STAR, so that the
 restraint tables can have them (`source` = `mr_converted`). These notes are for whoever works on it
 next: how it works, how it was tested, what comes out wrong, and what to do when the parser is
 updated. Written 2026-12-23, for `wwpdb.utils.nmr` 0.54.2.
@@ -41,10 +42,19 @@ updated. Written 2026-12-23, for `wwpdb.utils.nmr` 0.54.2.
    file tried. The release has the records as `mr_conversions` and `mr_conversion_groups`.
 
 An entry is converted again when its `.mr` or mmCIF file, the parser's version, `CONVERTER_VERSION` or
-`PARAMETERS` change. An entry that gets an `nmr_data` or `nmr_restraints_v2` file has its converted file
-removed. The next ingest processes the entries whose converted file changed, and no others. A file that
+`PARAMETERS` change. An entry that gets an `nmr_data` or `nmr_restraints_v2` file with restraints has its
+converted file removed, and the ingest uses wwPDB's at once, even before that. The next ingest processes the entries whose converted file changed, and no others. A file that
 failed (a crash, out of time) is not tried again until something changes: delete its record to have it
 tried, or use `--force` for all of them.
+
+**wwPDB files without restraints.** Of the entries in release 20261223T193218Z, 233 `nmr_restraints_v2`
+files and 13 `nmr_data` files have none: in most of the former the conversion failed and left only a list of errors ("Not
+handling restraint 1, ... not linked": 2B6G), and ten are empty. `restraints.has_restraints` tells them by
+the absence of any restraint tag, without parsing them. The record of the converted file has the name, size and time of the
+file it `replaces`, and `restraints.sources` uses ours only as long as wwPDB's is still that one.
+244 of the 246 have an original file. In a sample of 49 (every fifth), 28 gave restraints, 26 of them
+distances (1TBA was stopped after 7 minutes); most of the others have no restraints in the original either, only a table of atom names, or are
+in formats of the 1990s (1TUS: DSPACE).
 
 The parser's own verdict is not used. It reports success for wrong conversions (2MGZ, 7T1N) and
 failure for good ones (2B6G, 5X3Z, 6MCE).
@@ -91,6 +101,46 @@ Compared with wwPDB's conversions (all protein-RNA, but for 1L1M, protein-DNA):
 - 2M8D, 6SNJ, 2MQP and 4BS2, against `nmr_data`: nearly identical, but probably made by this same package.
 - `check` applied to wwPDB's own files keeps all their distances. Of their torsion angles it keeps all but 2M8D's 8 RNA angles.
 
+### The first full run (2026-12-23, release 20261223T193218Z)
+
+About 1 hour 45 minutes with 8 workers. The release has 855 of the files tried (it doesn't have every entry of the archive);
+the 246 entries above were not among them yet. The 38 test entries it has came out exactly as in the baseline.
+
+| Status | Files | Restraints kept | Left out |
+|---|---|---|---|
+| converted | 566 | 699,846 | |
+| partly | 70 | 99,897 | 39,036 |
+| rejected | 13 | | 3,739 |
+| none | 203 | | |
+| failed | 3 (4A52, 5OEO, 7F7N) | | |
+
+636 entries gained restraints: 626 distances (729,735), 423 torsion angles (66,189), 34 RDCs (3,819).
+
+**The check.** Of 2,035 groups of 5 or more distances, 1,839 have a placement of at least 0.95, and 81 are below 0.45. Between them
+there is no clear gap, as there was in the test files: 61 at 0.8 to 0.95, 24 at 0.7 to 0.8 (kept), 30 at 0.45
+to 0.7 (4,542 restraints, left out). Those near the limit can be wrong either way. In 6KH8, chain A is
+kept (0.70) and chain B left out (0.63), with a `fit` of about 0.25 in both. 8BDV (1,881 restraints, 0.69)
+is the largest one just below it.
+More than half of the distances left out are two lists, of 7SUR and 7SUQ (18,026 of 33,939, placement 0.33).
+
+**"none".** About 160 of the 203 files have no restraints that a reader could find by their
+format: peak lists, shifts, order parameters, pseudocontact shifts, tables made by hand. (By patterns for each format, not read one
+by one.) The other 45 or so do have some, and the parser gets nothing from them:
+
+- AMBER files with only atom numbers: 2LO6, 2LVM, 2LY2, 2MWO, 2MWP, 5TBN, 5VX7, 5VZM. The numbers mean
+  nothing without the topology file, so these can't be converted (5TBN, 5VX7 and 5VZM have
+  coordinates pasted in that might serve). 7K1Q: the same with GROMACS.
+- One syntax error, and the whole file is refused: 2M3T, 2MA2, 5LMY, 7BFS, 7Q48, 7Q6L, 7QA2, 7SHX, 8ONG.
+- AMBER files that went through a spreadsheet, with tabs and quotes (`iat= "968," "-1,"`): 5HOU, 5HP0, 5HPD.
+- Typographic quotes (`segid “A”`): 6ZDB, 7R68.
+- Others: 2MP0, 2N18, 2MVZ, 6BUT, 6O7G, 5A4H, 5AHT, 7RPM (Rosetta), ...
+
+The spreadsheet and quote ones could be cleaned before the parser, as `comment_stray_text` does: five
+entries. Not done.
+
+**"failed".** 5OEO was our mistake (some items of the parser's report are plain texts; fixed 2026-12-23,
+and it gives 1,976 distances). 4A52 crashes the parser. 7F7N takes more than the 30 minutes allowed.
+
 ## Known problems of the parser, and what we do about them
 
 Check each when the parser is updated; one that is fixed lets us remove something.
@@ -103,6 +153,8 @@ Check each when the parser is updated; one that is fixed lets us remove somethin
 | Residues put on the wrong chain or number | 2MGZ, 7QDE, 7ZAP, parts of 7ZEW and 7ZEX | left out | nothing: `check` stays |
 | Setup files pasted in with the restraints: CYANA's (2IHX), HADDOCK's (2MKN) | 2IHX, 2MKN | not converted | nothing |
 | Ambiguous docking restraints get every combination of atoms, up to 15,000 rows for one | 2KH9 | kept as they are | nothing |
+| Crashes: "The list must have the same number of elements as the number of tags" | 4A52 | recorded | nothing |
+| Doesn't finish in 30 minutes | 7F7N | stopped, recorded | nothing |
 | Some restraints can't be placed | most; 14 % of 2MFC's distances | counted (`n_not_placed`) | nothing |
 
 As far as we know, none of these had been reported to the author when this was written. The first is the clearest to report.
@@ -137,14 +189,14 @@ The newer version on GitHub (5.5.1, 2026-12-18) was tried on eight of the proble
    `convert-mr` converts every file again, because the version changed; files that come out the
    same are not written again, so the ingest processes only the entries that changed.
 
-To see what a new version did to all ~980: run it with `--summary` before and after, and `--compare`.
+To see what a new version did to all of them: run it with `--summary` before and after, and `--compare`.
 
 ## Open questions
 
 - **Is wwPDB about to release these itself?** The changelog's entry of 2026-10-16 is for "NMR data
   remediation Phase 3", which looks like these very entries. If so, they will appear in `nmr_data` and
   this step runs out of work by itself: each one that does is dropped here. To ask: Masashi Yokochi.
-- The step has run on 54 files, protein-RNA complexes but for one with DNA (1L1M), not yet on all ~980. After the first full run, look at `SELECT status, count(*) FROM mr_conversions GROUP BY 1`, at the groups
-  left out, and at groups kept with a low `fit`. Then adjust `PARAMETERS` if need be.
+- The groups near the limit (above): has anyone a better way to tell them than one number? Changing `PARAMETERS`
+  converts every file again.
 - Entries deposited without hydrogens have their restraints left out ("cannot be checked"), although the
   ingest could measure them with Reduce's hydrogens.

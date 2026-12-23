@@ -1,5 +1,5 @@
-""" reboxitory convert-mr: converts the original restraint files of NMR entries that have no other,
-so that the restraint tables (stages/restraints.py) can have them. TODO.md: L; MR_CONVERSION.md: how it
+""" reboxitory convert-mr: converts the original restraint files of NMR entries that have no other
+restraints, so that the restraint tables (stages/restraints.py) can have them. TODO.md: L; MR_CONVERSION.md: how it
 was tested, the parser's known problems, and what to do when the parser is updated.
 
 The original files (<id>.mr.gz, in nmr_restraints/ of the archive) are in each program's own format,
@@ -7,7 +7,8 @@ often several in one file. wwpdb.utils.nmr, the parser behind wwPDB's OneDep and
 them and matches their atoms to the coordinates; mr_worker.py runs it, in a process of its own. Around
 it, this module:
 
-  1. finds the entries with an original file and neither an nmr_data nor an nmr_restraints_v2 file;
+  1. finds the entries with an original file and neither an nmr_data nor an nmr_restraints_v2 file,
+     or only one without restraints in it (restraints.has_restraints);
   2. runs the parser; if nothing comes out of an AMBER file, once more with the stray text between
      its &rst blocks commented out (comment_stray_text);
   3. corrects one atom name (correct_atom_names), and drops the restraints that aren't data
@@ -341,8 +342,9 @@ def _problems(work: Path) -> dict:
         for kind, items in (report.get(level) or {}).items():
             if not isinstance(items, list):
                 continue
-            # Several messages in one description, a line each
-            lines = [line for item in items for line in str(item.get('description')).split('\n') if line.strip()]
+            # Several messages in one description, a line each. A few items are only the text
+            texts = [str(item.get('description') if isinstance(item, dict) else item) for item in items]
+            lines = [line for text in texts for line in text.split('\n') if line.strip()]
             counts[kind] += len(lines)
             examples += ['%s: %s' % (kind, line[:300]) for line in lines[:3]]
     return {'counts': dict(counts), 'examples': examples[:EXAMPLES]}
@@ -429,8 +431,9 @@ def parser_version(python: str) -> str:
     return version
 
 
-def candidates(archive: Archive) -> dict[str, Path]:
-    """ {PDB ID: original restraint file} of the entries with no other restraint file. """
+def candidates(archive: Archive) -> dict[str, tuple]:
+    """ {PDB ID: (original restraint file, wwPDB's file or None)} of the entries with no other restraints:
+    without a file of wwPDB's, or with one that has none in it. """
 
     found = {}
     directory = restraints.original_dir(archive)
@@ -442,8 +445,14 @@ def candidates(archive: Archive) -> dict[str, Path]:
             pdb_id = normalize_pdb_id(path.name[:-len('.mr.gz')])
         except ValueError:
             continue
-        if archive.entry_path(pdb_id) and not restraints.sources(archive, pdb_id, converted=False):
-            found[pdb_id] = path
+        if archive.entry_path(pdb_id):
+            found[pdb_id] = (path, restraints.wwpdb_file(archive, pdb_id))
+    others = [pdb_id for pdb_id, (_, other) in found.items() if other]
+    with concurrent.futures.ProcessPoolExecutor(max_workers=archive.settings.workers) as pool:
+        for pdb_id, has in zip(others, pool.map(restraints.has_restraints, [found[pdb_id][1] for pdb_id in others],
+                                                chunksize=32)):
+            if has:
+                del found[pdb_id]
     return found
 
 
@@ -465,10 +474,13 @@ def read_records(directory: Path) -> list[dict]:
     return records
 
 
-def _key(version: str, mr_file: Path, cif_file: Path) -> dict:
+def _key(version: str, mr_file: Path, cif_file: Path, replaces: Optional[Path] = None) -> dict:
+    """ replaces: wwPDB's file, if it has no restraints. restraints.sources looks for it here. """
+
     stamp = lambda path: [path.stat().st_size, int(path.stat().st_mtime)]
-    return {'parser_version': version, 'converter_version': CONVERTER_VERSION, 'parameters': PARAMETERS,
-            'mr_file': stamp(mr_file), 'cif_file': stamp(cif_file)}
+    key = {'parser_version': version, 'converter_version': CONVERTER_VERSION, 'parameters': PARAMETERS,
+           'mr_file': stamp(mr_file), 'cif_file': stamp(cif_file)}
+    return key | {'replaces': restraints.file_stamp(replaces)} if replaces else key
 
 
 def _component_ids(cif_file: str) -> set:
@@ -563,11 +575,11 @@ def convert_all(settings: Settings, pdb_ids: Optional[list] = None, force: bool 
         files = candidates(archive)
         if not files:
             # Something is wrong with the archive: not a reason to remove what is converted
-            raise RuntimeError('No original restraint file in %s of an entry without another one'
+            raise RuntimeError('No original restraint file in %s of an entry without other restraints'
                                % restraints.original_dir(archive))
         for record in settings.mr_converted.glob('??/*.json') if settings.mr_converted.is_dir() else []:
             if record.stem.upper() not in files:
-                # It has got another file, or left the archive
+                # wwPDB has its restraints now, or it left the archive
                 for path in output_paths(settings, record.stem):
                     path.unlink(missing_ok=True)
     else:
@@ -575,17 +587,17 @@ def convert_all(settings: Settings, pdb_ids: Optional[list] = None, force: bool 
         for pdb_id in map(normalize_pdb_id, pdb_ids):
             path = restraints.original_dir(archive) / pdb_id[1:3].lower() / ('%s.mr.gz' % pdb_id.lower())
             if path.exists() and archive.entry_path(pdb_id):
-                files[pdb_id] = path
+                files[pdb_id] = (path, None)
             else:
                 logger.warning('%s: no original restraint file, or no mmCIF file, in the archive', pdb_id)
     files = dict(list(files.items())[:limit])
 
     records, jobs = [], []
     components, scratch = settings.cache_dir / 'mr-components', settings.cache_dir / 'mr-work'
-    for pdb_id, mr_file in files.items():
+    for pdb_id, (mr_file, replaces) in files.items():
         cif_file = archive.entry_path(pdb_id)
         converted, record_file = output_paths(settings, pdb_id)
-        key = _key(version, mr_file, cif_file)
+        key = _key(version, mr_file, cif_file, replaces)
         if not force and record_file.exists():
             try:
                 record = json.loads(record_file.read_text())

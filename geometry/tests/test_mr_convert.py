@@ -228,6 +228,66 @@ def test_convert_and_ingest(settings, monkeypatch):
     assert not converted.exists() and not record_file.exists()
 
 
+def _error_file() -> bytes:
+    """ An nmr_restraints_v2 file whose conversion failed: a restraint list with only errors. """
+
+    return gzip.compress(b"""data_1l2y
+save_distances
+   _Gen_dist_constraint_list.Sf_category  general_distance_constraints
+   _Gen_dist_constraint_list.ID           1
+   loop_
+      _Gen_dist_constraint_conv_err.ID
+      _Gen_dist_constraint_conv_err.Conv_error_note
+     1 "Not handling restraint 1"
+   stop_
+save_
+""")
+
+
+@pytest.mark.parametrize('content', [_error_file(), gzip.compress(b''), b'', b'not gzip', _error_file()[:60]])
+def test_has_no_restraints(tmp_path, content):
+    path = tmp_path / '1l2y_mr.str.gz'
+    path.write_bytes(content)
+    assert not restraints.has_restraints(path)
+    [row] = restraints.restraint_rows('1L2Y', path, None)['restraint_lists']
+    assert row['kind'] is None and row['error']
+
+
+def test_has_restraints(tmp_path):
+    for path in FIXTURES.glob('*.str.gz'):
+        assert restraints.has_restraints(path) == any(
+            row['kind'] for row in restraints.restraint_rows(
+                path.name[:4].upper(), path, _structure(CIF))['restraint_lists']), path
+    # A tag across two of the pieces it is read in
+    path = tmp_path / 'long.str.gz'
+    path.write_bytes(gzip.compress(b'#' * ((1 << 18) - 10) + b'\n   _RDC_constraint.ID\n'))
+    assert restraints.has_restraints(path)
+    with pytest.raises(OSError):  # The disk's problem: not a file without restraints
+        restraints.has_restraints(tmp_path / 'missing.str.gz')
+
+
+def test_replaces_failed_conversion(settings):
+    """ An entry whose file from wwPDB has no restraints is converted, and ours is used until wwPDB's changes. """
+
+    archive = Archive(settings)
+    theirs = archive.mmcif_dir.parent / 'nmr_restraints_v2' / 'l2' / '1l2y_mr.str.gz'
+    theirs.parent.mkdir(parents=True)
+    theirs.write_bytes(_error_file())
+    assert restraints.sources(archive, '1L2Y') == [theirs]
+    [record] = mr_convert.convert_all(settings)
+    converted, _ = mr_convert.output_paths(settings, '1L2Y')
+    assert record['status'] == 'converted' and record['key']['replaces'] == restraints.file_stamp(theirs)
+    assert restraints.sources(archive, '1L2Y') == [converted]
+    assert mr_convert.convert_all(settings) == [record]
+
+    # wwPDB's newer file is used at once, before convert-mr has run again
+    better = archive.mmcif_dir.parent / 'nmr_data' / 'l2' / '1l2y_nmr-data.str.gz'
+    better.parent.mkdir(parents=True)
+    shutil.copy(FIXTURES / '1l2y_nmr-data.str.gz', better)
+    assert restraints.sources(archive, '1L2Y') == [better]
+    assert mr_convert.candidates(archive) == {}
+
+
 def test_archive_without_originals(settings):
     """ A missing directory (not mirrored, not mounted) is an error, and removes nothing. """
 
@@ -260,6 +320,16 @@ def test_attempts(settings, text, status, message, attempts):
     assert mr_convert.output_paths(settings, '1L2Y')[0].exists() == (status == 'converted')
 
 
+def test_problems(tmp_path):
+    """ The parser's report: items are records, or now and then only a text (1PJF, 5OEO). """
+
+    assert mr_convert._problems(tmp_path) == {'counts': {}, 'examples': []}
+    (tmp_path / 'log.json').write_text(json.dumps({
+        'error': {'total': 3, 'format_issue': [{'description': 'one\ntwo\n'}, 'three']}, 'warning': None}))
+    assert mr_convert._problems(tmp_path) == {
+        'counts': {'format_issue': 3}, 'examples': ['format_issue: one', 'format_issue: two', 'format_issue: three']}
+
+
 def test_no_parser(settings):
     settings.mr_python = '/nonexistent/python'
     with pytest.raises(RuntimeError, match='requirements-mr.txt'):
@@ -269,15 +339,18 @@ def test_no_parser(settings):
 def test_release_step(settings, tmp_path):
     [record] = mr_convert.convert_all(settings)
     tables = {}
-    for name, results, source in (('used', {'1L2Y': {'status': 'ok'}}, 'mr_converted'),
-                                  ('other file', {'1L2Y': {'status': 'ok'}}, 'nmr_data'), ('not in the release', {}, None)):
+    ok = {'1L2Y': {'status': 'ok'}}
+    for name, results, source, kind in (('used', ok, 'mr_converted', 'distance'), ('other file', ok, 'nmr_data', 'distance'),
+                                        ('other file without restraints', ok, 'nmr_data', None),
+                                        ('not in the release', {}, None, None)):
         con = duckdb.connect()
-        con.execute('CREATE TABLE restraint_lists (pdb_id VARCHAR, source VARCHAR)')
+        con.execute('CREATE TABLE restraint_lists (pdb_id VARCHAR, source VARCHAR, kind VARCHAR)')
         if source:
-            con.execute('INSERT INTO restraint_lists VALUES (?, ?)', ['1L2Y', source])
+            con.execute('INSERT INTO restraint_lists VALUES (?, ?, ?)', ['1L2Y', source, kind])
         mr_conversions.run(ReleaseContext(con=con, settings=settings, results=results, bmrb=None, building=tmp_path))
         tables[name] = [con.execute('SELECT * FROM %s' % table).fetchall() for table in mr_conversions.TABLES]
     assert tables['other file'] == tables['not in the release'] == [[], []]
+    assert tables['other file without restraints'] == tables['used']
     [[conversion], [group]] = tables['used']
     assert conversion[:7] == ('1L2Y', 'converted', None, 169, 0, 0, 2)
     assert group[:7] == ('1L2Y', 'distance', 1, 'NOE', '1l2y.mr', ['A'], 169) and group[10:] == (True, None)

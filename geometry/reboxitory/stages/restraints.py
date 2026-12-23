@@ -13,15 +13,15 @@ see TODO.md H for what is in each and how many entries have them):
   nmr_restraints_v2/<mid>/<id>_mr.str.gz       the older remediated restraint files (NMR Restraints
                                                Grid pipeline; Doreleijers et al. (2009) J Biomol NMR
                                                45:389), for entries up to about 2020.
-  mr_converted/<mid>/<id>_mr-converted.str.gz  for about 980 entries with neither, what "reboxitory
+  mr_converted/<mid>/<id>_mr-converted.str.gz  for about 1,100 entries with neither, or with
+                                               one that has no restraints in it, what "reboxitory
                                                convert-mr" (mr_convert.py) made of the original file
                                                in the depositor's program's format, if it was run:
                                                not curated, and only what the models satisfy.
 
 Settings.nmr_data and Settings.nmr_restraints_v2 (REBOXITORY_NMR_DATA, REBOXITORY_NMR_RESTRAINTS_V2)
 point at the archive's; by default they are beside the divided mmCIF directory. Settings.mr_converted
-is <data_dir>/mr-converted. Each entry reads one file,
-the first found, and that file joins the entry's work cache key (EntryStage.sources).
+is <data_dir>/mr-converted. Each entry reads one file (sources), and that file joins the entry's work cache key (EntryStage.sources).
 
 Mapping. Both formats name residues by entity assembly and Comp_index_ID; the assembly saveframe's
 _Entity_assembly loop gives each entity assembly's Asym_ID, which is the mmCIF label_asym_id, and
@@ -54,9 +54,11 @@ Reduce ran (coordinates = "reduce"); without Reduce its hydrogens stay unmapped.
 """
 
 import gzip
+import json
 import logging
 import math
 import re
+import zlib
 from pathlib import Path
 from typing import Optional
 
@@ -80,7 +82,7 @@ SOURCES = (
     ('nmr_data', 'nmr_data', '%s_nmr-data.str.gz', 'nmr_data'),
     ('nmr_restraints_v2', 'nmr_restraints_v2', '%s_mr.str.gz', 'nmr_restraints_v2'),
     # Not the archive's: made from its original files by "reboxitory convert-mr" (mr_convert.py), which
-    #  only does the entries without the two above
+    #  only does the entries without the two above, or where those have no restraints
     ('mr_converted', 'mr_converted', '%s_mr-converted.str.gz', 'mr_converted'),
 )
 
@@ -318,18 +320,65 @@ def original_dir(archive) -> Path:
     return archive.root / configured if configured else archive.mmcif_dir.parent / 'nmr_restraints'
 
 
-def sources(archive, pdb_id: str, converted: bool = True) -> list[Path]:
-    """ The entry's restraint file: the first of nmr_data, nmr_restraints_v2 and (unless converted is
-    False) mr_converted that has one. """
+def wwpdb_file(archive, pdb_id: str) -> Optional[Path]:
+    """ The entry's restraint file converted by wwPDB: nmr_data's, or else nmr_restraints_v2's. """
 
     lower = pdb_id.lower()
     for directory, pattern, label in restraint_dirs(archive):
-        if label == 'mr_converted' and not converted:
-            continue
         path = directory / lower[1:3] / (pattern % lower)
-        if path.is_file():
-            return [path]
-    return []
+        if label != 'mr_converted' and path.is_file():
+            return path
+    return None
+
+
+# A tag of the loops that hold restraints (KINDS)
+_RESTRAINT_TAG = re.compile(rb'^[ \t]*_(?:Gen_dist|Torsion_angle|RDC)_constraint\.', re.M | re.I)
+
+
+def has_restraints(path: Path) -> bool:
+    """ Whether a restraint file has any restraints that restraint_rows could read, without parsing it.
+    About 250 of wwPDB's have none: most are nmr_restraints_v2 files whose conversion failed, with only a
+    list of errors in them, and some are empty. """
+
+    tail = b''
+    try:
+        with gzip.open(path) as handle:
+            while chunk := handle.read(1 << 18):
+                if _RESTRAINT_TAG.search(tail + chunk):
+                    return True
+                tail = chunk[-100:]
+    except (gzip.BadGzipFile, EOFError, zlib.error):  # Any other error is the disk's, not the file's
+        pass
+    return False
+
+
+def file_stamp(path: Path) -> list:
+    stat = path.stat()
+    return [path.name, stat.st_size, int(stat.st_mtime)]
+
+
+def _replaces(converted: Path, original: Path) -> bool:
+    """ Whether our converted file was made because wwPDB's, as it is now, has no restraints: its record
+    says which file that was. """
+
+    try:
+        record = json.loads((converted.parent / ('%s.json' % converted.name.split('_')[0])).read_text())
+        return record['key'].get('replaces') == file_stamp(original)
+    except (OSError, ValueError, KeyError):
+        return False
+
+
+def sources(archive, pdb_id: str) -> list[Path]:
+    """ The entry's restraint file: wwPDB's, or ours (mr_converted) if there is none, or none with
+    restraints. """
+
+    lower = pdb_id.lower()
+    original = wwpdb_file(archive, pdb_id)
+    directory, pattern = next(found[:2] for found in restraint_dirs(archive) if found[2] == 'mr_converted')
+    converted = directory / lower[1:3] / (pattern % lower)
+    if converted.is_file() and (original is None or _replaces(converted, original)):
+        return [converted]
+    return [original] if original else []
 
 
 def source_label(path: Path) -> str:

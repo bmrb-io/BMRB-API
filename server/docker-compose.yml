@@ -125,7 +125,7 @@ services:
     #  than the socket directory
     network_mode: host
 
-  # Converts the original restraint files (.mr) of the NMR entries that have no other, for the next ingest
+  # Converts the original restraint files (.mr) of the NMR entries that have no other restraints, for the next ingest
   #  (../geometry/MR_CONVERSION.md). Only new and changed files are converted. Run it before the ingest:
   #    docker compose run --rm geometry-convert-mr
   geometry-convert-mr:

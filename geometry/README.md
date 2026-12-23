@@ -99,7 +99,7 @@ about 0.5 GB (about 9,900 entries). Without them, the restraint tables are empty
 `divided/mmCIF` (an absolute path, or one relative to `PDB_ARCHIVE`).
 
 About 980 NMR entries have neither, only the file their authors deposited, in their program's own
-format. To have those restraints too, mirror `nmr_restraints` the same way (about 11,500 files), and
+format, and for at least 250 more wwPDB's file has no restraints in it. To have those restraints too, mirror `nmr_restraints` the same way (about 11,500 files), and
 convert the files before the ingest:
 
 ```sh
@@ -293,8 +293,8 @@ deposited.
 entry that has a restraint file in the archive: wwPDB's NMR data file (`nmr_data/<mid>/<id>_nmr-data.str.gz`, NMR-STAR; every
 deposition since about 2020 and part of the older ones) or else the older remediated restraint
 file (`nmr_restraints_v2/<mid>/<id>_mr.str.gz`; entries up to about 2020). Of the 14,971 NMR
-entries (December 2026), about 11,300 have one or the other. For about 980 more there is only the
-original file, in the depositor's program's format, which `reboxitory convert-mr` converts
+entries (December 2026), about 11,300 have one or the other. For about 980 more, and some 250 whose file from
+wwPDB has no restraints in it, there is only the original file, in the depositor's program's format, which `reboxitory convert-mr` converts
 (`source` = `mr_converted`; [MR_CONVERSION.md](MR_CONVERSION.md)): automatically, with the parser
 behind wwPDB's OneDep, and keeping only the restraints that the deposited models satisfy.
 `mr_conversions` has a row for each file tried, and `mr_conversion_groups` the check. One row is an atom pair: an

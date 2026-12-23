@@ -66,7 +66,7 @@ Principles:
 | H | NMR restraints | `geometry-h-restraints` | done, merged (untested on the server mirror); torsion angles and RDCs added on `geometry` |
 | I | Deposited protonation states | `geometry-di-sidechains` | done, merged (untested with Reduce) |
 | J | MCP and `/beta` REST endpoints, documentation | `geometry-j-beta-api` | done, merged |
-| L | Nucleic acids, protein-RNA complexes | `v2` | done (2026-12-23), next full ingest needed; `convert-mr` needs its first run on the server |
+| L | Nucleic acids, protein-RNA complexes | `v2` | done (2026-12-23), in release 20261223T193218Z; run `convert-mr` and the ingest once more, for the entries whose wwPDB file has no restraints |
 | K | Integration, deployment, first full ingest | `geometry` | all merged, PIPELINE_VERSION 5 (hydrogens on bonded N, 2026-12-21: every entry is reprocessed at the next ingest); first `--all` run superseded by later changes (restraints 185c55e, proton_terms' E^2 column and Markley pseudo-atoms after it); next: redeploy and run it again (every entry reprocessed) |
 
 ### Resume here (2026-12-10)
@@ -742,7 +742,8 @@ Of those, 4,704 (31 %) have `nmr_data`; 11,286 (75 %) have `nmr_data` or `nmr_re
 
 - Source preference per entry: `nmr_data` if present, else `nmr_restraints_v2`; one file per
   entry, which is the entry's `EntryStage.sources`. Since 2026-12-23 a third, `mr_converted`: our
-  conversions of the original `.mr` files, made only for entries with neither (L).
+  conversions of the original `.mr` files, made only for entries with neither, or whose file has no
+  restraints in it (L).
   The user decided (2026-12-10) that the server's mirror includes both directories.
 - Mapping: `_Entity_assembly.Asym_ID` = label_asym_id, `Comp_index_ID` = label_seq_id (verified on
   36 entries, both formats; 2l21's Comp_index 22 is auth 1906). A residue is mapped only if the
@@ -1288,10 +1289,8 @@ private socket and port also avoids colliding with other agents' pg-tmp on /tmp:
 
 ## L. Nucleic acids, protein-RNA complexes
 
-**Status:** done on `v2` (2026-12-23), but for the open boxes below. `convert-mr` (original `.mr` files) has
-run on 54 test files, not yet on the server. `stages/nucleic.py` and `stages/nucleic_shifts.py` are enabled
-and tested; they need the next full ingest (due anyway for PIPELINE_VERSION 5) before their tables are in a
-release.
+**Status:** done on `v2` (2026-12-23), but for the open boxes below. The full ingest and the first run of
+`convert-mr` are in release 20261223T193218Z.
 
 From a review of a session in which an agent couldn't answer three questions about protein-RNA complexes
 through the MCP server, and downloaded files instead: base stacking in every NMR model, shift
@@ -1330,9 +1329,11 @@ perturbations on binding, and the restraints that are protein-RNA hydrogen bonds
       structures (with an exact BMRB link) that have no distance lists: wwPDB validation reports have
       no restraint section for any of them; BMRB's FTP copies have none; the NMR Restraints Grid
       (wattos) has a converted block for one (2MKK).
-- [ ] First run of `convert-mr` on the server: needs `divided/nmr_restraints` in the mirror and the
-      `bmrb-geometry-mr` image (not built here: no Docker; the pinned packages were installed and run on
-      Python 3.12 and 3.14). Then check what MR_CONVERSION.md lists under "Open questions".
+- [x] First run of `convert-mr` on the server (2026-12-23): 636 entries gained restraints. Results in
+      MR_CONVERSION.md.
+- [ ] Second run: at least 246 entries were passed over because wwPDB has a file for them, though with no
+      restraints in it (fixed after the first run; about half of a sample gave restraints). Delete the record of 5OEO
+      (`mr-converted/oe/5oeo.json`) first: it failed by a mistake of ours, and failures are not tried again.
 - [ ] Ask the parser's author whether wwPDB is about to release these files, and report the problems in
       MR_CONVERSION.md, first RNA `H2''`.
 - [ ] `torsion_restraints` from wwPDB's own `nmr_data` files have AMBER's automatic chirality restraints

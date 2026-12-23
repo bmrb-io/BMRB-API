@@ -167,7 +167,7 @@ def main(argv=None) -> int:
     ingest.add_argument('--keep-releases', type=int, help='Old releases to keep (default: 3).')
 
     convert = sub.add_parser('convert-mr', help='Convert the original restraint files (.mr) of the NMR entries that '
-                                                'have no other, for the next ingest (needs wwpdb.utils.nmr).')
+                                                'have no other restraints, for the next ingest (needs wwpdb.utils.nmr).')
     convert.add_argument('--ids', metavar='FILE', help='Only these PDB IDs (a list, or the entries of a --summary '
                                                        'file), whatever other files they have; needs --output.')
     convert.add_argument('--output', metavar='DIRECTORY',

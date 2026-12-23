@@ -22,8 +22,8 @@ ENABLED = True
 TABLES = {
     'mr_conversions': {
         'description': 'One row per original restraint file (.mr, in the format of the depositor\'s program) that was '
-                       'converted for this database, or tried: those of the entries with no restraint file of '
-                       'wwPDB\'s own conversion (nmr_data, nmr_restraints_v2). The restraints are in '
+                       'converted for this database, or tried: those of the entries with no restraints in a '
+                       'file of wwPDB\'s own conversion (nmr_data, nmr_restraints_v2). The restraints are in '
                        'distance_restraints, torsion_restraints and rdc_restraints, with source "mr_converted". '
                        'Converted automatically by wwpdb.utils.nmr, the parser behind wwPDB\'s OneDep, and not '
                        'curated: only restraints that the deposited models satisfy are kept '
@@ -109,13 +109,14 @@ def rows(records: list) -> dict:
 
 def run(context) -> None:
     """ context: stages.ReleaseContext. Only the records of entries whose converted file is what the
-    restraint tables were made from, or that have no restraints at all. """
+    restraint tables were made from, or that have no restraints at all (of wwPDB's file, only the row
+    with a null kind). """
 
     from reboxitory.mr_convert import read_records
 
     con = context.con
     other = {pdb_id for pdb_id, in con.execute(
-        "SELECT DISTINCT pdb_id FROM restraint_lists WHERE source <> 'mr_converted'").fetchall()}
+        "SELECT DISTINCT pdb_id FROM restraint_lists WHERE source <> 'mr_converted' AND kind IS NOT NULL").fetchall()}
     records = [record for record in read_records(context.settings.mr_converted)
                if record['pdb_id'] not in other and context.results.get(record['pdb_id'], {}).get('status') == 'ok']
     for name, data in rows(records).items():
