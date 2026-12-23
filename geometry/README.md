@@ -296,6 +296,36 @@ vector between the two atoms in that model's frame: fitting an alignment tensor 
 user. Entries deposited without hydrogens get Reduce's. A new or changed
 restraint file has its entry processed again.
 
+Restraint lists are labelled by their depositors (`restraint_lists.constraint_type`), and hydrogen
+bonds are often in lists labelled "NOE" or "general distance", so it is safer to find them by their
+atoms. A restraint counts here when each of its rows pairs an N, O or S with another or with a
+hydrogen, and its upper bound is at most 3.6 Å. The limit on alternatives leaves out ambiguous docking
+restraints (HADDOCK), which pair every atom of a residue with every atom of an interface under an
+upper bound of 2 Å. For the hydrogen bonds between protein and RNA or DNA:
+
+```sql
+SELECT r.pdb_id, l.constraint_type, r.list_id, r.restraint_id, r.atoms, r.upper_bound, r.closest
+FROM (
+  SELECT d.pdb_id, d.list_id, d.restraint_id, max(d.upper) AS upper_bound, min(d.d_mean) AS closest,
+         list(concat_ws(' ', d.p1_comp_id, d.p1_auth_seq_id, d.p1_atom_id, '-', d.p2_comp_id, d.p2_auth_seq_id,
+                        d.p2_atom_id)) AS atoms
+  FROM distance_restraints AS d
+  WHERE d.p1_label_asym_id IS NOT NULL AND d.p2_label_asym_id IS NOT NULL
+    AND d.p1_label_seq_id IS NOT NULL AND d.p2_label_seq_id IS NOT NULL
+  GROUP BY ALL
+  HAVING count(*) <= 10 AND max(d.upper) <= 3.6
+     AND bool_and(regexp_matches(d.p1_atom_id, '^[HNOS]') AND regexp_matches(d.p2_atom_id, '^[HNOS]')
+                  AND NOT (d.p1_atom_id LIKE 'H%' AND d.p2_atom_id LIKE 'H%'))
+     AND bool_and((d.pdb_id, d.p1_label_asym_id) IN (SELECT (pdb_id, label_asym_id) FROM nucleic_chains)
+               <> (d.pdb_id, d.p2_label_asym_id) IN (SELECT (pdb_id, label_asym_id) FROM nucleic_chains))
+) AS r
+JOIN restraint_lists AS l ON l.pdb_id = r.pdb_id AND l.list_id = r.list_id AND l.kind = 'distance'
+ORDER BY ALL
+```
+
+In the December 2026 data these criteria find about 240 restraints in some 30 structures, a quarter of
+them outside lists labelled "hydrogen bond".
+
 ### Interactions
 
 `interactions` has one row per interaction found by geometry in model 1 between a protein atom in

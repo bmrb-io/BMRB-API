@@ -90,11 +90,13 @@ The structure geometry tools read tables computed from PDB structures, with hydr
   geometry, with published calibrations that turn them into ppm;
 - NMR ensembles: per-residue spread, order parameters of the deposited models, comparisons with
   crystal structures of the same protein;
+- RNA and DNA, alone or with protein: base stacking (on bases, aromatic side chains and Arg) and
+  hydrogen bonds, in every model;
 - NMR restraints (distances, torsion angles, RDCs) measured in every model.
 
 The same database holds BMRB's protein chemical shifts with their conditions, random-coil and
-statistical reference shifts, the Random Coil Index, and maps from BMRB entities and residues to PDB
-chains and residues, so a shift can be joined to the geometry around its atom in one SQL query.
+statistical reference shifts, the Random Coil Index, BMRB's RNA and DNA shifts (without reference
+values), and maps from BMRB entities and residues to PDB chains and residues, so a shift can be joined to the geometry around its atom in one SQL query.
 
 These are building blocks, not predictions: the tables store geometry and generous candidate lists,
 and the criteria, calibrations and choice of structures are the caller's. What is and isn't modelled,

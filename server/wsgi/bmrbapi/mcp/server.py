@@ -113,7 +113,9 @@ set of PDB chains; query_structure_geometry for anything else, as one SQL query 
 of interactions, side chains, protonation, ring-current and electric-field shift terms, NMR ensembles \
 and restraints. It also holds BMRB's protein shifts with their conditions, referencing offsets, \
 order parameters and random-coil values, mapped to PDB residues (bmrb_shifts_mapped), so a question \
-joining shifts to structure is one query. Call it without sql for the list of tables, then with \
+joining shifts to structure is one query. RNA, DNA and their complexes with proteins are in \
+nucleic_chains, base_stacking and nucleic_hbonds (every NMR model), with their shifts in \
+bmrb_nucleic_shifts_mapped. Call it without sql for the list of tables, then with \
 `tables` for what the columns of the ones you need mean.
 - The structure tables store measurements on loose cutoffs, not verdicts: what counts as a \
 hydrogen bond, "exposed" or "unusual" is a WHERE clause, so state the criteria used. Hydrogens \

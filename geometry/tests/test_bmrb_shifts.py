@@ -379,10 +379,11 @@ JOIN nucleic_hbonds AS h ON h.pdb_id = c.pdb_id AND h.a_label_asym_id = c.label_
 WHERE s.atom_id = 'H8' AND h.a_atom = 'N1' AND h.a_role = 'donor' AND h.distance <= 3.5 AND h.angle >= 120
 GROUP BY ALL""").fetchall()
     assert pair == [(7.8, 'U', 6, 'O2', 5)]
-    # The README's nucleic acid examples are valid queries
-    section = README.read_text().split('### Nucleic acids')[1].split('\n### ')[0]
-    examples = re.findall('```sql\n(.*?)```', section, re.DOTALL)
-    assert len(examples) >= 2
+    # The README's examples about nucleic acids are valid queries
+    sections = [README.read_text().split('\n### %s\n' % title)[1].split('\n### ')[0]
+                for title in ('Nucleic acids', 'NMR restraints')]
+    examples = re.findall('```sql\n(.*?)```', ''.join(sections), re.DOTALL)
+    assert len(examples) == 3
     for example in examples:
         con.execute(example).fetchall()
     info = json.loads((path / 'release.json').read_text())['release_steps']['nucleic_shifts']

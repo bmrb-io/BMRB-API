@@ -66,7 +66,7 @@ Principles:
 | H | NMR restraints | `geometry-h-restraints` | done, merged (untested on the server mirror); torsion angles and RDCs added on `geometry` |
 | I | Deposited protonation states | `geometry-di-sidechains` | done, merged (untested with Reduce) |
 | J | MCP and `/beta` REST endpoints, documentation | `geometry-j-beta-api` | done, merged |
-| L | Nucleic acids, protein-RNA complexes | `v2` | in progress (2026-12-23) |
+| L | Nucleic acids, protein-RNA complexes | `v2` | done (2026-12-23), next full ingest needed; `.mr` files deferred |
 | K | Integration, deployment, first full ingest | `geometry` | all merged, PIPELINE_VERSION 5 (hydrogens on bonded N, 2026-12-21: every entry is reprocessed at the next ingest); first `--all` run superseded by later changes (restraints 185c55e, proton_terms' E^2 column and Markley pseudo-atoms after it); next: redeploy and run it again (every entry reprocessed) |
 
 ### Resume here (2026-12-10)
@@ -1287,7 +1287,7 @@ private socket and port also avoids colliding with other agents' pg-tmp on /tmp:
 
 ## L. Nucleic acids, protein-RNA complexes
 
-**Status:** in progress on `v2` (2026-12-23). `stages/nucleic.py` and `stages/nucleic_shifts.py` are enabled
+**Status:** done on `v2` (2026-12-23), but for what is deferred below. `stages/nucleic.py` and `stages/nucleic_shifts.py` are enabled
 and tested; they need the next full ingest (due anyway for PIPELINE_VERSION 5) before their tables are in a
 release.
 
@@ -1316,7 +1316,10 @@ perturbations on binding, and the restraints that are protein-RNA hydrogen bonds
       shorter sequence (our choice; the protein rule's ten identical residues would lose the short RNAs).
       Tested with a fixture, and the map on the RNAs of 13 real complexes (12 mapped right, 5-mers
       included; the BMRB entry of the other has no RNA entity). Not yet run on BMRB's whole database.
-- [ ] Descriptions: finding protein-RNA hydrogen bond restraints without relying on the list's label.
+- [x] Descriptions: the nucleic acid tables in the MCP server's instructions and tool description, and how to
+      find hydrogen bond restraints by their atoms instead of the list's label (README, NMR restraints).
+      Checked on release 20261221T181429Z: about 240 protein-RNA/DNA ones in some 30 structures. Ambiguous docking
+      restraints (2MRU, 7ACS, 6TPH, 2C06, 2MNA) look the same row by row, so the rule is over whole restraints.
 - [-] Original `.mr` files: deferred by the user (2026-12-23). What else was looked at for the 48 of 97
       NMR protein-RNA structures (with an exact BMRB link) that have no distance lists: wwPDB validation
       reports have no restraint section for any of them; BMRB's FTP copies have none; the NMR Restraints
@@ -1358,6 +1361,7 @@ branch (none of it deployed yet, and nothing yet run with Reduce or at full scal
 | 19 | Bases stacked on side chains or other bases, in how many NMR models | L | yes (`base_stacking`; next ingest) |
 | 20 | Protein-RNA hydrogen bonds in the models (and base pairs, RNA-only structures included) | L | yes (`nucleic_hbonds`; next ingest) |
 | 21 | Shift perturbations on complex formation | `compare_shifts` | yes, where the free form is in BMRB |
+| 22 | Restraints that are protein-RNA hydrogen bonds | `distance_restraints` | yes, for entries with a parsed restraint file |
 | R | Ring flips in slow exchange explained by ring currents? | `ring_protons` + E (calibrations) + F | yes (`proton_shift_terms`, three calibrations) |
 
 ## Decisions

@@ -117,6 +117,12 @@ TABLES = {
             'label_asym_id and label_seq_id (join residues, sidechains, ... on those); auth_* and atom are from the '
             'structure, the rest as the file gives it. A restraint is satisfied in a model when its combined '
             'distance is within [lower, upper]; either bound can be null (upper- or lower-bound-only lists). '
+            'Hydrogen bond restraints are often in lists labelled "NOE" or "general distance", so find them by their '
+            'atoms rather than by constraint_type: every row of the restraint pairs a donor or acceptor (N, O, S) '
+            'with another or with a hydrogen, and upper is at most about 3.6. Ask it of all the rows (GROUP BY '
+            'restraint, HAVING bool_and(...)) and limit their number (count(*) <= 10): ambiguous docking restraints '
+            '(HADDOCK) pair every atom of a residue with every atom of an interface, under an upper bound of 2 Å '
+            'that says nothing about any one pair. '
             'Entries without either file have no rows.'),
         'order': 'pdb_id, list_id, restraint_id, member_id',
         'columns': [
