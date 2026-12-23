@@ -10,6 +10,7 @@ are what its /mappings/bmrb/pdb/sequences endpoint returned for them.
 
 import json
 import os
+import re
 import shutil
 from pathlib import Path
 
@@ -26,6 +27,7 @@ from reboxitory.ingest import build_release, process_entries  # noqa: E402
 pytestmark = pytest.mark.skipif(not os.environ.get('PGHOST'), reason='PGHOST is not set')
 
 DATA = Path(__file__).parent / 'data'
+README = Path(__file__).parents[1] / 'README.md'
 DATABASE = 'reboxitory_test_shifts_%d' % os.getpid()
 
 CONVERT_TO_NUMERIC = '''
@@ -91,8 +93,9 @@ def _rows() -> dict:
         _shift('201', '1', 11, 4, 'PHE', 'CA', 'n/a'),  # not a number: left out
         # 201, list 2 (no linked experiments)
         _shift('201', '2', 1, 3, 'ILE', 'CA', '59.9'),
-        # 205: an RNA, left out
-        ('205', '1', '1', '1', '1', '1', 'G', "H1'", 'H', None, '5.8', None, '1', None),
+        # 205: an RNA, the 2KOC hairpin with a G before it, so numbered one higher; not in bmrb_shifts
+        _shift('205', '1', 1, 2, 'G', "H1'", '5.8'), _shift('205', '1', 2, 7, 'U', 'H6', '7.7'),
+        _shift('205', '1', 3, 10, 'G', 'H8', '7.8'),
         # 206: a disordered peptide with no structure, kept
         _shift('206', '1', 1, 1, 'SER', 'CA', '58.4'), _shift('206', '1', 2, 2, 'GLY', 'CA', '45.1'),
     ]
@@ -103,8 +106,8 @@ def _rows() -> dict:
                    ('206', '1', 'peptide', 'polypeptide(L)')],
         'Entity_poly_seq': [('201', '1', str(i), comp) for i, comp in enumerate(ubiquitin, 1)]
         + [('202', '1', '1', 'MET'), ('202', '1', '2', 'gln'), ('206', '1', '1', 'SER'), ('206', '1', '2', 'GLY'),
-           ('205', '1', '1', 'G')],
-        'Related_entries': [('202', 'PDB', '1ubq', 'Same protein'), ('202', 'PDB', '9XYZ', 'BMRB Entry Tracking System')],
+           *[('205', '1', str(i), comp) for i, comp in enumerate('GGGCACUUCGGUGCC', 1)]],
+        'Related_entries': [('205', 'PDB', '2KOC', 'The hairpin'), ('202', 'PDB', '1ubq', 'Same protein'), ('202', 'PDB', '9XYZ', 'BMRB Entry Tracking System')],
         'Entity_db_link': [
             ('201', '1', 'PDB', '1UBQ', 'yes', 'A', None, None, 'Ubiquitin'),
             ('201', '1', 'PDB', '3ABC', 'no', 'B', '98.0', '100', 'Ubiquitin fusion'),
@@ -173,6 +176,8 @@ def settings(tmp_path_factory):
         archive = root / 'archive' / 'mmCIF'
         (archive / 'ub').mkdir(parents=True)
         shutil.copy(DATA / '1UBQ.cif.gz', archive / 'ub' / '1ubq.cif.gz')
+        (archive / 'ko').mkdir()
+        shutil.copy(DATA / 'nucleic' / '2KOC.cif.gz', archive / 'ko' / '2koc.cif.gz')
         yield Settings(data_dir=root / 'data', archive=root / 'archive', bmrb_api_config=config)
     finally:
         with psycopg.connect(autocommit=True) as conn:
@@ -199,13 +204,14 @@ def test_links_as_the_api_gave_them(settings):
         ('202', None, '1UBQ', 'author', None),
         ('204', '1', '4LYZ', 'author', None),
         ('204', None, '4LYZ', 'author', None),
+        ('205', None, '2KOC', 'author', None),
     ]
     entities = {(e['entry_id'], e['entity_id']): e for e in document['entities']}
     # Protein entities of linked entries only (206 isn't linked, 203 only by BLAST), upper-cased
     assert set(entities) == {('201', '1'), ('202', '1')}
     assert entities[('202', '1')]['comp_ids'] == ['MET', 'GLN'] and entities[('202', '1')]['comp_index_ids'] == [1, 2]
     links = bmrb_db.read_links(settings)
-    assert links.pdb_ids() == ['1UBQ', '4LYZ'] and links.source.startswith('postgres://')
+    assert links.pdb_ids() == ['1UBQ', '4LYZ', '2KOC'] and links.source.startswith('postgres://')
 
 
 def test_read_only(settings):
@@ -352,6 +358,55 @@ ORDER BY 1""").fetchall()
     # Views aren't counted at release time (counting one runs its join)
     assert 'bmrb_shifts_mapped' not in info['counts'] and info['counts']['bmrb_shifts'] == 13
     assert con.execute('SELECT count(*) FROM bmrb_shifts_mapped').fetchone()[0] == 10 + 1  # 201's, one PDB entity
+
+
+def test_nucleic_shifts(release):
+    """ The RNA's shifts are in tables of their own, mapped to the RNA's PDB residues and what they touch. """
+
+    path, con = release
+    assert con.execute("SELECT count(*) FROM bmrb_shifts WHERE entry_id = '205'").fetchone()[0] == 0
+    assert con.execute("SELECT count(*) FROM bmrb_residue_map WHERE entry_id = '205'").fetchone()[0] == 0
+    rows = con.execute("""SELECT comp_index_id, comp_id, atom_id, value, pdb_id, label_seq_id, pdb_comp_id, identical,
+        match_types FROM bmrb_nucleic_shifts_mapped ORDER BY 1""").fetchall()
+    assert rows == [(2, 'G', "H1'", 5.8, '2KOC', 1, 'G', True, ['author']), (7, 'U', 'H6', 7.7, '2KOC', 6, 'U', True, ['author']),
+                    (10, 'G', 'H8', 7.8, '2KOC', 9, 'G', True, ['author'])]
+    # From a shift to the structure: G9 H8 (10 in BMRB), and the U it pairs with in the loop
+    pair = con.execute("""
+SELECT DISTINCT s.value, h.b_comp_id, h.b_auth_seq_id, h.b_atom, count(DISTINCT h.model)
+FROM bmrb_nucleic_shifts_mapped AS s
+JOIN nucleic_chains AS c ON c.pdb_id = s.pdb_id AND c.entity_id = s.pdb_entity_id
+JOIN nucleic_hbonds AS h ON h.pdb_id = c.pdb_id AND h.a_label_asym_id = c.label_asym_id AND h.a_label_seq_id = s.label_seq_id
+WHERE s.atom_id = 'H8' AND h.a_atom = 'N1' AND h.a_role = 'donor' AND h.distance <= 3.5 AND h.angle >= 120
+GROUP BY ALL""").fetchall()
+    assert pair == [(7.8, 'U', 6, 'O2', 5)]
+    # The README's nucleic acid examples are valid queries
+    section = README.read_text().split('### Nucleic acids')[1].split('\n### ')[0]
+    examples = re.findall('```sql\n(.*?)```', section, re.DOTALL)
+    assert len(examples) >= 2
+    for example in examples:
+        con.execute(example).fetchall()
+    info = json.loads((path / 'release.json').read_text())['release_steps']['nucleic_shifts']
+    assert (info['shifts'], info['entities'], info['entities_mapped']) == (3, 1, 1)
+
+
+def test_nucleic_residue_map():
+    from reboxitory.stages.nucleic_shifts import residue_map
+
+    links = [{'entry_id': '1', 'entity_id': None, 'pdb_id': '1ABC', 'match_type': 'exact'},
+             {'entry_id': '1', 'entity_id': '2', 'pdb_id': '1ABC', 'match_type': 'author'},
+             {'entry_id': '1', 'entity_id': None, 'pdb_id': '9ZZZ', 'match_type': 'exact'}]
+    strands = ['DC', 'DG', 'DT', 'DA', 'DG'], ['DC', 'DT', 'DA', 'DC', 'DG']
+    bmrb = {('1', str(n)): list(enumerate(strand, 1)) for n, strand in enumerate(strands, 1)}
+    rows = residue_map(links, bmrb, {'1ABC': {'3': strands[1], '4': strands[0], '5': strands[1], '6': ['DA'] * 5}})
+    # Each strand to its own, and to both where the PDB entry has it as two entities
+    assert {(r['entity_id'], r['pdb_entity_id']) for r in rows} == {('1', '4'), ('2', '3'), ('2', '5')}
+    assert all(r['identical'] and r['comp_index_id'] == r['label_seq_id'] and r['identity'] == 1 for r in rows)
+    assert {tuple(r['match_types']) for r in rows if r['entity_id'] == '2'} == {('exact', 'author')}
+    # A modified nucleotide counts as its parent; a different sequence isn't mapped
+    rows = residue_map(links[:1], {('1', '1'): list(enumerate(['G', 'PSU', 'C', 'A'], 1))},
+                       {'1ABC': {'1': ['G', 'U', 'C', 'A'], '2': ['C', 'C', 'C', 'C']}})
+    assert [(r['bmrb_comp_id'], r['pdb_comp_id'], r['identical']) for r in rows][1] == ('PSU', 'U', True)
+    assert {r['pdb_entity_id'] for r in rows} == {'1'}
 
 
 def test_reference_tables(release):

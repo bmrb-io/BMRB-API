@@ -1287,8 +1287,9 @@ private socket and port also avoids colliding with other agents' pg-tmp on /tmp:
 
 ## L. Nucleic acids, protein-RNA complexes
 
-**Status:** in progress on `v2` (2026-12-23). `stages/nucleic.py` is enabled and tested; it needs the
-next full ingest (due anyway for PIPELINE_VERSION 5) before its tables are in a release.
+**Status:** in progress on `v2` (2026-12-23). `stages/nucleic.py` and `stages/nucleic_shifts.py` are enabled
+and tested; they need the next full ingest (due anyway for PIPELINE_VERSION 5) before their tables are in a
+release.
 
 From a review of a session in which an agent couldn't answer three questions about protein-RNA complexes
 through the MCP server, and downloaded files instead: base stacking in every NMR model, shift
@@ -1309,7 +1310,12 @@ perturbations on binding, and the restraints that are protein-RNA hydrogen bonds
       of dN -0.63, dH +0.107 ppm between the lists), 17272/17273 (the "bound" H and N are all copies of the
       free ones) and HIV TAR RNA, 30788/17408. Only 22 of 99 protein-RNA complex entries have another entry
       with an identical protein sequence, so most complexes have no free form to compare with.
-- [ ] BMRB's RNA and DNA shifts, mapped to PDB residues.
+- [x] BMRB's RNA and DNA shifts (`stages/nucleic_shifts.py`, a release step): `bmrb_nucleic_shifts`,
+      `bmrb_nucleic_residue_map` and the view `bmrb_nucleic_shifts_mapped`. Not in `bmrb_shifts`, whose
+      consumers (PANAV, RCI, random coil, statistics) are for proteins. The match has to cover 80 % of the
+      shorter sequence (our choice; the protein rule's ten identical residues would lose the short RNAs).
+      Tested with a fixture, and the map on the RNAs of 13 real complexes (12 mapped right, 5-mers
+      included; the BMRB entry of the other has no RNA entity). Not yet run on BMRB's whole database.
 - [ ] Descriptions: finding protein-RNA hydrogen bond restraints without relying on the list's label.
 - [-] Original `.mr` files: deferred by the user (2026-12-23). What else was looked at for the 48 of 97
       NMR protein-RNA structures (with an exact BMRB link) that have no distance lists: wwPDB validation

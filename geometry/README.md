@@ -336,6 +336,23 @@ GROUP BY ALL ORDER BY models DESC
 Side a is always the nucleotide. Two nucleotides are listed from both sides (`WHERE NOT mirror`
 counts each pair once). Ligands, ions and water are not included.
 
+BMRB's RNA and DNA shifts are in `bmrb_nucleic_shifts`, apart from the protein ones (same columns; the
+conditions are in `bmrb_shift_lists`), and `bmrb_nucleic_residue_map` maps their residues to PDB residues,
+for exact and author links. An entity is mapped to the PDB entity it matches best, and only if at least 80 % of
+the residues of the shorter of the two are aligned to identical ones. `bmrb_nucleic_shifts_mapped` (a view)
+joins the two. The shifts of the base protons of nucleotides that a protein side chain stacks on in the first
+model:
+
+```sql
+SELECT DISTINCT s.entry_id, s.pdb_id, s.comp_id, s.label_seq_id, s.atom_id, s.value, b.b_comp_id, b.b_auth_seq_id
+FROM bmrb_nucleic_shifts_mapped AS s
+JOIN nucleic_chains AS c ON c.pdb_id = s.pdb_id AND c.entity_id = s.pdb_entity_id
+JOIN base_stacking AS b ON b.pdb_id = c.pdb_id AND b.a_label_asym_id = c.label_asym_id
+ AND b.a_label_seq_id = s.label_seq_id
+WHERE list_contains(s.match_types, 'exact') AND s.atom_id IN ('H2', 'H5', 'H6', 'H8') AND b.model = 1
+  AND b.b_kind = 'protein' AND b.distance <= 5.0 AND b.angle <= 30 AND b."offset" <= 2.5
+```
+
 ### Side chains, groups and protonation
 
 `groups` (model 1) gives each side-chain functional group its own solvent accessibility (heavy
@@ -662,6 +679,8 @@ hydrogens standing in for Reduce's.
 
 **BMRB shifts and reference values**
 
+- `bmrb_nucleic_shifts` has no counterpart of the protein tables' checks: no random-coil values,
+  statistics or referencing offsets for RNA and DNA.
 - `bmrb_shifts` holds every protein shift in BMRB: solution and solid-state, folded, denatured and
   disordered, paramagnetic, in micelles, at any pressure. `shift_statistics` (subset `all`) is
   computed over all of them without the filtering BMRB's own statistics apply, so its SDs are

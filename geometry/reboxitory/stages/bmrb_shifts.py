@@ -76,7 +76,7 @@ SHIFT_TABLES = {
                        'a homo-oligomer can have rows for each copy (entity_assembly_id); the same atom can '
                        'occasionally appear twice in a list. Map to PDB residues with bmrb_residue_map on '
                        '(entry_id, entity_id, comp_index_id), or use the view bmrb_shifts_mapped; shift list '
-                       'conditions are in bmrb_shift_lists.',
+                       'conditions are in bmrb_shift_lists. RNA and DNA shifts are in bmrb_nucleic_shifts.',
         'order': 'entry_id, assigned_chem_shift_list_id, entity_assembly_id, comp_index_id, atom_id',
         'columns': [
             ('entry_id', S, 'BMRB entry ID, such as "15000".'),
@@ -105,7 +105,8 @@ SHIFT_TABLES = {
     'bmrb_shift_lists': {
         'description': 'One row per assigned chemical shift list in BMRB (every macromolecule entry): the sample '
                        'conditions it was measured under and the field strengths of the experiments behind it. '
-                       'Join bmrb_shifts on (entry_id, assigned_chem_shift_list_id).',
+                       'Join bmrb_shifts, or bmrb_nucleic_shifts for RNA and DNA, on (entry_id, '
+                       'assigned_chem_shift_list_id).',
         'order': 'entry_id, assigned_chem_shift_list_id',
         'columns': [
             ('entry_id', S, 'BMRB entry ID.'),
