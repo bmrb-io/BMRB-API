@@ -383,7 +383,7 @@ def get_citation_for_entry(entry: pynmrstar.Entry, citation_format: str) -> Unio
     if citation_format == "json-ld":
         res = {"@context": "http://schema.org",
                "@type": "Dataset",
-               "@id": "https://doi.org/10.13018/%s" % doi,
+               "@id": "https://doi.org/%s" % doi,
                "publisher": "Biological Magnetic Resonance Bank",
                "datePublished": orig_release,
                "dateModified": last_update,
